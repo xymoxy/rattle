@@ -1,0 +1,183 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Specifications for verbatim AArch64 encoders from `rattle/compiler/backend/arm64/src/arm64.rt`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_encoders.types use Cond, Width
+from RattleArm64.Decode use decode
+from RattleArm64.Syntax use
+    add_sub_ext, add_sub_imm, add_sub_shift, adr, bitfield, blr, br, branch_cond, branch_imm,
+    branch_reg, compare_branch, cond_select, csel, csinc, decode_atomic_size, load_store, load_u,
+    logical_shift, mov_wide, movk, movn, movz, mul_add_sub, op_orr, sbfm, store_m, ubfm,
+    unscaled_off, unsigned_off
+from RattleArm64.Words use cond_decode, from_signed, lsl, uxtx
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from std.Bool use false, true
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub width_bits : Width → ℕ
+width_bits Width.B8 = 0
+width_bits Width.B16 = 1
+width_bits Width.B32 = 2
+width_bits Width.B64 = 3
+
+abbrev pub width_bytes : Width → ℕ
+width_bytes Width.B8 = 1
+width_bytes Width.B16 = 2
+width_bytes Width.B32 = 4
+width_bytes Width.B64 = 8
+
+abbrev pub FromBytesOk : ℕ → Width → Type 0
+FromBytesOk n w =
+    (n ≤ 1 → w ≡ Width.B8)
+    × ((2 ≤ n × n ≤ 2) → w ≡ Width.B16)
+    × ((3 ≤ n × n ≤ 4) → w ≡ Width.B32)
+    × (5 ≤ n → w ≡ Width.B64)
+
+abbrev pub cond_code : Cond → ℕ
+cond_code Cond.Eq = 0
+cond_code Cond.Ne = 1
+cond_code Cond.Hs = 2
+cond_code Cond.Lo = 3
+cond_code Cond.Mi = 4
+cond_code Cond.Pl = 5
+cond_code Cond.Vs = 6
+cond_code Cond.Vc = 7
+cond_code Cond.Hi = 8
+cond_code Cond.Ls = 9
+cond_code Cond.Ge = 10
+cond_code Cond.Lt = 11
+cond_code Cond.Gt = 12
+cond_code Cond.Le = 13
+
+abbrev pub invert_code : ℕ → ℕ
+invert_code c = c / 2 * 2 + (1 - c % 2)
+
+abbrev pub SignedInRange : (bits : ℕ) → ℤ → Type 0
+SignedInRange bits (pos n) = n < 2 ^ (bits - 1)
+SignedInRange bits (negsuc n) = n < 2 ^ (bits - 1)
+
+abbrev pub MaskSignedOk : (bits : ℕ) → ℤ → ℕ → Type 0
+MaskSignedOk bits v res = (res ≡ from_signed bits v) × (res < 2 ^ bits)
+
+-- ---- Decode specifications (exact match with RattleArm64.Decode.decode)
+
+abbrev pub DecodesMovz : (rd imm16 hw w : ℕ) → Type 0
+DecodesMovz rd imm16 hw w = decode w ≡ some (mov_wide true movz hw imm16 rd)
+
+abbrev pub DecodesMovk : (rd imm16 hw w : ℕ) → Type 0
+DecodesMovk rd imm16 hw w = decode w ≡ some (mov_wide true movk hw imm16 rd)
+
+abbrev pub DecodesMovn : (rd imm16 hw w : ℕ) → Type 0
+DecodesMovn rd imm16 hw w = decode w ≡ some (mov_wide true movn hw imm16 rd)
+
+abbrev pub DecodesAddImm : (rd rn imm12 w : ℕ) → Type 0
+DecodesAddImm rd rn imm12 w = decode w ≡ some (add_sub_imm 1 0 0 0 imm12 rn rd)
+
+abbrev pub DecodesAddImm12 : (rd rn imm12 w : ℕ) → Type 0
+DecodesAddImm12 rd rn imm12 w = decode w ≡ some (add_sub_imm 1 0 0 1 imm12 rn rd)
+
+abbrev pub DecodesSubImm : (rd rn imm12 w : ℕ) → Type 0
+DecodesSubImm rd rn imm12 w = decode w ≡ some (add_sub_imm 1 1 0 0 imm12 rn rd)
+
+abbrev pub DecodesSubImm12 : (rd rn imm12 w : ℕ) → Type 0
+DecodesSubImm12 rd rn imm12 w = decode w ≡ some (add_sub_imm 1 1 0 1 imm12 rn rd)
+
+abbrev pub DecodesAddsImm : (rd rn imm12 w : ℕ) → Type 0
+DecodesAddsImm rd rn imm12 w = decode w ≡ some (add_sub_imm 1 0 1 0 imm12 rn rd)
+
+abbrev pub DecodesSubsImm : (rd rn imm12 w : ℕ) → Type 0
+DecodesSubsImm rd rn imm12 w = decode w ≡ some (add_sub_imm 1 1 1 0 imm12 rn rd)
+
+abbrev pub DecodesMovReg : (rd rm w : ℕ) → Type 0
+DecodesMovReg rd rm w = decode w ≡ some (logical_shift true op_orr false lsl rm 0 31 rd)
+
+abbrev pub DecodesAddReg : (rd rn rm w : ℕ) → Type 0
+DecodesAddReg rd rn rm w =
+    (w ≡ 0x8b000000 + rm * 65536 + rn * 32 + rd)
+    × (decode w ≡ some (add_sub_shift true false false lsl rm 0 rn rd))
+
+abbrev pub DecodesAddSpReg : (rd rn rm w : ℕ) → Type 0
+DecodesAddSpReg rd rn rm w = decode w ≡ some (add_sub_ext true false false rm uxtx 0 rn rd)
+
+abbrev pub DecodesSubSpReg : (rd rn rm w : ℕ) → Type 0
+DecodesSubSpReg rd rn rm w = decode w ≡ some (add_sub_ext true true false rm uxtx 0 rn rd)
+
+abbrev pub DecodesSubReg : (rd rn rm w : ℕ) → Type 0
+DecodesSubReg rd rn rm w = decode w ≡ some (add_sub_shift true true false lsl rm 0 rn rd)
+
+abbrev pub DecodesSubsReg : (rd rn rm w : ℕ) → Type 0
+DecodesSubsReg rd rn rm w = decode w ≡ some (add_sub_shift true true true lsl rm 0 rn rd)
+
+abbrev pub DecodesUbfm64 : (rd rn immr imms w : ℕ) → Type 0
+DecodesUbfm64 rd rn immr imms w = decode w ≡ some (bitfield true ubfm immr imms rn rd)
+
+abbrev pub DecodesSbfm64 : (rd rn immr imms w : ℕ) → Type 0
+DecodesSbfm64 rd rn immr imms w = decode w ≡ some (bitfield true sbfm immr imms rn rd)
+
+abbrev pub DecodesUxt : Width → (rd rn w : ℕ) → Type 0
+DecodesUxt Width.B8 rd rn w = decode w ≡ some (bitfield true ubfm 0 7 rn rd)
+DecodesUxt Width.B16 rd rn w = decode w ≡ some (bitfield true ubfm 0 15 rn rd)
+DecodesUxt Width.B32 rd rn w = decode w ≡ some (bitfield true ubfm 0 31 rn rd)
+DecodesUxt Width.B64 rd rn w = decode w ≡ some (logical_shift true op_orr false lsl rn 0 31 rd)
+
+abbrev pub DecodesSxt : Width → (rd rn w : ℕ) → Type 0
+DecodesSxt Width.B8 rd rn w = decode w ≡ some (bitfield true sbfm 0 7 rn rd)
+DecodesSxt Width.B16 rd rn w = decode w ≡ some (bitfield true sbfm 0 15 rn rd)
+DecodesSxt Width.B32 rd rn w = decode w ≡ some (bitfield true sbfm 0 31 rn rd)
+DecodesSxt Width.B64 rd rn w = decode w ≡ some (logical_shift true op_orr false lsl rn 0 31 rd)
+
+abbrev pub DecodesMul : (rd rn rm w : ℕ) → Type 0
+DecodesMul rd rn rm w = decode w ≡ some (mul_add_sub true false rm 31 rn rd)
+
+abbrev pub DecodesCset : (rd : ℕ) → Cond → ℕ → Type 0
+DecodesCset rd c w = decode w ≡ some (cond_select true csinc 31 (cond_decode (invert_code (cond_code c))) 31 rd)
+
+abbrev pub DecodesCsel : (rd rn rm : ℕ) → Cond → ℕ → Type 0
+DecodesCsel rd rn rm c w = decode w ≡ some (cond_select true csel rm (cond_decode (cond_code c)) rn rd)
+
+abbrev pub DecodesLdrUoff : Width → (rt rn scaled w : ℕ) → Type 0
+DecodesLdrUoff width rt rn scaled w =
+    (w ≡ width_bits width * 2 ^ 30 + 0x39400000 + scaled * 1024 + rn * 32 + rt)
+    × (decode w ≡ some (load_store (decode_atomic_size (width_bits width)) load_u (unsigned_off scaled) rn rt))
+
+abbrev pub DecodesStrUoff : Width → (rt rn scaled w : ℕ) → Type 0
+DecodesStrUoff width rt rn scaled w =
+    (w ≡ width_bits width * 2 ^ 30 + 0x39000000 + scaled * 1024 + rn * 32 + rt)
+    × (decode w ≡ some (load_store (decode_atomic_size (width_bits width)) store_m (unsigned_off scaled) rn rt))
+
+abbrev pub DecodesLdur : Width → (rt rn : ℕ) → ℤ → ℕ → Type 0
+DecodesLdur width rt rn off w =
+    (w ≡ width_bits width * 2 ^ 30 + 0x38400000 + from_signed 9 off * 4096 + rn * 32 + rt)
+    × (decode w ≡ some (load_store (decode_atomic_size (width_bits width)) load_u (unscaled_off (from_signed 64 off)) rn rt))
+
+abbrev pub DecodesStur : Width → (rt rn : ℕ) → ℤ → ℕ → Type 0
+DecodesStur width rt rn off w =
+    (w ≡ width_bits width * 2 ^ 30 + 0x38000000 + from_signed 9 off * 4096 + rn * 32 + rt)
+    × (decode w ≡ some (load_store (decode_atomic_size (width_bits width)) store_m (unscaled_off (from_signed 64 off)) rn rt))
+
+abbrev pub DecodesAdr : (rd : ℕ) → ℤ → ℕ → Type 0
+DecodesAdr rd delta w = decode w ≡ some (adr false (from_signed 64 delta) rd)
+
+abbrev pub DecodesBRel : ℤ → ℕ → Type 0
+DecodesBRel words w = decode w ≡ some (branch_imm false (from_signed 64 words))
+
+abbrev pub DecodesBlRel : ℤ → ℕ → Type 0
+DecodesBlRel words w = decode w ≡ some (branch_imm true (from_signed 64 words))
+
+abbrev pub DecodesBCond : Cond → ℤ → ℕ → Type 0
+DecodesBCond c words w = decode w ≡ some (branch_cond (from_signed 64 words) (cond_decode (cond_code c)))
+
+abbrev pub DecodesCbz : (rt : ℕ) → ℤ → ℕ → Type 0
+DecodesCbz rt words w = decode w ≡ some (compare_branch true false (from_signed 64 words) rt)
+
+abbrev pub DecodesCbnz : (rt : ℕ) → ℤ → ℕ → Type 0
+DecodesCbnz rt words w = decode w ≡ some (compare_branch true true (from_signed 64 words) rt)
+
+abbrev pub DecodesBr : (rn w : ℕ) → Type 0
+DecodesBr rn w = decode w ≡ some (branch_reg br rn)
+
+abbrev pub DecodesBlr : (rn w : ℕ) → Type 0
+DecodesBlr rn w = decode w ≡ some (branch_reg blr rn)

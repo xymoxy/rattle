@@ -1,0 +1,722 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Proofs for verbatim AArch64 encoders from `rattle/compiler/backend/arm64/src/arm64.rt`.
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Prim.Native.Nat use bit_and, bit_or, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Stage2.Bits use
+    bit_and_lt, bit_and_mask, bit_or_aligned, bit_or_shift_add, pack_rd_rn, pack_rd_rn_imm12,
+    pack_rd_rn_rm
+from Arm64Stage2.Decode use
+    decode_add_imm, decode_add_imm12, decode_add_reg_lsl, decode_add_sp_reg, decode_adds_imm,
+    decode_adr, decode_b_cond, decode_b_rel, decode_bl_rel, decode_blr, decode_br, decode_cbnz,
+    decode_cbz, decode_csel, decode_cset, decode_ldr_uoff, decode_ldur, decode_madd, decode_mov_reg,
+    decode_movk, decode_movn, decode_movz, decode_sbfm64, decode_str_uoff, decode_stur,
+    decode_sub_imm, decode_sub_imm12, decode_sub_reg, decode_sub_sp_reg, decode_subs_imm,
+    decode_subs_reg, decode_ubfm64
+from Rattle.arm64_encoders.specs use
+    SignedInRange, cond_code, invert_code, width_bits
+from Rattle.arm64_encoders.types use Cond, Width
+from RattleArm64.Decode use decode
+from RattleArm64.Words use from_signed, sign_extend
+from RattleGenerated.Prelude use ThisTarget
+from RattleIntegers.Integer use modulo, negsuc, pos, ℤ
+from native.Bits use
+    bit_and-bit_or_distrib_left, bit_and-bit_or_distrib_right, bit_and-eq-zero, bit_and_comm,
+    bit_or-eq-add, mul-two-pow-bit_and, two-pow-le-two-pow, two-pow-lt-two-pow, two-pow-pos
+from native.Nat use add-mul-mod_self_left, div-add-mod, mod-eq_of_lt, mod-lt, pow-add
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+width_bits_lt : (w : Width) → width_bits w < 4
+width_bits_lt Width.B8 = omega
+width_bits_lt Width.B16 = omega
+width_bits_lt Width.B32 = omega
+width_bits_lt Width.B64 = omega
+
+cond_code_lt : (c : Cond) → cond_code c < 14
+cond_code_lt Cond.Eq = omega
+cond_code_lt Cond.Ne = omega
+cond_code_lt Cond.Hs = omega
+cond_code_lt Cond.Lo = omega
+cond_code_lt Cond.Mi = omega
+cond_code_lt Cond.Pl = omega
+cond_code_lt Cond.Vs = omega
+cond_code_lt Cond.Vc = omega
+cond_code_lt Cond.Hi = omega
+cond_code_lt Cond.Ls = omega
+cond_code_lt Cond.Ge = omega
+cond_code_lt Cond.Lt = omega
+cond_code_lt Cond.Gt = omega
+cond_code_lt Cond.Le = omega
+
+mod32_id : (x : ℕ) → x < 2 ^ 32 → x % 2 ^ 32 ≡ x
+mod32_id x hx = mod-eq_of_lt hx
+
+-- Disjointness when `op` has zero bits in `[s, s + w)` and `x < 2 ^ w`.
+bit_and_window_zero : (op x s w : ℕ) → op ≡ (op / 2 ^ (s + w)) * 2 ^ (s + w) + op % 2 ^ s
+    → x < 2 ^ w → bit_and op (x * 2 ^ s) ≡ 0
+bit_and_window_zero op x s w hsplit hx =
+    let hi = (op / 2 ^ (s + w)) * 2 ^ (s + w) in
+    let lo = op % 2 ^ s in
+    let hlo_lt : lo < 2 ^ s = mod-lt op (two-pow-pos s) in
+    let hpow : 2 ^ (s + w) ≡ 2 ^ s * 2 ^ w = pow-add 2 s w in
+    let hlo_lt_sw : lo < 2 ^ (s + w) =
+      omega only (hlo_lt, two-pow-le-two-pow s (s + w) omega) in
+    let hx_lt_sw : x * 2 ^ s < 2 ^ (s + w) =
+      grind only (hx, hpow, two-pow-pos s) in
+    let hor : op ≡ bit_or hi lo =
+      hsplit ∙ sym (bit_or_shift_add (op / 2 ^ (s + w)) lo (s + w) hlo_lt_sw) in
+    let h1 : bit_and hi (x * 2 ^ s) ≡ 0 =
+      mul-two-pow-bit_and (s + w) (op / 2 ^ (s + w)) (x * 2 ^ s) hx_lt_sw in
+    let h2 : bit_and lo (x * 2 ^ s) ≡ 0 =
+      bit_and_comm lo (x * 2 ^ s) ∙ mul-two-pow-bit_and s x lo hlo_lt in
+    ap (λ t. bit_and t (x * 2 ^ s)) hor
+    ∙ bit_and-bit_or_distrib_right hi lo (x * 2 ^ s)
+    ∙ ap (λ t. bit_or t (bit_and lo (x * 2 ^ s))) h1
+    ∙ ap (bit_or 0) h2
+
+bit_or_window_add : (op x s w : ℕ) → op ≡ (op / 2 ^ (s + w)) * 2 ^ (s + w) + op % 2 ^ s
+    → x < 2 ^ w → bit_or op (x * 2 ^ s) ≡ op + x * 2 ^ s
+bit_or_window_add op x s w hsplit hx =
+    bit_or-eq-add op (x * 2 ^ s) (bit_and_window_zero op x s w hsplit hx)
+
+-- Packing `op | ((rm << 16) + (rn << 5) + rd)` when `op` has zero bits in `[16, 21)` and `[0, 10)`.
+bit_or_op_rd_rn_rm : (op rd rn rm : ℕ)
+    → op ≡ (op / 2 ^ 21) * 2 ^ 21 + op % 2 ^ 16
+    → op % 2 ^ 10 ≡ 0
+    → rd < 32 → rn < 32 → rm < 32
+    → bit_or op (rm * 65536 + rn * 32 + rd) ≡ op + rm * 65536 + rn * 32 + rd
+bit_or_op_rd_rn_rm op rd rn rm hwin hlo hrd hrn hrm =
+    let r = rm * 65536 + rn * 32 + rd in
+    let hrm_lo : bit_and op (rm * 65536) ≡ 0 = bit_and_window_zero op rm 16 5 hwin hrm in
+    let hrn_lo : bit_and op (rn * 32 + rd) ≡ 0 =
+      bit_and-eq-zero 10 op (rn * 32 + rd) hlo (omega only (hrd, hrn)) in
+    let rsplit : r ≡ bit_or (rm * 65536) (rn * 32 + rd) =
+      omega ∙ sym (bit_or_shift_add rm (rn * 32 + rd) 16 (omega only (hrd, hrn))) in
+    let hdisj : bit_and op r ≡ 0 =
+      ap (bit_and op) rsplit
+      ∙ bit_and-bit_or_distrib_left op (rm * 65536) (rn * 32 + rd)
+      ∙ ap (λ t. bit_or t (bit_and op (rn * 32 + rd))) hrm_lo
+      ∙ ap (bit_or 0) hrn_lo in
+    bit_or-eq-add op r hdisj ∙ omega
+
+-- Packing `op | ((hw & 3) << 21) | ((imm16 & 0xFFFF) << 5) | (rd & 31)`
+pack_mov_wide : (op rd imm16 hw : ℕ) → op % 2 ^ 23 ≡ 0 → rd < 32 → imm16 < 65536 → hw < 4
+    → bit_or (bit_or (bit_or op (((bit_and hw 3) * (2 ^ 21)) % (2 ^ 32)))
+        (((bit_and imm16 65535) * (2 ^ 5)) % (2 ^ 32))) (bit_and rd 31)
+      ≡ op + hw * 2 ^ 21 + imm16 * 32 + rd
+pack_mov_wide op rd imm16 hw hop hrd himm hhw =
+    let h1 : ((bit_and hw 3) * (2 ^ 21)) % (2 ^ 32) ≡ hw * 2 ^ 21 =
+      ap (λ x. (x * 2 ^ 21) % 2 ^ 32) (bit_and_lt hw 2 hhw) ∙ mod-eq_of_lt (omega only hhw) in
+    let h2 : ((bit_and imm16 65535) * (2 ^ 5)) % (2 ^ 32) ≡ imm16 * 32 =
+      ap (λ x. (x * 32) % 2 ^ 32) (bit_and_lt imm16 16 himm) ∙ mod-eq_of_lt (omega only himm) in
+    let h3 : bit_and rd 31 ≡ rd = bit_and_lt rd 5 hrd in
+    let s1 : bit_or op (hw * 2 ^ 21) ≡ op + hw * 2 ^ 21 =
+      bit_or_aligned op (hw * 2 ^ 21) 23 hop (omega only hhw) in
+    let s2 : bit_or (op + hw * 2 ^ 21) (imm16 * 32) ≡ op + hw * 2 ^ 21 + imm16 * 32 =
+      bit_or_aligned (op + hw * 2 ^ 21) (imm16 * 32) 21 (omega only hop) (omega only himm) in
+    let s3 : bit_or (op + hw * 2 ^ 21 + imm16 * 32) rd ≡ op + hw * 2 ^ 21 + imm16 * 32 + rd =
+      bit_or_aligned (op + hw * 2 ^ 21 + imm16 * 32) rd 5 (omega only hop) hrd in
+    ap (λ x. bit_or (bit_or (bit_or op x) (((bit_and imm16 65535) * (2 ^ 5)) % (2 ^ 32))) (bit_and rd 31)) h1
+    ∙ ap (λ y. bit_or (bit_or (bit_or op (hw * 2 ^ 21)) y) (bit_and rd 31)) h2
+    ∙ ap (λ z. bit_or (bit_or (bit_or op (hw * 2 ^ 21)) (imm16 * 32)) z) h3
+    ∙ ap (λ t. bit_or (bit_or t (imm16 * 32)) rd) s1
+    ∙ ap (λ t. bit_or t rd) s2
+    ∙ s3
+
+-- Packing `op | ((immr & 63) << 16) | ((imms & 63) << 10) | rr`
+pack_bfm : (op rr immr imms : ℕ) → op % 2 ^ 22 ≡ 0 → rr < 1024 → immr < 64 → imms < 64
+    → bit_or (bit_or (bit_or op (((bit_and immr 63) * (2 ^ 16)) % (2 ^ 32)))
+        (((bit_and imms 63) * (2 ^ 10)) % (2 ^ 32))) rr
+      ≡ op + immr * 65536 + imms * 1024 + rr
+pack_bfm op rr immr imms hop hrr hir his =
+    let h1 : ((bit_and immr 63) * (2 ^ 16)) % (2 ^ 32) ≡ immr * 65536 =
+      ap (λ x. (x * 65536) % 2 ^ 32) (bit_and_lt immr 6 hir) ∙ mod-eq_of_lt (omega only hir) in
+    let h2 : ((bit_and imms 63) * (2 ^ 10)) % (2 ^ 32) ≡ imms * 1024 =
+      ap (λ x. (x * 1024) % 2 ^ 32) (bit_and_lt imms 6 his) ∙ mod-eq_of_lt (omega only his) in
+    let s1 : bit_or op (immr * 65536) ≡ op + immr * 65536 =
+      bit_or_aligned op (immr * 65536) 22 hop (omega only hir) in
+    let s2 : bit_or (op + immr * 65536) (imms * 1024) ≡ op + immr * 65536 + imms * 1024 =
+      bit_or_aligned (op + immr * 65536) (imms * 1024) 16 (omega only hop) (omega only his) in
+    let s3 : bit_or (op + immr * 65536 + imms * 1024) rr ≡ op + immr * 65536 + imms * 1024 + rr =
+      bit_or_aligned (op + immr * 65536 + imms * 1024) rr 10 (omega only hop) hrr in
+    ap (λ x. bit_or (bit_or (bit_or op x) (((bit_and imms 63) * (2 ^ 10)) % (2 ^ 32))) rr) h1
+    ∙ ap (λ y. bit_or (bit_or (bit_or op (immr * 65536)) y) rr) h2
+    ∙ ap (λ t. bit_or (bit_or t (imms * 1024)) rr) s1
+    ∙ ap (λ t. bit_or t rr) s2
+    ∙ s3
+
+-- `(x % (a * b)) % a ≡ x % a`
+mod_mul_pow : (x a b : ℕ) → 0 < a → 0 < b → (x % (a * b)) % a ≡ x % a
+mod_mul_pow x a b ha hb =
+    let q = x / (a * b) in
+    let r = x % (a * b) in
+    let hdiv : x ≡ r + a * (b * q) = grind only (div-add-mod x (a * b), ha, hb) in
+    sym (ap (λ t. t % a) hdiv ∙ add-mul-mod_self_left r a (b * q))
+
+modulo_64_mod_bits : (bits : ℕ) (v : ℤ) → bits < 32 → modulo v (2 ^ 64) % 2 ^ bits ≡ from_signed bits v
+modulo_64_mod_bits bits (pos n) hlt =
+    let he : 64 ≡ bits + (64 - bits) = omega only hlt in
+    let hpow : 2 ^ 64 ≡ 2 ^ bits * 2 ^ (64 - bits) =
+      ap (λ e. 2 ^ e) he ∙ pow-add 2 bits (64 - bits) in
+    ap (λ d. (n % d) % 2 ^ bits) hpow
+    ∙ mod_mul_pow n (2 ^ bits) (2 ^ (64 - bits)) (two-pow-pos bits) (two-pow-pos (64 - bits))
+modulo_64_mod_bits bits (negsuc n) hlt =
+    let a = 2 ^ bits in
+    let b = 2 ^ (64 - bits) in
+    let ha : 0 < a = two-pow-pos bits in
+    let hb : 0 < b = two-pow-pos (64 - bits) in
+    let he : 64 ≡ bits + (64 - bits) = omega only hlt in
+    let hpow : 2 ^ 64 ≡ a * b = ap (λ e. 2 ^ e) he ∙ pow-add 2 bits (64 - bits) in
+    let p = n % (a * b) in
+    let hp : p < a * b = mod-lt n (grind only (ha, hb)) in
+    let hpm : p % a ≡ n % a = mod_mul_pow n a b ha hb in
+    let h1 : modulo (negsuc n) (2 ^ 64) ≡ a * b - suc p =
+      ap (λ d. d - suc (n % d)) hpow in
+    let q = p / a in
+    let r = p % a in
+    let hr : r < a = mod-lt p ha in
+    let hpq : p ≡ a * q + r = grind only (div-add-mod p a, ha) in
+    let hq : q < b = grind only (hp, hpq, ha) in
+    let hdiff : a * b - suc p ≡ (a - suc r) + a * (b - suc q) = grind only (hpq, hr, hq) in
+    let hmod1 : ((a - suc r) + a * (b - suc q)) % a ≡ (a - suc r) % a =
+      add-mul-mod_self_left (a - suc r) a (b - suc q) in
+    ap (λ t. t % a) (h1 ∙ hdiff) ∙ hmod1 ∙ ap (λ x. (a - suc x) % a) hpm
+
+sign_extend_in_range : (bits : ℕ) (v : ℤ) → 0 < bits → bits < 32 → SignedInRange bits v
+    → sign_extend bits 64 (from_signed bits v) ≡ from_signed 64 v
+sign_extend_in_range bits (pos n) hpos hlt hrange =
+    let h1 : n < 2 ^ bits = omega only (hrange, two-pow-lt-two-pow (bits - 1) bits (omega only hpos)) in
+    let h2 : n < 2 ^ 64 = omega only (h1, two-pow-lt-two-pow bits 64 (omega only hlt)) in
+    let hmod_b : n % 2 ^ bits ≡ n = mod-eq_of_lt h1 in
+    let hmod_64 : n % 2 ^ 64 ≡ n = mod-eq_of_lt h2 in
+    grind_qf only (hrange, hmod_b, hmod_64)
+sign_extend_in_range bits (negsuc n) hpos hlt hrange =
+    let half = 2 ^ (bits - 1) in
+    let hhalf_pos : 0 < half = two-pow-pos (bits - 1) in
+    let he : bits ≡ 1 + (bits - 1) = omega only hpos in
+    let hpow_b : 2 ^ bits ≡ 2 * half =
+      ap (λ e. 2 ^ e) he ∙ pow-add 2 1 (bits - 1) in
+    let hlt_b : n < 2 ^ bits = omega only (hrange, hpow_b) in
+    let hlt_64 : n < 2 ^ 64 = omega only (hlt_b, two-pow-lt-two-pow bits 64 (omega only hlt)) in
+    let hmod_b : n % 2 ^ bits ≡ n = mod-eq_of_lt hlt_b in
+    let hmod_64 : n % 2 ^ 64 ≡ n = mod-eq_of_lt hlt_64 in
+    let low = 2 ^ bits - suc n in
+    let hlow_ge : half ≤ low = omega only (hrange, hpow_b) in
+    let hlow_lt : low < 2 ^ bits = omega only (hrange, hpow_b, hhalf_pos) in
+    let hlow_mod : low % 2 ^ bits ≡ low = mod-eq_of_lt hlow_lt in
+    let hsum_eq : low + (2 ^ 64 - 2 ^ bits) ≡ 2 ^ 64 - suc n =
+      omega only (hlow_lt, hlt_b, two-pow-le-two-pow bits 64 (omega only hlt)) in
+    let h64_mod : (2 ^ 64 - suc n) % 2 ^ 64 ≡ 2 ^ 64 - suc n = mod-eq_of_lt (omega only hlt_64) in
+    let hsum_mod : (low + (2 ^ 64 - 2 ^ bits)) % 2 ^ 64 ≡ 2 ^ 64 - suc n =
+      ap (λ t. t % 2 ^ 64) hsum_eq ∙ h64_mod in
+    grind_qf only (hmod_b, hmod_64, hlow_ge, hlow_mod, hsum_mod, h64_mod)
+
+mod _ where
+  from Rattle.arm64_encoders.crate.needs use
+      add_imm-returns-goal, add_imm12-returns-goal, add_reg-returns-goal, add_sp_reg-returns-goal,
+      adds_imm-returns-goal, adr-returns-goal, b_cond-returns-goal, b_rel-returns-goal,
+      bl_rel-returns-goal, blr-returns-goal, br-returns-goal, cbnz-returns-goal, cbz-returns-goal,
+      csel-returns-goal, cset-returns-goal, ldr_uoff-returns-goal, ldur-returns-goal,
+      mask_signed-returns-goal, mov_reg-returns-goal, movk-returns-goal, movn-returns-goal,
+      movz-returns-goal, mul-returns-goal, rd_rn-returns-goal, rd_rn_imm12-returns-goal,
+      rd_rn_rm-returns-goal, sbfm64-returns-goal, str_uoff-returns-goal, stur-returns-goal,
+      sub_imm-returns-goal, sub_imm12-returns-goal, sub_reg-returns-goal, sub_sp_reg-returns-goal,
+      subs_imm-returns-goal, subs_reg-returns-goal, ubfm64-returns-goal
+
+  pub rd_rn-returns {𝓁} : rd_rn-returns-goal {𝓁}
+  rd_rn-returns known =
+      let (hrd, hrn) = known.requires in
+      let hmod : ((bit_and known.args.rn 31) * 32) % 2 ^ 32 ≡ bit_and known.args.rn 31 * 32 =
+        mod32_id _ (omega only (bit_and_lt known.args.rn 5 hrn, hrn)) in
+      ap (λ t. bit_or t (bit_and known.args.rd 31)) hmod ∙ pack_rd_rn known.args.rd known.args.rn hrd hrn
+
+  pub rd_rn_rm-returns {𝓁} : rd_rn_rm-returns-goal {𝓁}
+  rd_rn_rm-returns known =
+      let (hrd, hrn, hrm) = known.requires in
+      let h1 : ((bit_and known.args.rm 31) * 65536) % 2 ^ 32 ≡ bit_and known.args.rm 31 * 65536 =
+        mod32_id _ (omega only (bit_and_lt known.args.rm 5 hrm, hrm)) in
+      let h2 : ((bit_and known.args.rn 31) * 32) % 2 ^ 32 ≡ bit_and known.args.rn 31 * 32 =
+        mod32_id _ (omega only (bit_and_lt known.args.rn 5 hrn, hrn)) in
+      ap (λ x. bit_or (bit_or x (((bit_and known.args.rn 31) * 32) % 2 ^ 32)) (bit_and known.args.rd 31)) h1
+      ∙ ap (λ y. bit_or (bit_or (bit_and known.args.rm 31 * 65536) y) (bit_and known.args.rd 31)) h2
+      ∙ pack_rd_rn_rm known.args.rd known.args.rn known.args.rm hrd hrn hrm
+
+  pub rd_rn_imm12-returns {𝓁} : rd_rn_imm12-returns-goal {𝓁}
+  rd_rn_imm12-returns known =
+      let (hrd, hrn, himm) = known.requires in
+      let h1 : ((bit_and known.args.imm 4095) * 1024) % 2 ^ 32 ≡ bit_and known.args.imm 4095 * 1024 =
+        mod32_id _ (omega only (bit_and_lt known.args.imm 12 himm, himm)) in
+      let h2 : ((bit_and known.args.rn 31) * 32) % 2 ^ 32 ≡ bit_and known.args.rn 31 * 32 =
+        mod32_id _ (omega only (bit_and_lt known.args.rn 5 hrn, hrn)) in
+      ap (λ x. bit_or (bit_or x (((bit_and known.args.rn 31) * 32) % 2 ^ 32)) (bit_and known.args.rd 31)) h1
+      ∙ ap (λ y. bit_or (bit_or (bit_and known.args.imm 4095 * 1024) y) (bit_and known.args.rd 31)) h2
+      ∙ pack_rd_rn_imm12 known.args.rd known.args.rn known.args.imm hrd hrn himm
+
+  pub movz-returns {𝓁} : movz-returns-goal {𝓁}
+  movz-returns known =
+      let (hrd, himm, hhw) = known.requires in
+      ap decode (pack_mov_wide 0xd2800000 known.args.rd known.args.imm16 known.args.hw omega hrd himm hhw)
+      ∙ decode_movz known.args.rd known.args.imm16 known.args.hw hrd himm hhw
+
+  pub movk-returns {𝓁} : movk-returns-goal {𝓁}
+  movk-returns known =
+      let (hrd, himm, hhw) = known.requires in
+      ap decode (pack_mov_wide 0xf2800000 known.args.rd known.args.imm16 known.args.hw omega hrd himm hhw)
+      ∙ decode_movk known.args.rd known.args.imm16 known.args.hw hrd himm hhw
+
+  pub movn-returns {𝓁} : movn-returns-goal {𝓁}
+  movn-returns known =
+      let (hrd, himm, hhw) = known.requires in
+      ap decode (pack_mov_wide 0x92800000 known.args.rd known.args.imm16 known.args.hw omega hrd himm hhw)
+      ∙ decode_movn known.args.rd known.args.imm16 known.args.hw hrd himm hhw
+
+  pub add_imm-returns {𝓁} : add_imm-returns-goal {𝓁}
+  add_imm-returns known =
+      let (hrd, hrn, himm) = known.requires in
+      let hpack : bit_or 0x91000000 known.rd_rn_imm12.result ≡ 0x91000000 + known.args.imm * 1024 + known.args.rn * 32 + known.args.rd =
+        ap (bit_or 0x91000000) known.rd_rn_imm12.ensures.value
+        ∙ bit_or_aligned 0x91000000 (known.args.imm * 1024 + known.args.rn * 32 + known.args.rd) 22 omega (omega only (hrd, hrn, himm))
+        ∙ omega in
+      ap decode hpack ∙ decode_add_imm known.args.rd known.args.rn known.args.imm hrd hrn himm
+
+  pub add_imm12-returns {𝓁} : add_imm12-returns-goal {𝓁}
+  add_imm12-returns known =
+      let (hrd, hrn, himm) = known.requires in
+      let hpack : bit_or 0x91400000 known.rd_rn_imm12.result ≡ 0x91400000 + known.args.imm * 1024 + known.args.rn * 32 + known.args.rd =
+        ap (bit_or 0x91400000) known.rd_rn_imm12.ensures.value
+        ∙ bit_or_aligned 0x91400000 (known.args.imm * 1024 + known.args.rn * 32 + known.args.rd) 22 omega (omega only (hrd, hrn, himm))
+        ∙ omega in
+      ap decode hpack ∙ decode_add_imm12 known.args.rd known.args.rn known.args.imm hrd hrn himm
+
+  pub sub_imm-returns {𝓁} : sub_imm-returns-goal {𝓁}
+  sub_imm-returns known =
+      let (hrd, hrn, himm) = known.requires in
+      let hpack : bit_or 0xd1000000 known.rd_rn_imm12.result ≡ 0xd1000000 + known.args.imm * 1024 + known.args.rn * 32 + known.args.rd =
+        ap (bit_or 0xd1000000) known.rd_rn_imm12.ensures.value
+        ∙ bit_or_aligned 0xd1000000 (known.args.imm * 1024 + known.args.rn * 32 + known.args.rd) 22 omega (omega only (hrd, hrn, himm))
+        ∙ omega in
+      ap decode hpack ∙ decode_sub_imm known.args.rd known.args.rn known.args.imm hrd hrn himm
+
+  pub sub_imm12-returns {𝓁} : sub_imm12-returns-goal {𝓁}
+  sub_imm12-returns known =
+      let (hrd, hrn, himm) = known.requires in
+      let hpack : bit_or 0xd1400000 known.rd_rn_imm12.result ≡ 0xd1400000 + known.args.imm * 1024 + known.args.rn * 32 + known.args.rd =
+        ap (bit_or 0xd1400000) known.rd_rn_imm12.ensures.value
+        ∙ bit_or_aligned 0xd1400000 (known.args.imm * 1024 + known.args.rn * 32 + known.args.rd) 22 omega (omega only (hrd, hrn, himm))
+        ∙ omega in
+      ap decode hpack ∙ decode_sub_imm12 known.args.rd known.args.rn known.args.imm hrd hrn himm
+
+  pub adds_imm-returns {𝓁} : adds_imm-returns-goal {𝓁}
+  adds_imm-returns known =
+      let (hrd, hrn, himm) = known.requires in
+      let hpack : bit_or 0xb1000000 known.rd_rn_imm12.result ≡ 0xb1000000 + known.args.imm * 1024 + known.args.rn * 32 + known.args.rd =
+        ap (bit_or 0xb1000000) known.rd_rn_imm12.ensures.value
+        ∙ bit_or_aligned 0xb1000000 (known.args.imm * 1024 + known.args.rn * 32 + known.args.rd) 22 omega (omega only (hrd, hrn, himm))
+        ∙ omega in
+      ap decode hpack ∙ decode_adds_imm known.args.rd known.args.rn known.args.imm hrd hrn himm
+
+  pub subs_imm-returns {𝓁} : subs_imm-returns-goal {𝓁}
+  subs_imm-returns known =
+      let (hrd, hrn, himm) = known.requires in
+      let hpack : bit_or 0xf1000000 known.rd_rn_imm12.result ≡ 0xf1000000 + known.args.imm * 1024 + known.args.rn * 32 + known.args.rd =
+        ap (bit_or 0xf1000000) known.rd_rn_imm12.ensures.value
+        ∙ bit_or_aligned 0xf1000000 (known.args.imm * 1024 + known.args.rn * 32 + known.args.rd) 22 omega (omega only (hrd, hrn, himm))
+        ∙ omega in
+      ap decode hpack ∙ decode_subs_imm known.args.rd known.args.rn known.args.imm hrd hrn himm
+
+  pub mov_reg-returns {𝓁} : mov_reg-returns-goal {𝓁}
+  mov_reg-returns known =
+      let (hrd, hrm) = known.requires in
+      let h1 : ((bit_and known.args.rm 31) * 65536) % 2 ^ 32 ≡ known.args.rm * 65536 =
+        ap (λ x. (x * 65536) % 2 ^ 32) (bit_and_lt known.args.rm 5 hrm) ∙ mod32_id _ (omega only hrm) in
+      let h2 : bit_and known.args.rd 31 ≡ known.args.rd = bit_and_lt known.args.rd 5 hrd in
+      let s1 : bit_or 0xaa0003e0 (known.args.rm * 65536) ≡ 0xaa0003e0 + known.args.rm * 65536 =
+        bit_or_window_add 0xaa0003e0 known.args.rm 16 5 refl hrm in
+      let s2 : bit_or (0xaa0003e0 + known.args.rm * 65536) known.args.rd ≡ 0xaa0003e0 + known.args.rm * 65536 + known.args.rd =
+        bit_or_aligned (0xaa0003e0 + known.args.rm * 65536) known.args.rd 5 omega hrd in
+      let hpack =
+        ap (λ x. bit_or (bit_or 0xaa0003e0 x) (bit_and known.args.rd 31)) h1
+        ∙ ap (λ y. bit_or (bit_or 0xaa0003e0 (known.args.rm * 65536)) y) h2
+        ∙ ap (λ t. bit_or t known.args.rd) s1
+        ∙ s2 in
+      ap decode hpack ∙ decode_mov_reg known.args.rd known.args.rm hrd hrm
+
+  pub add_reg-returns {𝓁} : add_reg-returns-goal {𝓁}
+  add_reg-returns known =
+      let (hrd, hrn, hrm) = known.requires in
+      let hpack : bit_or 0x8b000000 known.rd_rn_rm.result ≡ 0x8b000000 + known.args.rm * 65536 + known.args.rn * 32 + known.args.rd =
+        ap (bit_or 0x8b000000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_aligned 0x8b000000 (known.args.rm * 65536 + known.args.rn * 32 + known.args.rd) 21 omega (omega only (hrd, hrn, hrm))
+        ∙ omega in
+      let hpack0 : bit_or 0x8b000000 known.rd_rn_rm.result ≡ 0x8b000000 + known.args.rm * 65536 + 0 * 1024 + known.args.rn * 32 + known.args.rd =
+        hpack ∙ omega in
+      (hpack, ap decode hpack0 ∙ decode_add_reg_lsl known.args.rd known.args.rn known.args.rm 0 hrd hrn hrm omega)
+
+  pub add_sp_reg-returns {𝓁} : add_sp_reg-returns-goal {𝓁}
+  add_sp_reg-returns known =
+      let (hrd, hrn, hrm) = known.requires in
+      let hpack =
+        ap (bit_or 0x8b206000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x8b206000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm in
+      ap decode hpack ∙ decode_add_sp_reg known.args.rd known.args.rn known.args.rm hrd hrn hrm
+
+  pub sub_sp_reg-returns {𝓁} : sub_sp_reg-returns-goal {𝓁}
+  sub_sp_reg-returns known =
+      let (hrd, hrn, hrm) = known.requires in
+      let hpack =
+        ap (bit_or 0xcb206000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0xcb206000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm in
+      ap decode hpack ∙ decode_sub_sp_reg known.args.rd known.args.rn known.args.rm hrd hrn hrm
+
+  pub sub_reg-returns {𝓁} : sub_reg-returns-goal {𝓁}
+  sub_reg-returns known =
+      let (hrd, hrn, hrm) = known.requires in
+      let hpack : bit_or 0xcb000000 known.rd_rn_rm.result ≡ 0xcb000000 + known.args.rm * 65536 + known.args.rn * 32 + known.args.rd =
+        ap (bit_or 0xcb000000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_aligned 0xcb000000 (known.args.rm * 65536 + known.args.rn * 32 + known.args.rd) 21 omega (omega only (hrd, hrn, hrm))
+        ∙ omega in
+      ap decode hpack ∙ decode_sub_reg known.args.rd known.args.rn known.args.rm hrd hrn hrm
+
+  pub subs_reg-returns {𝓁} : subs_reg-returns-goal {𝓁}
+  subs_reg-returns known =
+      let (hrd, hrn, hrm) = known.requires in
+      let hpack : bit_or 0xeb000000 known.rd_rn_rm.result ≡ 0xeb000000 + known.args.rm * 65536 + known.args.rn * 32 + known.args.rd =
+        ap (bit_or 0xeb000000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_aligned 0xeb000000 (known.args.rm * 65536 + known.args.rn * 32 + known.args.rd) 21 omega (omega only (hrd, hrn, hrm))
+        ∙ omega in
+      ap decode hpack ∙ decode_subs_reg known.args.rd known.args.rn known.args.rm hrd hrn hrm
+
+  pub ubfm64-returns {𝓁} : ubfm64-returns-goal {𝓁}
+  ubfm64-returns known =
+      let (hrd, hrn, hir, his) = known.requires in
+      let hpack : bit_or (bit_or (bit_or 0xd3400000 (((bit_and known.args.immr 63) * 65536) % 2 ^ 32))
+            (((bit_and known.args.imms 63) * 1024) % 2 ^ 32)) known.rd_rn.result
+          ≡ 0xd3400000 + known.args.immr * 65536 + known.args.imms * 1024 + known.args.rn * 32 + known.args.rd =
+        ap (λ t. bit_or (bit_or (bit_or 0xd3400000 (((bit_and known.args.immr 63) * 65536) % 2 ^ 32))
+            (((bit_and known.args.imms 63) * 1024) % 2 ^ 32)) t) known.rd_rn.ensures.value
+        ∙ pack_bfm 0xd3400000 (known.args.rn * 32 + known.args.rd) known.args.immr known.args.imms omega (omega only (hrd, hrn)) hir his
+        ∙ omega in
+      ap decode hpack ∙ decode_ubfm64 known.args.rd known.args.rn known.args.immr known.args.imms hrd hrn hir his
+
+  pub sbfm64-returns {𝓁} : sbfm64-returns-goal {𝓁}
+  sbfm64-returns known =
+      let (hrd, hrn, hir, his) = known.requires in
+      let hpack : bit_or (bit_or (bit_or 0x93400000 (((bit_and known.args.immr 63) * 65536) % 2 ^ 32))
+            (((bit_and known.args.imms 63) * 1024) % 2 ^ 32)) known.rd_rn.result
+          ≡ 0x93400000 + known.args.immr * 65536 + known.args.imms * 1024 + known.args.rn * 32 + known.args.rd =
+        ap (λ t. bit_or (bit_or (bit_or 0x93400000 (((bit_and known.args.immr 63) * 65536) % 2 ^ 32))
+            (((bit_and known.args.imms 63) * 1024) % 2 ^ 32)) t) known.rd_rn.ensures.value
+        ∙ pack_bfm 0x93400000 (known.args.rn * 32 + known.args.rd) known.args.immr known.args.imms omega (omega only (hrd, hrn)) hir his
+        ∙ omega in
+      ap decode hpack ∙ decode_sbfm64 known.args.rd known.args.rn known.args.immr known.args.imms hrd hrn hir his
+
+  pub mul-returns {𝓁} : mul-returns-goal {𝓁}
+  mul-returns known =
+      let (hrd, hrn, hrm) = known.requires in
+      let hpack : bit_or 0x9b007c00 known.rd_rn_rm.result ≡ 0x9b000000 + known.args.rm * 65536 + 31 * 1024 + known.args.rn * 32 + known.args.rd =
+        ap (bit_or 0x9b007c00) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x9b007c00 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+        ∙ omega in
+      ap decode hpack ∙ decode_madd known.args.rd known.args.rn known.args.rm 31 hrd hrn hrm omega
+
+  pub cset-returns {𝓁} : cset-returns-goal {𝓁}
+  cset-returns known =
+      let hrd = known.requires in
+      let ic = invert_code (cond_code known.args.c) in
+      let hic : ic < 16 = omega only (cond_code_lt known.args.c) in
+      let hcode : known.code.result ≡ ic = known.code.ensures.value ∙ known.invert.ensures.value in
+      let h1 : (known.code.result * 4096) % 2 ^ 32 ≡ ic * 4096 =
+        ap (λ x. (x * 4096) % 2 ^ 32) hcode ∙ mod32_id _ (omega only hic) in
+      let h2 : bit_and known.args.rd 31 ≡ known.args.rd = bit_and_lt known.args.rd 5 hrd in
+      let s1 : bit_or 0x9a9f07e0 (ic * 4096) ≡ 0x9a9f07e0 + ic * 4096 =
+        bit_or_window_add 0x9a9f07e0 ic 12 4 refl hic in
+      let s2 : bit_or (0x9a9f07e0 + ic * 4096) known.args.rd ≡ 0x9a9f07e0 + ic * 4096 + known.args.rd =
+        bit_or_aligned (0x9a9f07e0 + ic * 4096) known.args.rd 5 omega hrd in
+      let hpack =
+        ap (λ x. bit_or (bit_or 0x9a9f07e0 x) (bit_and known.args.rd 31)) h1
+        ∙ ap (λ y. bit_or (bit_or 0x9a9f07e0 (ic * 4096)) y) h2
+        ∙ ap (λ t. bit_or t known.args.rd) s1
+        ∙ s2 in
+      ap decode hpack ∙ decode_cset known.args.rd ic hrd hic
+
+  pub csel-returns {𝓁} : csel-returns-goal {𝓁}
+  csel-returns known =
+      let (hrd, hrn, hrm) = known.requires in
+      let cc = cond_code known.args.c in
+      let hcc : cc < 16 = omega only (cond_code_lt known.args.c) in
+      let h1 : ((bit_and known.args.rm 31) * 65536) % 2 ^ 32 ≡ known.args.rm * 65536 =
+        ap (λ x. (x * 65536) % 2 ^ 32) (bit_and_lt known.args.rm 5 hrm) ∙ mod32_id _ (omega only hrm) in
+      let h2 : (known.code.result * 4096) % 2 ^ 32 ≡ cc * 4096 =
+        ap (λ x. (x * 4096) % 2 ^ 32) known.code.ensures.value ∙ mod32_id _ (omega only hcc) in
+      let s1 = bit_or_aligned 0x9a800000 (known.args.rm * 65536) 21 omega (omega only hrm) in
+      let s2 = bit_or_aligned (0x9a800000 + known.args.rm * 65536) (cc * 4096) 16 omega (omega only hcc) in
+      let s3 = bit_or_aligned (0x9a800000 + known.args.rm * 65536 + cc * 4096) (known.args.rn * 32 + known.args.rd) 12 omega (omega only (hrd, hrn)) in
+      let hpack : bit_or (bit_or (bit_or 0x9a800000 (((bit_and known.args.rm 31) * 65536) % 2 ^ 32)) ((known.code.result * 4096) % 2 ^ 32)) known.rd_rn.result
+          ≡ 0x9a800000 + known.args.rm * 65536 + cc * 4096 + known.args.rn * 32 + known.args.rd =
+        ap (λ x. bit_or (bit_or (bit_or 0x9a800000 x) ((known.code.result * 4096) % 2 ^ 32)) known.rd_rn.result) h1
+        ∙ ap (λ y. bit_or (bit_or (bit_or 0x9a800000 (known.args.rm * 65536)) y) known.rd_rn.result) h2
+        ∙ ap (λ z. bit_or (bit_or (bit_or 0x9a800000 (known.args.rm * 65536)) (cc * 4096)) z) known.rd_rn.ensures.value
+        ∙ ap (λ t. bit_or (bit_or t (cc * 4096)) (known.args.rn * 32 + known.args.rd)) s1
+        ∙ ap (λ t. bit_or t (known.args.rn * 32 + known.args.rd)) s2
+        ∙ s3
+        ∙ omega in
+      ap decode hpack ∙ decode_csel known.args.rd known.args.rn known.args.rm cc hrd hrn hrm hcc
+
+  pub ldr_uoff-returns {𝓁} : ldr_uoff-returns-goal {𝓁}
+  ldr_uoff-returns known =
+      let (hrt, hrn, hsc) = known.requires in
+      let wb = width_bits known.args.w in
+      let hwb : wb < 4 = width_bits_lt known.args.w in
+      let h1 : (known.bits.result * 2 ^ 30) % 2 ^ 32 ≡ wb * 2 ^ 30 =
+        ap (λ x. (x * 2 ^ 30) % 2 ^ 32) known.bits.ensures.value ∙ mod32_id _ (omega only hwb) in
+      let s1 = bit_or_shift_add wb 0x39400000 30 omega in
+      let s2 = bit_or_aligned (wb * 2 ^ 30 + 0x39400000) (known.args.scaled * 1024 + known.args.rn * 32 + known.args.rt) 22 omega (omega only (hrt, hrn, hsc)) in
+      let hpack =
+        ap (λ x. bit_or (bit_or x 0x39400000) known.rd_rn_imm12.result) h1
+        ∙ ap (λ z. bit_or (bit_or (wb * 2 ^ 30) 0x39400000) z) known.rd_rn_imm12.ensures.value
+        ∙ ap (λ t. bit_or t (known.args.scaled * 1024 + known.args.rn * 32 + known.args.rt)) s1
+        ∙ s2
+        ∙ omega in
+      (hpack, ap decode hpack ∙ decode_ldr_uoff wb known.args.rt known.args.rn known.args.scaled hwb hrt hrn hsc)
+
+  pub str_uoff-returns {𝓁} : str_uoff-returns-goal {𝓁}
+  str_uoff-returns known =
+      let (hrt, hrn, hsc) = known.requires in
+      let wb = width_bits known.args.w in
+      let hwb : wb < 4 = width_bits_lt known.args.w in
+      let h1 : (known.bits.result * 2 ^ 30) % 2 ^ 32 ≡ wb * 2 ^ 30 =
+        ap (λ x. (x * 2 ^ 30) % 2 ^ 32) known.bits.ensures.value ∙ mod32_id _ (omega only hwb) in
+      let s1 = bit_or_shift_add wb 0x39000000 30 omega in
+      let s2 = bit_or_aligned (wb * 2 ^ 30 + 0x39000000) (known.args.scaled * 1024 + known.args.rn * 32 + known.args.rt) 22 omega (omega only (hrt, hrn, hsc)) in
+      let hpack =
+        ap (λ x. bit_or (bit_or x 0x39000000) known.rd_rn_imm12.result) h1
+        ∙ ap (λ z. bit_or (bit_or (wb * 2 ^ 30) 0x39000000) z) known.rd_rn_imm12.ensures.value
+        ∙ ap (λ t. bit_or t (known.args.scaled * 1024 + known.args.rn * 32 + known.args.rt)) s1
+        ∙ s2
+        ∙ omega in
+      (hpack, ap decode hpack ∙ decode_str_uoff wb known.args.rt known.args.rn known.args.scaled hwb hrt hrn hsc)
+
+  pub br-returns {𝓁} : br-returns-goal {𝓁}
+  br-returns known =
+      let hrn = known.requires in
+      let h1 : ((bit_and known.args.rn 31) * 32) % 2 ^ 32 ≡ known.args.rn * 32 =
+        ap (λ x. (x * 32) % 2 ^ 32) (bit_and_lt known.args.rn 5 hrn) ∙ mod32_id _ (omega only hrn) in
+      let hpack = ap (bit_or 0xd61f0000) h1 ∙ bit_or_aligned 0xd61f0000 (known.args.rn * 32) 16 omega (omega only hrn) in
+      ap decode hpack ∙ decode_br known.args.rn hrn
+
+  pub blr-returns {𝓁} : blr-returns-goal {𝓁}
+  blr-returns known =
+      let hrn = known.requires in
+      let h1 : ((bit_and known.args.rn 31) * 32) % 2 ^ 32 ≡ known.args.rn * 32 =
+        ap (λ x. (x * 32) % 2 ^ 32) (bit_and_lt known.args.rn 5 hrn) ∙ mod32_id _ (omega only hrn) in
+      let hpack = ap (bit_or 0xd63f0000) h1 ∙ bit_or_aligned 0xd63f0000 (known.args.rn * 32) 16 omega (omega only hrn) in
+      ap decode hpack ∙ decode_blr known.args.rn hrn
+
+  pub mask_signed-returns {𝓁} : mask_signed-returns-goal {𝓁}
+  mask_signed-returns known =
+      let hbits = known.requires in
+      elim known.if-bits-ge32.branch [
+        | inl way ↦ absurd (omega only (hbits, way.if-bits-ge32.is))
+        | inr way ↦
+            let hpow_lt : 2 ^ known.args.bits < 2 ^ 32 = two-pow-lt-two-pow known.args.bits 32 hbits in
+            let hpow_pos : 0 < 2 ^ known.args.bits = two-pow-pos known.args.bits in
+            let hbmod : known.args.bits % 32 ≡ known.args.bits = mod-eq_of_lt hbits in
+            let hshl : way.wrapping_shl.result ≡ 2 ^ known.args.bits =
+              way.wrapping_shl.ensures.value
+              ∙ ap (λ e. (1 * 2 ^ e) % 2 ^ 32) hbmod
+              ∙ omega only (mod-eq_of_lt hpow_lt) in
+            let hsub : way.wrapping_sub-mask.result ≡ 2 ^ known.args.bits - 1 =
+              way.wrapping_sub-mask.ensures.exact (omega only (hshl, hpow_pos)) ∙ omega only hshl in
+            let hmask : known.if-bits-ge32.mask ≡ 2 ^ known.args.bits - 1 =
+              way.mask-is ∙ hsub in
+            let heq : bit_and known.cast_unsigned.result known.if-bits-ge32.mask ≡ from_signed known.args.bits known.args.v =
+              ap (bit_and known.cast_unsigned.result) hmask
+              ∙ bit_and_mask known.cast_unsigned.result known.args.bits
+              ∙ ap (λ x. x % 2 ^ known.args.bits) known.cast_unsigned.ensures.value
+              ∙ modulo_64_mod_bits known.args.bits known.args.v hbits in
+            let hlt : bit_and known.cast_unsigned.result known.if-bits-ge32.mask < 2 ^ known.args.bits =
+              subst (λ x. x < 2 ^ known.args.bits) (sym heq)
+                (elim known.args.v as (λ z. from_signed known.args.bits z < 2 ^ known.args.bits) [
+                  | pos n ↦ mod-lt n hpow_pos
+                  | negsuc n ↦ mod-lt _ hpow_pos
+                ]) in
+            (heq, hlt)
+      ]
+
+  pub ldur-returns {𝓁} : ldur-returns-goal {𝓁}
+  ldur-returns known =
+      let (hrt, hrn, hrange) = known.requires in
+      let wb = width_bits known.args.w in
+      let hwb : wb < 4 = width_bits_lt known.args.w in
+      let (hm_eq, hm_lt) = known.mask_signed.ensures.value in
+      let imm9 = from_signed 9 known.args.offset in
+      let himm9 : imm9 < 512 = subst (λ x. x < 512) hm_eq hm_lt in
+      let h1 : (known.bits.result * 2 ^ 30) % 2 ^ 32 ≡ wb * 2 ^ 30 =
+        ap (λ x. (x * 2 ^ 30) % 2 ^ 32) known.bits.ensures.value ∙ mod32_id _ (omega only hwb) in
+      let h2 : (known.mask_signed.result * 4096) % 2 ^ 32 ≡ imm9 * 4096 =
+        ap (λ x. (x * 4096) % 2 ^ 32) hm_eq ∙ mod32_id _ (omega only himm9) in
+      let s1 = bit_or_shift_add wb 0x38400000 30 omega in
+      let s2 = bit_or_aligned (wb * 2 ^ 30 + 0x38400000) (imm9 * 4096) 21 omega (omega only himm9) in
+      let s3 = bit_or_aligned (wb * 2 ^ 30 + 0x38400000 + imm9 * 4096) (known.args.rn * 32 + known.args.rt) 12 omega (omega only (hrt, hrn)) in
+      let hpack =
+        ap (λ x. bit_or (bit_or (bit_or x 0x38400000) ((known.mask_signed.result * 4096) % 2 ^ 32)) known.rd_rn.result) h1
+        ∙ ap (λ y. bit_or (bit_or (bit_or (wb * 2 ^ 30) 0x38400000) y) known.rd_rn.result) h2
+        ∙ ap (λ z. bit_or (bit_or (bit_or (wb * 2 ^ 30) 0x38400000) (imm9 * 4096)) z) known.rd_rn.ensures.value
+        ∙ ap (λ t. bit_or (bit_or t (imm9 * 4096)) (known.args.rn * 32 + known.args.rt)) s1
+        ∙ ap (λ t. bit_or t (known.args.rn * 32 + known.args.rt)) s2
+        ∙ s3
+        ∙ omega in
+      let hse = sign_extend_in_range 9 known.args.offset omega omega hrange in
+      (hpack, ap decode hpack ∙ decode_ldur wb known.args.rt known.args.rn imm9 hwb hrt hrn himm9
+        ∙ ap (λ s. some (RattleArm64.Syntax.load_store (RattleArm64.Syntax.decode_atomic_size wb) RattleArm64.Syntax.load_u (RattleArm64.Syntax.unscaled_off s) known.args.rn known.args.rt)) hse)
+
+  pub stur-returns {𝓁} : stur-returns-goal {𝓁}
+  stur-returns known =
+      let (hrt, hrn, hrange) = known.requires in
+      let wb = width_bits known.args.w in
+      let hwb : wb < 4 = width_bits_lt known.args.w in
+      let (hm_eq, hm_lt) = known.mask_signed.ensures.value in
+      let imm9 = from_signed 9 known.args.offset in
+      let himm9 : imm9 < 512 = subst (λ x. x < 512) hm_eq hm_lt in
+      let h1 : (known.bits.result * 2 ^ 30) % 2 ^ 32 ≡ wb * 2 ^ 30 =
+        ap (λ x. (x * 2 ^ 30) % 2 ^ 32) known.bits.ensures.value ∙ mod32_id _ (omega only hwb) in
+      let h2 : (known.mask_signed.result * 4096) % 2 ^ 32 ≡ imm9 * 4096 =
+        ap (λ x. (x * 4096) % 2 ^ 32) hm_eq ∙ mod32_id _ (omega only himm9) in
+      let s1 = bit_or_shift_add wb 0x38000000 30 omega in
+      let s2 = bit_or_aligned (wb * 2 ^ 30 + 0x38000000) (imm9 * 4096) 21 omega (omega only himm9) in
+      let s3 = bit_or_aligned (wb * 2 ^ 30 + 0x38000000 + imm9 * 4096) (known.args.rn * 32 + known.args.rt) 12 omega (omega only (hrt, hrn)) in
+      let hpack =
+        ap (λ x. bit_or (bit_or (bit_or x 0x38000000) ((known.mask_signed.result * 4096) % 2 ^ 32)) known.rd_rn.result) h1
+        ∙ ap (λ y. bit_or (bit_or (bit_or (wb * 2 ^ 30) 0x38000000) y) known.rd_rn.result) h2
+        ∙ ap (λ z. bit_or (bit_or (bit_or (wb * 2 ^ 30) 0x38000000) (imm9 * 4096)) z) known.rd_rn.ensures.value
+        ∙ ap (λ t. bit_or (bit_or t (imm9 * 4096)) (known.args.rn * 32 + known.args.rt)) s1
+        ∙ ap (λ t. bit_or t (known.args.rn * 32 + known.args.rt)) s2
+        ∙ s3
+        ∙ omega in
+      let hse = sign_extend_in_range 9 known.args.offset omega omega hrange in
+      (hpack, ap decode hpack ∙ decode_stur wb known.args.rt known.args.rn imm9 hwb hrt hrn himm9
+        ∙ ap (λ s. some (RattleArm64.Syntax.load_store (RattleArm64.Syntax.decode_atomic_size wb) RattleArm64.Syntax.store_m (RattleArm64.Syntax.unscaled_off s) known.args.rn known.args.rt)) hse)
+
+  pub adr-returns {𝓁} : adr-returns-goal {𝓁}
+  adr-returns known =
+      let (hrd, hrange) = known.requires in
+      let (hm_eq, hm_lt) = known.mask_signed-imm.ensures.value in
+      let imm = from_signed 21 known.args.delta_bytes in
+      let himm : imm < 2 ^ 21 = subst (λ x. x < 2 ^ 21) hm_eq hm_lt in
+      let lo = imm % 4 in
+      let hi = imm / 4 in
+      let hlo_lt : lo < 4 = omega only himm in
+      let hhi_lt : hi < 2 ^ 19 = omega only himm in
+      let hlo : known.lo.result ≡ lo =
+        known.lo.is ∙ ap (λ x. bit_and x 3) hm_eq ∙ bit_and_mask imm 2 in
+      let hhi : known.hi.result ≡ hi =
+        known.hi.is ∙ ap (λ x. bit_and (x / 4) 0x7ffff) hm_eq ∙ bit_and_lt hi 19 hhi_lt in
+      let h1 : (known.lo.result * 2 ^ 29) % 2 ^ 32 ≡ lo * 2 ^ 29 =
+        ap (λ x. (x * 2 ^ 29) % 2 ^ 32) hlo ∙ mod32_id _ (omega only hlo_lt) in
+      let h2 : (known.hi.result * 32) % 2 ^ 32 ≡ hi * 32 =
+        ap (λ x. (x * 32) % 2 ^ 32) hhi ∙ mod32_id _ (omega only hhi_lt) in
+      let h3 : bit_and known.args.rd 31 ≡ known.args.rd = bit_and_lt known.args.rd 5 hrd in
+      let s1 = bit_or_shift_add lo 0x10000000 29 omega in
+      let s2 = bit_or_aligned (lo * 2 ^ 29 + 0x10000000) (hi * 32) 24 omega (omega only hhi_lt) in
+      let s3 = bit_or_aligned (lo * 2 ^ 29 + 0x10000000 + hi * 32) known.args.rd 5 omega hrd in
+      let hpack =
+        ap (λ x. bit_or (bit_or (bit_or x 0x10000000) ((known.hi.result * 32) % 2 ^ 32)) (bit_and known.args.rd 31)) h1
+        ∙ ap (λ y. bit_or (bit_or (bit_or (lo * 2 ^ 29) 0x10000000) y) (bit_and known.args.rd 31)) h2
+        ∙ ap (λ z. bit_or (bit_or (bit_or (lo * 2 ^ 29) 0x10000000) (hi * 32)) z) h3
+        ∙ ap (λ t. bit_or (bit_or t (hi * 32)) known.args.rd) s1
+        ∙ ap (λ t. bit_or t known.args.rd) s2
+        ∙ s3 in
+      let hrec : lo + 4 * hi ≡ imm = omega in
+      let hse = ap (sign_extend 21 64) hrec ∙ sign_extend_in_range 21 known.args.delta_bytes omega omega hrange in
+      ap decode hpack ∙ decode_adr known.args.rd lo hi hrd hlo_lt hhi_lt
+      ∙ ap (λ s. some (RattleArm64.Syntax.adr std.Bool.false s known.args.rd)) hse
+
+  pub b_rel-returns {𝓁} : b_rel-returns-goal {𝓁}
+  b_rel-returns known =
+      let hrange = known.requires in
+      let (hm_eq, hm_lt) = known.mask_signed.ensures.value in
+      let imm26 = from_signed 26 known.args.words in
+      let himm26 : imm26 < 2 ^ 26 = subst (λ x. x < 2 ^ 26) hm_eq hm_lt in
+      let hpack = ap (bit_or 0x14000000) hm_eq ∙ bit_or_aligned 0x14000000 imm26 26 omega himm26 in
+      let hse = sign_extend_in_range 26 known.args.words omega omega hrange in
+      ap decode hpack ∙ decode_b_rel imm26 himm26
+      ∙ ap (λ s. some (RattleArm64.Syntax.branch_imm std.Bool.false s)) hse
+
+  pub bl_rel-returns {𝓁} : bl_rel-returns-goal {𝓁}
+  bl_rel-returns known =
+      let hrange = known.requires in
+      let (hm_eq, hm_lt) = known.mask_signed.ensures.value in
+      let imm26 = from_signed 26 known.args.words in
+      let himm26 : imm26 < 2 ^ 26 = subst (λ x. x < 2 ^ 26) hm_eq hm_lt in
+      let hpack = ap (bit_or 0x94000000) hm_eq ∙ bit_or_aligned 0x94000000 imm26 26 omega himm26 in
+      let hse = sign_extend_in_range 26 known.args.words omega omega hrange in
+      ap decode hpack ∙ decode_bl_rel imm26 himm26
+      ∙ ap (λ s. some (RattleArm64.Syntax.branch_imm std.Bool.true s)) hse
+
+  pub b_cond-returns {𝓁} : b_cond-returns-goal {𝓁}
+  b_cond-returns known =
+      let hrange = known.requires in
+      let cc = cond_code known.args.c in
+      let hcc : cc < 16 = omega only (cond_code_lt known.args.c) in
+      let (hm_eq, hm_lt) = known.mask_signed.ensures.value in
+      let imm19 = from_signed 19 known.args.words in
+      let himm19 : imm19 < 2 ^ 19 = subst (λ x. x < 2 ^ 19) hm_eq hm_lt in
+      let h1 : (known.mask_signed.result * 32) % 2 ^ 32 ≡ imm19 * 32 =
+        ap (λ x. (x * 32) % 2 ^ 32) hm_eq ∙ mod32_id _ (omega only himm19) in
+      let s1 = bit_or_aligned 0x54000000 (imm19 * 32) 24 omega (omega only himm19) in
+      let s2 = bit_or_aligned (0x54000000 + imm19 * 32) cc 5 omega (omega only hcc) in
+      let hpack =
+        ap (λ x. bit_or (bit_or 0x54000000 x) known.code.result) h1
+        ∙ ap (λ y. bit_or (bit_or 0x54000000 (imm19 * 32)) y) known.code.ensures.value
+        ∙ ap (λ t. bit_or t cc) s1
+        ∙ s2 in
+      let hse = sign_extend_in_range 19 known.args.words omega omega hrange in
+      ap decode hpack ∙ decode_b_cond cc imm19 hcc himm19
+      ∙ ap (λ s. some (RattleArm64.Syntax.branch_cond s (RattleArm64.Words.cond_decode cc))) hse
+
+  pub cbz-returns {𝓁} : cbz-returns-goal {𝓁}
+  cbz-returns known =
+      let (hrt, hrange) = known.requires in
+      let (hm_eq, hm_lt) = known.mask_signed.ensures.value in
+      let imm19 = from_signed 19 known.args.words in
+      let himm19 : imm19 < 2 ^ 19 = subst (λ x. x < 2 ^ 19) hm_eq hm_lt in
+      let h1 : (known.mask_signed.result * 32) % 2 ^ 32 ≡ imm19 * 32 =
+        ap (λ x. (x * 32) % 2 ^ 32) hm_eq ∙ mod32_id _ (omega only himm19) in
+      let h2 : bit_and known.args.rt 31 ≡ known.args.rt = bit_and_lt known.args.rt 5 hrt in
+      let s1 = bit_or_aligned 0xb4000000 (imm19 * 32) 24 omega (omega only himm19) in
+      let s2 = bit_or_aligned (0xb4000000 + imm19 * 32) known.args.rt 5 omega hrt in
+      let hpack =
+        ap (λ x. bit_or (bit_or 0xb4000000 x) (bit_and known.args.rt 31)) h1
+        ∙ ap (λ y. bit_or (bit_or 0xb4000000 (imm19 * 32)) y) h2
+        ∙ ap (λ t. bit_or t known.args.rt) s1
+        ∙ s2 in
+      let hse = sign_extend_in_range 19 known.args.words omega omega hrange in
+      ap decode hpack ∙ decode_cbz known.args.rt imm19 hrt himm19
+      ∙ ap (λ s. some (RattleArm64.Syntax.compare_branch std.Bool.true std.Bool.false s known.args.rt)) hse
+
+  pub cbnz-returns {𝓁} : cbnz-returns-goal {𝓁}
+  cbnz-returns known =
+      let (hrt, hrange) = known.requires in
+      let (hm_eq, hm_lt) = known.mask_signed.ensures.value in
+      let imm19 = from_signed 19 known.args.words in
+      let himm19 : imm19 < 2 ^ 19 = subst (λ x. x < 2 ^ 19) hm_eq hm_lt in
+      let h1 : (known.mask_signed.result * 32) % 2 ^ 32 ≡ imm19 * 32 =
+        ap (λ x. (x * 32) % 2 ^ 32) hm_eq ∙ mod32_id _ (omega only himm19) in
+      let h2 : bit_and known.args.rt 31 ≡ known.args.rt = bit_and_lt known.args.rt 5 hrt in
+      let s1 = bit_or_aligned 0xb5000000 (imm19 * 32) 24 omega (omega only himm19) in
+      let s2 = bit_or_aligned (0xb5000000 + imm19 * 32) known.args.rt 5 omega hrt in
+      let hpack =
+        ap (λ x. bit_or (bit_or 0xb5000000 x) (bit_and known.args.rt 31)) h1
+        ∙ ap (λ y. bit_or (bit_or 0xb5000000 (imm19 * 32)) y) h2
+        ∙ ap (λ t. bit_or t known.args.rt) s1
+        ∙ s2 in
+      let hse = sign_extend_in_range 19 known.args.words omega omega hrange in
+      ap decode hpack ∙ decode_cbnz known.args.rt imm19 hrt himm19
+      ∙ ap (λ s. some (RattleArm64.Syntax.compare_branch std.Bool.true std.Bool.true s known.args.rt)) hse

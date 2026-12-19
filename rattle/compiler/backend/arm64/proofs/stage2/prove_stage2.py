@@ -4,10 +4,10 @@
 """Stage 2 proof driver for the ARM64 backend (without Bazel).
 
 Caches `checked_arm64_logic` (42 base Rattle logic libraries + RattleBehavior,
-RattleInstances, RattleFunction, RattleArm64) and standard library contracts
-(`core`, and later `global`/`alloc`/`std` as needed), then proves verbatim
-functions extracted from `rattle/compiler/backend/arm64/src/` directly against
-the `RattleArm64` processor model via `rattle theorem` and `rattle typing`.
+RattleInstances, RattleFunction, RattleArm64, Arm64Stage2) and standard library
+contracts (`core`, `global`, `alloc`), then proves verbatim functions extracted
+from `rattle/compiler/backend/arm64/src/` directly against the `RattleArm64`
+processor model via `rattle theorem` and `rattle typing`.
 """
 
 import argparse
@@ -35,6 +35,7 @@ def logic_libraries() -> list[tuple[str, Path]]:
         ("RattleInstances", RATTLE_DIR / "compiler/backend/refinement/instances/src"),
         ("RattleFunction", RATTLE_DIR / "compiler/backend/refinement/function/src"),
         ("RattleArm64", RATTLE_DIR / "compiler/backend/refinement/arm64/src"),
+        ("Arm64Stage2", HERE / "shared/src"),
     ]
 
 
@@ -99,57 +100,82 @@ def crate_spec_args(crate_dir: Path) -> list[str]:
     return args
 
 
-def ensure_core(
+def ensure_stdlib_crate(
+    name: str,
+    lib_crates: str,
+    deps_ifaces: list[Path],
+    deps_contracts: list[Path],
     rattle: Path,
     cache_dir: Path,
     logic_args: list[str],
     hashes_file: Path,
+    extra_contract_args: list[str] = (),
 ) -> tuple[Path, Path]:
-    core_dir = RATTLE_DIR / "library/core"
-    iface = cache_dir / "core.interface"
-    contracts = cache_dir / "core.contracts"
-    marker = cache_dir / ".core_ok"
+    crate_dir = RATTLE_DIR / "library" / name
+    iface = cache_dir / f"{name}.interface"
+    contracts = cache_dir / f"{name}.contracts"
+    marker = cache_dir / f".{name}_ok"
     st = rattle.stat()
     want = f"{st.st_size}:{st.st_mtime_ns}:{hashes_file.stat().st_mtime_ns}\n"
 
     if not (iface.exists() and contracts.exists() and marker.exists() and marker.read_text() == want):
         t0 = time.monotonic()
-        subprocess.run(
-            [
-                str(rattle), "interface",
-                "--crate-name", "core",
-                "--output", str(iface),
-                "--library-crates", "core",
-                "library/core/src/lib.rt",
-            ],
-            cwd=RATTLE_DIR,
-            check=True,
-        )
-        subprocess.run(
-            [
-                str(rattle), "contracts",
-                "--crate-name", "core",
-                "--output", str(contracts),
-                "--library-crates", "core",
-                *logic_args,
-                *crate_spec_args(core_dir),
-                "library/core/src/lib.rt",
-            ],
-            cwd=RATTLE_DIR,
-            check=True,
-        )
+        iface_cmd = [
+            str(rattle), "interface",
+            "--crate-name", name,
+            "--output", str(iface),
+            "--library-crates", lib_crates,
+        ]
+        for dep in deps_ifaces:
+            iface_cmd += ["--interface", str(dep)]
+        iface_cmd.append(f"library/{name}/src/lib.rt")
+        subprocess.run(iface_cmd, cwd=RATTLE_DIR, check=True)
+
+        ctr_cmd = [
+            str(rattle), "contracts",
+            "--crate-name", name,
+            "--output", str(contracts),
+            "--library-crates", lib_crates,
+            *extra_contract_args,
+        ]
+        for dep in deps_ifaces:
+            ctr_cmd += ["--interface", str(dep)]
+        for dep in deps_contracts:
+            ctr_cmd += ["--contracts", str(dep)]
+        ctr_cmd += [*logic_args, *crate_spec_args(crate_dir), f"library/{name}/src/lib.rt"]
+        subprocess.run(ctr_cmd, cwd=RATTLE_DIR, check=True)
         marker.write_text(want, encoding="utf-8")
-        print(f"[stage2] built core interface + contracts in {time.monotonic() - t0:.1f}s", flush=True)
+        print(f"[stage2] built {name} interface + contracts in {time.monotonic() - t0:.1f}s", flush=True)
 
     return iface, contracts
 
 
-def extract_fn(source_path: Path, fn_name: str) -> str:
-    """Extract a verbatim `fn <name>(...) { ... }` definition from a backend `.rt` file."""
-    text = source_path.read_text(encoding="utf-8")
-    m = re.search(rf"(?m)^(?:pub )?fn {re.escape(fn_name)}\b", text)
+def ensure_stdlib(
+    rattle: Path,
+    cache_dir: Path,
+    logic_args: list[str],
+    hashes_file: Path,
+    need_alloc: bool = False,
+) -> tuple[str, list[Path], list[Path]]:
+    c_i, c_c = ensure_stdlib_crate("core", "core", [], [], rattle, cache_dir, logic_args, hashes_file)
+    if not need_alloc:
+        return "core", [c_i], [c_c]
+    g_i, g_c = ensure_stdlib_crate(
+        "global", "core,global", [c_i], [c_c], rattle, cache_dir, logic_args, hashes_file
+    )
+    a_i, a_c = ensure_stdlib_crate(
+        "alloc", "core,global,alloc", [c_i, g_i], [c_c, g_c],
+        rattle, cache_dir, logic_args, hashes_file,
+        extra_contract_args=["--max-type-depth", "6"],
+    )
+    return "core,global,alloc", [c_i, g_i, a_i], [c_c, g_c, a_c]
+
+
+def extract_block(text: str, pattern: str) -> str:
+    """Extract a verbatim brace-delimited item matching `pattern` from `.rt` text."""
+    m = re.search(pattern, text)
     if not m:
-        raise SystemExit(f"could not find fn {fn_name} in {source_path}")
+        raise SystemExit(f"could not find pattern `{pattern}`")
     start = m.start()
     brace = text.index("{", start)
     depth = 0
@@ -162,16 +188,27 @@ def extract_fn(source_path: Path, fn_name: str) -> str:
             if depth == 0:
                 return text[start : i + 1]
         i += 1
-    raise SystemExit(f"unbalanced braces in {fn_name}")
+    raise SystemExit(f"unbalanced braces for `{pattern}`")
+
+
+def extract_fn(source_path: Path, fn_name: str) -> str:
+    """Extract a verbatim `fn <name>(...) { ... }` definition from a backend `.rt` file."""
+    text = source_path.read_text(encoding="utf-8")
+    return extract_block(text, rf"(?m)^(?:pub )?fn {re.escape(fn_name)}\b")
+
+
+def attach_contract(fn_src: str, contract: str, make_pub: bool = False) -> str:
+    """Insert contract clauses right before the opening `{` of `fn_src`, keeping body verbatim."""
+    sig, rest = fn_src.split(" {", 1)
+    if make_pub and not sig.startswith("pub "):
+        sig = "pub " + sig
+    return f"{sig}\n{contract}\n{{{rest}"
 
 
 def build_access_source(out_rt: Path) -> None:
     """Build the `.rt` file for proving `promote.rt::access` verbatim."""
     body = extract_fn(ARM64_SRC / "buf/promote.rt", "access")
-    # Insert `pub` and contract before the opening `{`, keeping the body byte-for-byte identical.
-    sig, rest = body.split(" {", 1)
-    if not sig.startswith("pub "):
-        sig = "pub " + sig
+    fn_with_ctr = attach_contract(body, "    ensures { specs.AccessMatches word frame result }", make_pub=True)
     source = f"""// Extracted verbatim from rattle/compiler/backend/arm64/src/buf/promote.rt (`access`).
 #![total]
 #![targets("x86_64-linux")]
@@ -179,10 +216,112 @@ def build_access_source(out_rt: Path) -> None:
 const FP: u32 = 29;
 const SP: u32 = 31;
 
-{sig}
-    ensures {{ specs.AccessMatches word frame result }}
-{{{rest}
+{fn_with_ctr}
 """
+    out_rt.write_text(source, encoding="utf-8")
+
+
+def build_encoders_source(out_rt: Path) -> None:
+    """Build the `.rt` file for proving `arm64.rt` encoders verbatim."""
+    text = (ARM64_SRC / "arm64.rt").read_text(encoding="utf-8")
+
+    # Verbatim enums, constants, and impls from arm64.rt
+    width_enum = extract_block(text, r"(?m)^#\[derive\(Clone, Copy, PartialEq, Eq\)\]\npub enum Width\b")
+    cond_enum = extract_block(text, r"(?m)^#\[derive\(Clone, Copy, PartialEq, Eq\)\]\npub enum Cond\b")
+
+    # Extract register constants lines
+    const_lines = []
+    for line in text.splitlines():
+        if re.match(r"^pub const (X\d+|XZR|SP|FP|LR|TLS_REG|BASE_REG|LIMIT_REG|RES_REG|RET|NOP|YIELD|DMB_ISH|CLREX): u32 =", line):
+            const_lines.append(line)
+
+    # Extract Width and Cond impl methods verbatim and attach contracts
+    width_impl_raw = extract_block(text, r"(?m)^impl Width\b")
+    w_bits = attach_contract(
+        extract_block(width_impl_raw, r"(?m)^\s+pub fn bits\b"),
+        "        ensures { result ≡ specs.width_bits self }",
+    )
+    w_bytes = attach_contract(
+        extract_block(width_impl_raw, r"(?m)^\s+pub fn bytes\b"),
+        "        ensures { result ≡ specs.width_bytes self }",
+    )
+    w_from_bytes = attach_contract(
+        extract_block(width_impl_raw, r"(?m)^\s+pub fn from_bytes\b"),
+        "        ensures { specs.FromBytesOk n result }",
+    )
+
+    cond_impl_raw = extract_block(text, r"(?m)^impl Cond\b")
+    c_code = attach_contract(
+        extract_block(cond_impl_raw, r"(?m)^\s+pub fn code\b"),
+        "        ensures { result ≡ specs.cond_code self }",
+    )
+    c_invert = attach_contract(
+        extract_block(cond_impl_raw, r"(?m)^\s+pub fn invert\b"),
+        "        ensures { specs.cond_code result ≡ specs.invert_code (specs.cond_code self) }",
+    )
+
+    # Verbatim encoder functions with exact RattleArm64.Decode.decode contracts
+    fns: list[tuple[str, str]] = [
+        ("rd_rn", "    requires { rd < 32 × rn < 32 }\n    ensures { result ≡ rn * 32 + rd }"),
+        ("rd_rn_rm", "    requires { rd < 32 × rn < 32 × rm < 32 }\n    ensures { result ≡ rm * 65536 + rn * 32 + rd }"),
+        ("rd_rn_imm12", "    requires { rd < 32 × rn < 32 × imm < 4096 }\n    ensures { result ≡ imm * 1024 + rn * 32 + rd }"),
+        ("movz", "    requires { rd < 32 × imm16 < 65536 × hw < 4 }\n    ensures { specs.DecodesMovz rd imm16 hw result }"),
+        ("movk", "    requires { rd < 32 × imm16 < 65536 × hw < 4 }\n    ensures { specs.DecodesMovk rd imm16 hw result }"),
+        ("movn", "    requires { rd < 32 × imm16 < 65536 × hw < 4 }\n    ensures { specs.DecodesMovn rd imm16 hw result }"),
+        ("add_imm", "    requires { rd < 32 × rn < 32 × imm < 4096 }\n    ensures { specs.DecodesAddImm rd rn imm result }"),
+        ("add_imm12", "    requires { rd < 32 × rn < 32 × imm < 4096 }\n    ensures { specs.DecodesAddImm12 rd rn imm result }"),
+        ("sub_imm", "    requires { rd < 32 × rn < 32 × imm < 4096 }\n    ensures { specs.DecodesSubImm rd rn imm result }"),
+        ("sub_imm12", "    requires { rd < 32 × rn < 32 × imm < 4096 }\n    ensures { specs.DecodesSubImm12 rd rn imm result }"),
+        ("adds_imm", "    requires { rd < 32 × rn < 32 × imm < 4096 }\n    ensures { specs.DecodesAddsImm rd rn imm result }"),
+        ("subs_imm", "    requires { rd < 32 × rn < 32 × imm < 4096 }\n    ensures { specs.DecodesSubsImm rd rn imm result }"),
+        ("cmp_imm", "    requires { rn < 32 × imm < 4096 }\n    ensures { specs.DecodesSubsImm 31 rn imm result }"),
+        ("cmn_imm", "    requires { rn < 32 × imm < 4096 }\n    ensures { specs.DecodesAddsImm 31 rn imm result }"),
+        ("mov_reg", "    requires { rd < 32 × rm < 32 }\n    ensures { specs.DecodesMovReg rd rm result }"),
+        ("mov_sp", "    requires { rd < 32 × rn < 32 }\n    ensures { specs.DecodesAddImm rd rn 0 result }"),
+        ("add_reg", "    requires { rd < 32 × rn < 32 × rm < 32 }\n    ensures { specs.DecodesAddReg rd rn rm result }"),
+        ("add_sp_reg", "    requires { rd < 32 × rn < 32 × rm < 32 }\n    ensures { specs.DecodesAddSpReg rd rn rm result }"),
+        ("sub_sp_reg", "    requires { rd < 32 × rn < 32 × rm < 32 }\n    ensures { specs.DecodesSubSpReg rd rn rm result }"),
+        ("sub_reg", "    requires { rd < 32 × rn < 32 × rm < 32 }\n    ensures { specs.DecodesSubReg rd rn rm result }"),
+        ("subs_reg", "    requires { rd < 32 × rn < 32 × rm < 32 }\n    ensures { specs.DecodesSubsReg rd rn rm result }"),
+        ("cmp_reg", "    requires { rn < 32 × rm < 32 }\n    ensures { specs.DecodesSubsReg 31 rn rm result }"),
+        ("ubfm64", "    requires { rd < 32 × rn < 32 × immr < 64 × imms < 64 }\n    ensures { specs.DecodesUbfm64 rd rn immr imms result }"),
+        ("sbfm64", "    requires { rd < 32 × rn < 32 × immr < 64 × imms < 64 }\n    ensures { specs.DecodesSbfm64 rd rn immr imms result }"),
+        ("uxt", "    requires { rd < 32 × rn < 32 }\n    ensures { specs.DecodesUxt w rd rn result }"),
+        ("sxt", "    requires { rd < 32 × rn < 32 }\n    ensures { specs.DecodesSxt w rd rn result }"),
+        ("mul", "    requires { rd < 32 × rn < 32 × rm < 32 }\n    ensures { specs.DecodesMul rd rn rm result }"),
+        ("cset", "    requires { rd < 32 }\n    ensures { specs.DecodesCset rd c result }"),
+        ("csel", "    requires { rd < 32 × rn < 32 × rm < 32 }\n    ensures { specs.DecodesCsel rd rn rm c result }"),
+        ("ldr_uoff", "    requires { rt < 32 × rn < 32 × scaled < 4096 }\n    ensures { specs.DecodesLdrUoff w rt rn scaled result }"),
+        ("str_uoff", "    requires { rt < 32 × rn < 32 × scaled < 4096 }\n    ensures { specs.DecodesStrUoff w rt rn scaled result }"),
+        ("br", "    requires { rn < 32 }\n    ensures { specs.DecodesBr rn result }"),
+        ("blr", "    requires { rn < 32 }\n    ensures { specs.DecodesBlr rn result }"),
+        ("mask_signed", "    requires { bits < 32 }\n    ensures { specs.MaskSignedOk bits v result }"),
+        ("ldur", "    requires { rt < 32 × rn < 32 × specs.SignedInRange 9 offset }\n    ensures { specs.DecodesLdur w rt rn offset result }"),
+        ("stur", "    requires { rt < 32 × rn < 32 × specs.SignedInRange 9 offset }\n    ensures { specs.DecodesStur w rt rn offset result }"),
+        ("adr", "    requires { rd < 32 × specs.SignedInRange 21 delta_bytes }\n    ensures { specs.DecodesAdr rd delta_bytes result }"),
+        ("b_rel", "    requires { specs.SignedInRange 26 words }\n    ensures { specs.DecodesBRel words result }"),
+        ("bl_rel", "    requires { specs.SignedInRange 26 words }\n    ensures { specs.DecodesBlRel words result }"),
+        ("b_cond", "    requires { specs.SignedInRange 19 words }\n    ensures { specs.DecodesBCond c words result }"),
+        ("cbz", "    requires { rt < 32 × specs.SignedInRange 19 words }\n    ensures { specs.DecodesCbz rt words result }"),
+        ("cbnz", "    requires { rt < 32 × specs.SignedInRange 19 words }\n    ensures { specs.DecodesCbnz rt words result }"),
+    ]
+
+    fn_blocks = []
+    for name, ctr in fns:
+        raw = extract_block(text, rf"(?m)^(?:pub )?fn {re.escape(name)}\b")
+        fn_blocks.append(attach_contract(raw, ctr))
+
+    source = "\n\n".join([
+        "// Extracted verbatim from rattle/compiler/backend/arm64/src/arm64.rt.",
+        "#![total]",
+        '#![targets("x86_64-linux")]',
+        width_enum,
+        f"impl Width {{\n{w_bits}\n\n{w_bytes}\n\n{w_from_bytes}\n}}",
+        "\n".join(const_lines),
+        cond_enum,
+        f"impl Cond {{\n{c_code}\n\n{c_invert}\n}}",
+        *fn_blocks,
+    ]) + "\n"
     out_rt.write_text(source, encoding="utf-8")
 
 
@@ -194,8 +333,12 @@ def prove_crate(
     proofs_dir: Path,
     cache_dir: Path,
     threads: int,
+    need_alloc: bool = False,
+    dep_ifaces: list[Path] = (),
+    dep_contracts: list[Path] = (),
+    emit_interface_and_contracts: bool = False,
     extra_args: list[str] = (),
-) -> None:
+) -> tuple[Path | None, Path | None]:
     hashes_file, checked_dir, libs = ensure_logic(rattle, cache_dir, threads)
     logic_args = [
         "--checked-logic", str(checked_dir),
@@ -206,27 +349,38 @@ def prove_crate(
     for n, p in libs:
         logic_args += ["--logic", f"{n}={p}"]
 
-    core_iface, core_contracts = ensure_core(rattle, cache_dir, logic_args, hashes_file)
+    lib_crates, std_ifaces, std_contracts = ensure_stdlib(
+        rattle, cache_dir, logic_args, hashes_file, need_alloc=need_alloc
+    )
+    all_ifaces = [*std_ifaces, *dep_ifaces]
+    all_contracts = [*std_contracts, *dep_contracts]
+
     work = cache_dir / "work" / crate_name
     work.mkdir(parents=True, exist_ok=True)
     thm = work / f"{crate_name}.theorem"
     typed = work / f"{crate_name}.typing"
 
     spec_args = []
+    spec_antt_args = []
     for f in sorted(specs_dir.rglob("*.antt")):
-        spec_args += ["--spec", f"{f.relative_to(specs_dir)}={f}"]
+        rel = f.relative_to(specs_dir)
+        spec_args += ["--spec", f"{rel}={f}"]
+        spec_antt_args += ["--antt", f"{rel}={f}"]
     proof_args = []
     for f in sorted(proofs_dir.rglob("*.antt")):
         proof_args += ["--antt", f"{f.relative_to(proofs_dir)}={f}"]
+
+    dep_iface_args = [x for p in all_ifaces for x in ("--interface", str(p))]
+    dep_ctr_args = [x for p in all_contracts for x in ("--contracts", str(p))]
 
     t0 = time.monotonic()
     cmd_thm = [
         str(rattle), "theorem",
         "--crate-name", crate_name,
         "--output", str(thm),
-        "--library-crates", "core",
-        "--interface", str(core_iface),
-        "--contracts", str(core_contracts),
+        "--library-crates", lib_crates,
+        *dep_iface_args,
+        *dep_ctr_args,
         *logic_args,
         *spec_args,
         *proof_args,
@@ -245,8 +399,8 @@ def prove_crate(
         str(rattle), "typing",
         "--crate-name", crate_name,
         "--output", str(typed),
-        "--library-crates", "core",
-        "--contracts", str(core_contracts),
+        "--library-crates", lib_crates,
+        *dep_ctr_args,
         *logic_args,
         str(thm),
     ]
@@ -256,6 +410,42 @@ def prove_crate(
         raise SystemExit(res2.returncode)
     print(f"[stage2] `{crate_name}` typing PASSED in {time.monotonic() - t1:.1f}s", flush=True)
 
+    out_iface = None
+    out_ctr = None
+    if emit_interface_and_contracts:
+        out_iface = work / f"{crate_name}.interface"
+        out_ctr = work / f"{crate_name}.contracts"
+        subprocess.run(
+            [
+                str(rattle), "interface",
+                "--crate-name", crate_name,
+                "--output", str(out_iface),
+                "--library-crates", lib_crates,
+                *dep_iface_args,
+                str(root_rt),
+            ],
+            cwd=RATTLE_DIR,
+            check=True,
+        )
+        subprocess.run(
+            [
+                str(rattle), "contracts",
+                "--crate-name", crate_name,
+                "--output", str(out_ctr),
+                "--library-crates", lib_crates,
+                *dep_iface_args,
+                *dep_ctr_args,
+                *logic_args,
+                *spec_antt_args,
+                str(root_rt),
+            ],
+            cwd=RATTLE_DIR,
+            check=True,
+        )
+        print(f"[stage2] `{crate_name}` interface + contracts built", flush=True)
+
+    return out_iface, out_ctr
+
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Stage 2 ARM64 backend proof driver")
@@ -263,24 +453,32 @@ def main() -> None:
     ap.add_argument("--cache", type=Path, default=Path("/tmp/arm64-stage2-cache"))
     ap.add_argument("-j", "--threads", type=int, default=8)
     ap.add_argument("--only", default=None, help="Prove only functions with this prefix")
-    ap.add_argument("target", nargs="?", default="access", choices=["access", "all"])
+    ap.add_argument("target", nargs="?", default="all", choices=["access", "encoders", "all"])
     args = ap.parse_args()
 
     extra = ["--only", args.only] if args.only else []
     gen = args.cache / "gen"
     gen.mkdir(parents=True, exist_ok=True)
+    rattle = args.rattle.resolve()
+    cache = args.cache.resolve()
 
     if args.target in ("access", "all"):
         out_rt = gen / "access.rt"
         build_access_source(out_rt)
         prove_crate(
-            args.rattle.resolve(),
-            "arm64_access",
-            out_rt,
-            HERE / "access/specs",
-            HERE / "access/proofs",
-            args.cache.resolve(),
-            args.threads,
+            rattle, "arm64_access", out_rt,
+            HERE / "access/specs", HERE / "access/proofs",
+            cache, args.threads, extra_args=extra,
+        )
+
+    if args.target in ("encoders", "all"):
+        out_rt = gen / "encoders.rt"
+        build_encoders_source(out_rt)
+        prove_crate(
+            rattle, "arm64_encoders", out_rt,
+            HERE / "encoders/specs", HERE / "encoders/proofs",
+            cache, args.threads,
+            emit_interface_and_contracts=(args.only is None),
             extra_args=extra,
         )
 

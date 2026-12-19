@@ -1,0 +1,260 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Parametric decode lemmas for AArch64 instruction encodings used by the ARM64 backend.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from RattleArm64.Decode use decode
+from RattleArm64.Syntax use
+    add_sub_ext, add_sub_imm, add_sub_shift, adr, bitfield, blr, br, branch_cond, branch_imm,
+    branch_reg, compare_branch, cond_select, csel, csinc, decode_atomic_size, hint, load_store,
+    load_u, logical_shift, mov_wide, movk, movn, movz, mul_add_sub, nop, op_orr, ret, sbfm, store_m,
+    ubfm, unscaled_off, unsigned_off
+from RattleArm64.Words use cond_decode, lsl, sign_extend, uxtx
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+-- ---- Move wide immediates (64-bit)
+
+pub decode_movz : (rd imm16 hw : ℕ) → rd < 32 → imm16 < 65536 → hw < 4
+    → decode (0xd2800000 + hw * 2 ^ 21 + imm16 * 32 + rd) ≡ some (mov_wide true movz hw imm16 rd)
+decode_movz rd imm16 hw hrd himm hhw =
+    let hsplit : (hw ≡ 0) ⊎ (hw ≡ 1) ⊎ (hw ≡ 2) ⊎ (hw ≡ 3) = omega only hhw in
+    elim hsplit [
+      | inl e0 ↦ grind_qf only (e0, hrd, himm)
+      | inr (inl e1) ↦ grind_qf only (e1, hrd, himm)
+      | inr (inr (inl e2)) ↦ grind_qf only (e2, hrd, himm)
+      | inr (inr (inr e3)) ↦ grind_qf only (e3, hrd, himm)
+    ]
+
+pub decode_movk : (rd imm16 hw : ℕ) → rd < 32 → imm16 < 65536 → hw < 4
+    → decode (0xf2800000 + hw * 2 ^ 21 + imm16 * 32 + rd) ≡ some (mov_wide true movk hw imm16 rd)
+decode_movk rd imm16 hw hrd himm hhw = grind_qf only (hrd, himm, hhw)
+
+pub decode_movn : (rd imm16 hw : ℕ) → rd < 32 → imm16 < 65536 → hw < 4
+    → decode (0x92800000 + hw * 2 ^ 21 + imm16 * 32 + rd) ≡ some (mov_wide true movn hw imm16 rd)
+decode_movn rd imm16 hw hrd himm hhw = grind_qf only (hrd, himm, hhw)
+
+-- ---- Add / Sub immediate (64-bit)
+
+pub decode_add_imm : (rd rn imm12 : ℕ) → rd < 32 → rn < 32 → imm12 < 4096
+    → decode (0x91000000 + imm12 * 1024 + rn * 32 + rd) ≡ some (add_sub_imm 1 0 0 0 imm12 rn rd)
+decode_add_imm rd rn imm12 hrd hrn himm = grind_qf only (hrd, hrn, himm)
+
+pub decode_add_imm12 : (rd rn imm12 : ℕ) → rd < 32 → rn < 32 → imm12 < 4096
+    → decode (0x91400000 + imm12 * 1024 + rn * 32 + rd) ≡ some (add_sub_imm 1 0 0 1 imm12 rn rd)
+decode_add_imm12 rd rn imm12 hrd hrn himm = grind_qf only (hrd, hrn, himm)
+
+pub decode_sub_imm : (rd rn imm12 : ℕ) → rd < 32 → rn < 32 → imm12 < 4096
+    → decode (0xd1000000 + imm12 * 1024 + rn * 32 + rd) ≡ some (add_sub_imm 1 1 0 0 imm12 rn rd)
+decode_sub_imm rd rn imm12 hrd hrn himm = grind_qf only (hrd, hrn, himm)
+
+pub decode_sub_imm12 : (rd rn imm12 : ℕ) → rd < 32 → rn < 32 → imm12 < 4096
+    → decode (0xd1400000 + imm12 * 1024 + rn * 32 + rd) ≡ some (add_sub_imm 1 1 0 1 imm12 rn rd)
+decode_sub_imm12 rd rn imm12 hrd hrn himm = grind_qf only (hrd, hrn, himm)
+
+pub decode_adds_imm : (rd rn imm12 : ℕ) → rd < 32 → rn < 32 → imm12 < 4096
+    → decode (0xb1000000 + imm12 * 1024 + rn * 32 + rd) ≡ some (add_sub_imm 1 0 1 0 imm12 rn rd)
+decode_adds_imm rd rn imm12 hrd hrn himm = grind_qf only (hrd, hrn, himm)
+
+pub decode_subs_imm : (rd rn imm12 : ℕ) → rd < 32 → rn < 32 → imm12 < 4096
+    → decode (0xf1000000 + imm12 * 1024 + rn * 32 + rd) ≡ some (add_sub_imm 1 1 1 0 imm12 rn rd)
+decode_subs_imm rd rn imm12 hrd hrn himm = grind_qf only (hrd, hrn, himm)
+
+-- ---- Register ALU / Multiply / Bitfield / Conditional Select
+
+pub decode_mov_reg : (rd rm : ℕ) → rd < 32 → rm < 32
+    → decode (0xaa0003e0 + rm * 65536 + rd) ≡ some (logical_shift true op_orr false lsl rm 0 31 rd)
+decode_mov_reg rd rm hrd hrm = grind_qf only (hrd, hrm)
+
+pub decode_add_reg_lsl : (rd rn rm shift : ℕ) → rd < 32 → rn < 32 → rm < 32 → shift < 64
+    → decode (0x8b000000 + rm * 65536 + shift * 1024 + rn * 32 + rd)
+      ≡ some (add_sub_shift true false false lsl rm shift rn rd)
+decode_add_reg_lsl rd rn rm sh hrd hrn hrm hsh =
+    let w = 0x8b000000 + rm * 65536 + sh * 1024 + rn * 32 + rd in
+    let htop : w / 2 ^ 21 ≡ 0x458 = omega only (hrd, hrn, hrm, hsh) in
+    grind_qf only (hrd, hrn, hrm, hsh, htop) steps 8000000
+
+pub decode_sub_reg : (rd rn rm : ℕ) → rd < 32 → rn < 32 → rm < 32
+    → decode (0xcb000000 + rm * 65536 + rn * 32 + rd)
+      ≡ some (add_sub_shift true true false lsl rm 0 rn rd)
+decode_sub_reg rd rn rm hrd hrn hrm = grind_qf only (hrd, hrn, hrm)
+
+pub decode_subs_reg : (rd rn rm : ℕ) → rd < 32 → rn < 32 → rm < 32
+    → decode (0xeb000000 + rm * 65536 + rn * 32 + rd)
+      ≡ some (add_sub_shift true true true lsl rm 0 rn rd)
+decode_subs_reg rd rn rm hrd hrn hrm = grind_qf only (hrd, hrn, hrm)
+
+pub decode_add_sp_reg : (rd rn rm : ℕ) → rd < 32 → rn < 32 → rm < 32
+    → decode (0x8b206000 + rm * 65536 + rn * 32 + rd)
+      ≡ some (add_sub_ext true false false rm uxtx 0 rn rd)
+decode_add_sp_reg rd rn rm hrd hrn hrm = grind_qf only (hrd, hrn, hrm)
+
+pub decode_sub_sp_reg : (rd rn rm : ℕ) → rd < 32 → rn < 32 → rm < 32
+    → decode (0xcb206000 + rm * 65536 + rn * 32 + rd)
+      ≡ some (add_sub_ext true true false rm uxtx 0 rn rd)
+decode_sub_sp_reg rd rn rm hrd hrn hrm = grind_qf only (hrd, hrn, hrm)
+
+pub decode_madd : (rd rn rm ra : ℕ) → rd < 32 → rn < 32 → rm < 32 → ra < 32
+    → decode (0x9b000000 + rm * 65536 + ra * 1024 + rn * 32 + rd)
+      ≡ some (mul_add_sub true false rm ra rn rd)
+decode_madd rd rn rm ra hrd hrn hrm hra = grind_qf only (hrd, hrn, hrm, hra)
+
+pub decode_ubfm64 : (rd rn immr imms : ℕ) → rd < 32 → rn < 32 → immr < 64 → imms < 64
+    → decode (0xd3400000 + immr * 65536 + imms * 1024 + rn * 32 + rd)
+      ≡ some (bitfield true ubfm immr imms rn rd)
+decode_ubfm64 rd rn immr imms hrd hrn hir his = grind_qf only (hrd, hrn, hir, his)
+
+pub decode_sbfm64 : (rd rn immr imms : ℕ) → rd < 32 → rn < 32 → immr < 64 → imms < 64
+    → decode (0x93400000 + immr * 65536 + imms * 1024 + rn * 32 + rd)
+      ≡ some (bitfield true sbfm immr imms rn rd)
+decode_sbfm64 rd rn immr imms hrd hrn hir his =
+    let w = 0x93400000 + immr * 65536 + imms * 1024 + rn * 32 + rd in
+    let htop : w / 2 ^ 22 ≡ 0x24d = omega only (hrd, hrn, hir, his) in
+    grind_qf only (hrd, hrn, hir, his, htop) steps 8000000
+
+pub decode_csel : (rd rn rm c : ℕ) → rd < 32 → rn < 32 → rm < 32 → c < 16
+    → decode (0x9a800000 + rm * 65536 + c * 4096 + rn * 32 + rd)
+      ≡ some (cond_select true csel rm (cond_decode c) rn rd)
+decode_csel rd rn rm c hrd hrn hrm hc =
+    let w = 0x9a800000 + rm * 65536 + c * 4096 + rn * 32 + rd in
+    let htop : w / 2 ^ 21 ≡ 0x4d4 = omega only (hrd, hrn, hrm, hc) in
+    grind_qf only (hrd, hrn, hrm, hc, htop) steps 8000000
+
+pub decode_cset : (rd inv_c : ℕ) → rd < 32 → inv_c < 16
+    → decode (0x9a9f07e0 + inv_c * 4096 + rd)
+      ≡ some (cond_select true csinc 31 (cond_decode inv_c) 31 rd)
+decode_cset rd ic hrd hic =
+    let w = 0x9a9f07e0 + ic * 4096 + rd in
+    let htop : w / 2 ^ 16 ≡ 0x9a9f = omega only (hrd, hic) in
+    grind_qf only (hrd, hic, htop) steps 8000000
+
+-- ---- Loads & Stores (unsigned scaled offset and unscaled signed 9-bit offset)
+
+pub decode_ldr_uoff : (w rt rn imm12 : ℕ) → w < 4 → rt < 32 → rn < 32 → imm12 < 4096
+    → decode (w * 2 ^ 30 + 0x39400000 + imm12 * 1024 + rn * 32 + rt)
+      ≡ some (load_store (decode_atomic_size w) load_u (unsigned_off imm12) rn rt)
+decode_ldr_uoff w rt rn imm12 hw hrt hrn himm =
+    let word = w * 2 ^ 30 + 0x39400000 + imm12 * 1024 + rn * 32 + rt in
+    let hsplit : (w ≡ 0) ⊎ (w ≡ 1) ⊎ (w ≡ 2) ⊎ (w ≡ 3) = omega only hw in
+    elim hsplit [
+      | inl e0 ↦
+          let htop : word / 2 ^ 22 ≡ 0x0e5 = omega only (e0, hrt, hrn, himm) in
+          grind_qf only (e0, hrt, hrn, himm, htop) steps 8000000
+      | inr (inl e1) ↦
+          let htop : word / 2 ^ 22 ≡ 0x1e5 = omega only (e1, hrt, hrn, himm) in
+          grind_qf only (e1, hrt, hrn, himm, htop) steps 8000000
+      | inr (inr (inl e2)) ↦
+          let htop : word / 2 ^ 22 ≡ 0x2e5 = omega only (e2, hrt, hrn, himm) in
+          grind_qf only (e2, hrt, hrn, himm, htop) steps 8000000
+      | inr (inr (inr e3)) ↦
+          let htop : word / 2 ^ 22 ≡ 0x3e5 = omega only (e3, hrt, hrn, himm) in
+          grind_qf only (e3, hrt, hrn, himm, htop) steps 8000000
+    ]
+
+pub decode_str_uoff : (w rt rn imm12 : ℕ) → w < 4 → rt < 32 → rn < 32 → imm12 < 4096
+    → decode (w * 2 ^ 30 + 0x39000000 + imm12 * 1024 + rn * 32 + rt)
+      ≡ some (load_store (decode_atomic_size w) store_m (unsigned_off imm12) rn rt)
+decode_str_uoff w rt rn imm12 hw hrt hrn himm =
+    let word = w * 2 ^ 30 + 0x39000000 + imm12 * 1024 + rn * 32 + rt in
+    let hsplit : (w ≡ 0) ⊎ (w ≡ 1) ⊎ (w ≡ 2) ⊎ (w ≡ 3) = omega only hw in
+    elim hsplit [
+      | inl e0 ↦
+          let htop : word / 2 ^ 22 ≡ 0x0e4 = omega only (e0, hrt, hrn, himm) in
+          grind_qf only (e0, hrt, hrn, himm, htop) steps 8000000
+      | inr (inl e1) ↦
+          let htop : word / 2 ^ 22 ≡ 0x1e4 = omega only (e1, hrt, hrn, himm) in
+          grind_qf only (e1, hrt, hrn, himm, htop) steps 8000000
+      | inr (inr (inl e2)) ↦
+          let htop : word / 2 ^ 22 ≡ 0x2e4 = omega only (e2, hrt, hrn, himm) in
+          grind_qf only (e2, hrt, hrn, himm, htop) steps 8000000
+      | inr (inr (inr e3)) ↦
+          let htop : word / 2 ^ 22 ≡ 0x3e4 = omega only (e3, hrt, hrn, himm) in
+          grind_qf only (e3, hrt, hrn, himm, htop) steps 8000000
+    ]
+
+pub decode_ldur : (w rt rn imm9 : ℕ) → w < 4 → rt < 32 → rn < 32 → imm9 < 512
+    → decode (w * 2 ^ 30 + 0x38400000 + imm9 * 4096 + rn * 32 + rt)
+      ≡ some (load_store (decode_atomic_size w) load_u (unscaled_off (sign_extend 9 64 imm9)) rn rt)
+decode_ldur w rt rn imm9 hw hrt hrn himm =
+    let word = w * 2 ^ 30 + 0x38400000 + imm9 * 4096 + rn * 32 + rt in
+    let hsplit : (w ≡ 0) ⊎ (w ≡ 1) ⊎ (w ≡ 2) ⊎ (w ≡ 3) = omega only hw in
+    elim hsplit [
+      | inl e0 ↦
+          let htop : word / 2 ^ 21 ≡ 0x1c2 = omega only (e0, hrt, hrn, himm) in
+          grind_qf only (e0, hrt, hrn, himm, htop) steps 8000000
+      | inr (inl e1) ↦
+          let htop : word / 2 ^ 21 ≡ 0x3c2 = omega only (e1, hrt, hrn, himm) in
+          grind_qf only (e1, hrt, hrn, himm, htop) steps 8000000
+      | inr (inr (inl e2)) ↦
+          let htop : word / 2 ^ 21 ≡ 0x5c2 = omega only (e2, hrt, hrn, himm) in
+          grind_qf only (e2, hrt, hrn, himm, htop) steps 8000000
+      | inr (inr (inr e3)) ↦
+          let htop : word / 2 ^ 21 ≡ 0x7c2 = omega only (e3, hrt, hrn, himm) in
+          grind_qf only (e3, hrt, hrn, himm, htop) steps 8000000
+    ]
+
+pub decode_stur : (w rt rn imm9 : ℕ) → w < 4 → rt < 32 → rn < 32 → imm9 < 512
+    → decode (w * 2 ^ 30 + 0x38000000 + imm9 * 4096 + rn * 32 + rt)
+      ≡ some (load_store (decode_atomic_size w) store_m (unscaled_off (sign_extend 9 64 imm9)) rn rt)
+decode_stur w rt rn imm9 hw hrt hrn himm =
+    let word = w * 2 ^ 30 + 0x38000000 + imm9 * 4096 + rn * 32 + rt in
+    let hsplit : (w ≡ 0) ⊎ (w ≡ 1) ⊎ (w ≡ 2) ⊎ (w ≡ 3) = omega only hw in
+    elim hsplit [
+      | inl e0 ↦
+          let htop : word / 2 ^ 21 ≡ 0x1c0 = omega only (e0, hrt, hrn, himm) in
+          grind_qf only (e0, hrt, hrn, himm, htop) steps 8000000
+      | inr (inl e1) ↦
+          let htop : word / 2 ^ 21 ≡ 0x3c0 = omega only (e1, hrt, hrn, himm) in
+          grind_qf only (e1, hrt, hrn, himm, htop) steps 8000000
+      | inr (inr (inl e2)) ↦
+          let htop : word / 2 ^ 21 ≡ 0x5c0 = omega only (e2, hrt, hrn, himm) in
+          grind_qf only (e2, hrt, hrn, himm, htop) steps 8000000
+      | inr (inr (inr e3)) ↦
+          let htop : word / 2 ^ 21 ≡ 0x7c0 = omega only (e3, hrt, hrn, himm) in
+          grind_qf only (e3, hrt, hrn, himm, htop) steps 8000000
+    ]
+
+-- ---- Branches & PC-relative addressing
+
+pub decode_b_rel : (imm26 : ℕ) → imm26 < 2 ^ 26
+    → decode (0x14000000 + imm26) ≡ some (branch_imm false (sign_extend 26 64 imm26))
+decode_b_rel imm26 h = grind_qf only h
+
+pub decode_bl_rel : (imm26 : ℕ) → imm26 < 2 ^ 26
+    → decode (0x94000000 + imm26) ≡ some (branch_imm true (sign_extend 26 64 imm26))
+decode_bl_rel imm26 h = grind_qf only h
+
+pub decode_b_cond : (c imm19 : ℕ) → c < 16 → imm19 < 2 ^ 19
+    → decode (0x54000000 + imm19 * 32 + c)
+      ≡ some (branch_cond (sign_extend 19 64 imm19) (cond_decode c))
+decode_b_cond c imm19 hc hi = grind_qf only (hc, hi)
+
+pub decode_cbz : (rt imm19 : ℕ) → rt < 32 → imm19 < 2 ^ 19
+    → decode (0xb4000000 + imm19 * 32 + rt)
+      ≡ some (compare_branch true false (sign_extend 19 64 imm19) rt)
+decode_cbz rt imm19 hrt hi = grind_qf only (hrt, hi)
+
+pub decode_cbnz : (rt imm19 : ℕ) → rt < 32 → imm19 < 2 ^ 19
+    → decode (0xb5000000 + imm19 * 32 + rt)
+      ≡ some (compare_branch true true (sign_extend 19 64 imm19) rt)
+decode_cbnz rt imm19 hrt hi = grind_qf only (hrt, hi)
+
+pub decode_adr : (rd lo hi : ℕ) → rd < 32 → lo < 4 → hi < 2 ^ 19
+    → decode (lo * 2 ^ 29 + 0x10000000 + hi * 32 + rd)
+      ≡ some (adr false (sign_extend 21 64 (lo + 4 * hi)) rd)
+decode_adr rd lo hi hrd hlo hhi = grind_qf only (hrd, hlo, hhi)
+
+pub decode_br : (rn : ℕ) → rn < 32 → decode (0xd61f0000 + rn * 32) ≡ some (branch_reg br rn)
+decode_br rn hrn = grind_qf only hrn
+
+pub decode_blr : (rn : ℕ) → rn < 32 → decode (0xd63f0000 + rn * 32) ≡ some (branch_reg blr rn)
+decode_blr rn hrn = grind_qf only hrn
+
+pub decode_ret : decode 0xd65f03c0 ≡ some (branch_reg ret 30)
+decode_ret = refl
+
+pub decode_nop : decode 0xd503201f ≡ some (hint nop)
+decode_nop = refl

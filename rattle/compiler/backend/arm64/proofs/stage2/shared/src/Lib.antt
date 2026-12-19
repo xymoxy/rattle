@@ -1,0 +1,8 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Root module for Arm64Stage2 shared proof library.
+
+pub mod Bits
+pub mod Decode
+pub mod Exec

@@ -1,0 +1,67 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Reusable bit-packing helpers for AArch64 instruction encodings.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from native.Bits use bit_and-eq-zero, bit_and-two-pow-sub-one, bit_or-eq-add, mul-two-pow-bit_or
+from native.Nat use mod-eq_of_lt
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub bit_or_shift_add : (a b k : ℕ) → b < 2 ^ k → bit_or (a * 2 ^ k) b ≡ a * 2 ^ k + b
+bit_or_shift_add a b k hb = mul-two-pow-bit_or k a b hb
+
+pub bit_and_mask : (v k : ℕ) → bit_and v (2 ^ k - 1) ≡ v % 2 ^ k
+bit_and_mask v k = bit_and-two-pow-sub-one k v
+
+pub bit_and_lt : (v k : ℕ) → v < 2 ^ k → bit_and v (2 ^ k - 1) ≡ v
+bit_and_lt v k hv = bit_and-two-pow-sub-one k v ∙ mod-eq_of_lt hv
+
+pub bit_or_aligned : (a b k : ℕ) → a % 2 ^ k ≡ 0 → b < 2 ^ k → bit_or a b ≡ a + b
+bit_or_aligned a b k ha hb = bit_or-eq-add a b (bit_and-eq-zero k a b ha hb)
+
+-- Packing helper for `rd_rn(rd, rn) = ((rn & 31) << 5) | (rd & 31)`.
+pub pack_rd_rn : (rd rn : ℕ) → rd < 32 → rn < 32
+    → bit_or (bit_and rn 31 * 32) (bit_and rd 31) ≡ rn * 32 + rd
+pack_rd_rn rd rn hrd hrn =
+    let h1 : bit_and rn 31 ≡ rn = bit_and_lt rn 5 hrn in
+    let h2 : bit_and rd 31 ≡ rd = bit_and_lt rd 5 hrd in
+    subst (λ x. bit_or (x * 32) (bit_and rd 31) ≡ rn * 32 + rd) (sym h1)
+      (subst (λ y. bit_or (rn * 32) y ≡ rn * 32 + rd) (sym h2)
+        (bit_or_shift_add rn rd 5 hrd))
+
+-- Packing helper for `rd_rn_rm(rd, rn, rm) = ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31)`.
+pub pack_rd_rn_rm : (rd rn rm : ℕ) → rd < 32 → rn < 32 → rm < 32
+    → bit_or (bit_or (bit_and rm 31 * 65536) (bit_and rn 31 * 32)) (bit_and rd 31)
+      ≡ rm * 65536 + rn * 32 + rd
+pack_rd_rn_rm rd rn rm hrd hrn hrm =
+    let hr1 : bit_and rm 31 ≡ rm = bit_and_lt rm 5 hrm in
+    let hr2 : bit_and rn 31 ≡ rn = bit_and_lt rn 5 hrn in
+    let hr3 : bit_and rd 31 ≡ rd = bit_and_lt rd 5 hrd in
+    let step1 : bit_or (rm * 65536) (rn * 32) ≡ rm * 65536 + rn * 32 =
+      bit_or_shift_add rm (rn * 32) 16 (omega only hrn) in
+    let step2 : bit_or (rm * 65536 + rn * 32) rd ≡ rm * 65536 + rn * 32 + rd =
+      bit_or_aligned (rm * 65536 + rn * 32) rd 5 omega hrd in
+    ap (λ x. bit_or (bit_or (x * 65536) (bit_and rn 31 * 32)) (bit_and rd 31)) hr1
+    ∙ ap (λ y. bit_or (bit_or (rm * 65536) (y * 32)) (bit_and rd 31)) hr2
+    ∙ ap (λ z. bit_or (bit_or (rm * 65536) (rn * 32)) z) hr3
+    ∙ ap (λ t. bit_or t rd) step1
+    ∙ step2
+
+-- Packing helper for `rd_rn_imm12(rd, rn, imm) = ((imm & 4095) << 10) | ((rn & 31) << 5) | (rd & 31)`.
+pub pack_rd_rn_imm12 : (rd rn imm : ℕ) → rd < 32 → rn < 32 → imm < 4096
+    → bit_or (bit_or (bit_and imm 4095 * 1024) (bit_and rn 31 * 32)) (bit_and rd 31)
+      ≡ imm * 1024 + rn * 32 + rd
+pack_rd_rn_imm12 rd rn imm hrd hrn himm =
+    let h1 : bit_and imm 4095 ≡ imm = bit_and_lt imm 12 himm in
+    let h2 : bit_and rn 31 ≡ rn = bit_and_lt rn 5 hrn in
+    let h3 : bit_and rd 31 ≡ rd = bit_and_lt rd 5 hrd in
+    let step1 : bit_or (imm * 1024) (rn * 32) ≡ imm * 1024 + rn * 32 =
+      bit_or_shift_add imm (rn * 32) 10 (omega only hrn) in
+    let step2 : bit_or (imm * 1024 + rn * 32) rd ≡ imm * 1024 + rn * 32 + rd =
+      bit_or_aligned (imm * 1024 + rn * 32) rd 5 omega hrd in
+    ap (λ x. bit_or (bit_or (x * 1024) (bit_and rn 31 * 32)) (bit_and rd 31)) h1
+    ∙ ap (λ y. bit_or (bit_or (imm * 1024) (y * 32)) (bit_and rd 31)) h2
+    ∙ ap (λ z. bit_or (bit_or (imm * 1024) (rn * 32)) z) h3
+    ∙ ap (λ t. bit_or t rd) step1
+    ∙ step2

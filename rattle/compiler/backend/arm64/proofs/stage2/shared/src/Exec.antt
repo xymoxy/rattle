@@ -1,0 +1,182 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- General deterministic execution, composition, and loop induction on RattleArm64.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from RattleArm64.Decode use decode
+from RattleArm64.Step use
+    MayRun, Registers, Step, exec_instr, fetch_word, is_stxr_fail, retires, stxr_fails
+from RattleArm64.Syntax use Instr, store_exclusive
+from RattleArm64.Words use trunc
+from RattleFunction.Processor use Cpu, Image, Rights
+from RattleLanguage.Options use is_some
+from native.List use length
+from std.Bool use Bool, false, true, true≢false
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub word_at : List ℕ → ℕ → Option ℕ
+word_at [] _ = none
+word_at (w ∷ _) zero = some w
+word_at (_ ∷ rest) (suc i) = word_at rest i
+
+-- Words are loaded starting at `base` in `image`.
+pub record Loaded (image : Image) (base : ℕ) (words : List ℕ) : Type 0 where
+  pub fetched : (i word : ℕ) → word_at words i ≡ some word
+      → fetch_word image (trunc 64 (base + 4 * i)) ≡ some word
+
+-- Every execution path from `cpu` reaches a state satisfying `Goal`.
+pub data Reaches (image : Image) (rights : Rights) (Goal : Cpu Registers → Type 0) : Cpu Registers → Type 0 where
+  arrived : {cpu : Cpu Registers} → Goal cpu → Reaches image rights Goal cpu
+  onward : {cpu : Cpu Registers} → MayRun image rights cpu
+      → ((next : Cpu Registers) → Step image rights cpu next → Reaches image rights Goal next)
+      → Reaches image rights Goal cpu
+
+abbrev pub not_stxr : Instr → Bool
+not_stxr (store_exclusive _ _ _ _ _) = false
+not_stxr _ = true
+
+not_stxr_no_fail : (instr : Instr) (before after : Cpu Registers)
+    → not_stxr instr ≡ true → is_stxr_fail instr before after → ⊥
+not_stxr_no_fail instr before after det fail =
+    elim instr as (λ i. not_stxr i ≡ true → is_stxr_fail i before after → ⊥) [
+      | store_exclusive _ _ _ _ _ ↦ λ h _. true≢false (sym h)
+      | _ ↦ λ _ f. f
+    ] det fail
+
+pub step_instr : {image : Image} {rights : Rights} {Goal : Cpu Registers → Type 0}
+    {cpu : Cpu Registers} (word : ℕ) (instr : Instr) (next : Cpu Registers)
+    → fetch_word image cpu.registers.pc ≡ some word
+    → decode word ≡ some instr
+    → not_stxr instr ≡ true
+    → exec_instr rights instr cpu ≡ some next
+    → Reaches image rights Goal next
+    → Reaches image rights Goal cpu
+step_instr {image} {rights} {Goal} {cpu} word instr next fetched decoded det exec rest =
+    onward
+      (record {
+        word = word;
+        instr = instr;
+        fetched = fetched;
+        decoded = decoded;
+        runs = ap is_some exec;
+      })
+      λ after taken. elim taken [
+        | retires w i f d e ↦
+            let weq : w ≡ word = some_inj.0 (sym f ∙ fetched) in
+            let ieq : i ≡ instr = some_inj.0 (sym d ∙ ap decode weq ∙ decoded) in
+            let aeq : after ≡ next = some_inj.0 (sym e ∙ ap (λ k. exec_instr rights k cpu) ieq ∙ exec) in
+            subst (Reaches image rights Goal) (sym aeq) rest
+        | stxr_fails w i f d _ fail ↦
+            let weq : w ≡ word = some_inj.0 (sym f ∙ fetched) in
+            let ieq : i ≡ instr = some_inj.0 (sym d ∙ ap decode weq ∙ decoded) in
+            absurd (not_stxr_no_fail instr cpu after det (subst (λ k. is_stxr_fail k cpu after) ieq fail))
+      ]
+
+pub and_then : {image : Image} {rights : Rights} {P Q : Cpu Registers → Type 0} {cpu : Cpu Registers}
+    → Reaches image rights Q cpu
+    → ((after : Cpu Registers) → Q after → Reaches image rights P after)
+    → Reaches image rights P cpu
+and_then (arrived q) rest = rest _ q
+and_then (onward may go) rest = onward may λ next taken. and_then (go next taken) rest
+
+pub fetch_at : {image : Image} {base : ℕ} {words : List ℕ}
+    → Loaded image base words
+    → (i word : ℕ) → word_at words i ≡ some word
+    → {pc : ℕ} → pc ≡ trunc 64 (base + 4 * i)
+    → fetch_word image pc ≡ some word
+fetch_at {image} code i word at pc_eq = subst (λ p. fetch_word image p ≡ some word) (sym pc_eq) (code.fetched i word at)
+
+first_part : (one two : List ℕ) (i word : ℕ)
+    → word_at one i ≡ some word → word_at (one ++ two) i ≡ some word
+first_part [] two i word is = absurd (none-ne-some word is)
+first_part (w ∷ one) two zero word is = is
+first_part (w ∷ one) two (suc i) word is = first_part one two i word is
+
+second_part : (one two : List ℕ) (i : ℕ) → word_at (one ++ two) (length one + i) ≡ word_at two i
+second_part [] two i = ap (word_at two) omega
+second_part (w ∷ one) two i =
+    ap (word_at (w ∷ (one ++ two))) {x = suc (length one) + i} {y = suc (length one + i)} omega
+    ∙ second_part one two i
+
+pub load_first : {image : Image} {base : ℕ} (one two : List ℕ)
+    → Loaded image base (one ++ two) → Loaded image base one
+load_first one two code = record {
+  fetched = λ i word is. code.fetched i word (first_part one two i word is);
+}
+
+pub load_second : {image : Image} {base : ℕ} (one two : List ℕ)
+    → Loaded image base (one ++ two) → Loaded image (trunc 64 (base + 4 * length one)) two
+load_second {image} {base} one two code = record {
+  fetched = λ i word is.
+      subst (λ p. fetch_word image p ≡ some word)
+        {x = trunc 64 (base + 4 * (length one + i))}
+        {y = trunc 64 (trunc 64 (base + 4 * length one) + 4 * i)} omega
+        (code.fetched (length one + i) word (second_part one two i ∙ is));
+}
+
+pub length_both : (one two : List ℕ) → length one + length two ≡ length (one ++ two)
+length_both [] two = omega
+length_both (w ∷ one) two = omega only (length_both one two)
+
+-- General Hoare-style execution spec for straight-line or looping word sequences.
+abbrev pub Execs : (words : List ℕ) → (Cpu Registers → Type 0)
+    → (Cpu Registers → Cpu Registers → Type 0) → Type 0
+Execs words Pre Post =
+    (image : Image) (rights : Rights) (cpu : Cpu Registers)
+    → cpu.registers.pc < 2 ^ 64
+    → Loaded image cpu.registers.pc words
+    → Pre cpu
+    → Reaches image rights
+        (λ after. (after.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * length words)) × Post cpu after)
+        cpu
+
+pub exec_nil : {P : Cpu Registers → Type 0}
+    → Execs [] P (λ before after. after ≡ before)
+exec_nil image rights cpu start code pre = arrived (omega only start, refl)
+
+pub exec_one : (word : ℕ) (instr : Instr)
+    {Pre : Cpu Registers → Type 0} {Post : Cpu Registers → Cpu Registers → Type 0}
+    → decode word ≡ some instr
+    → not_stxr instr ≡ true
+    → ((rights : Rights) (cpu : Cpu Registers) → Pre cpu
+        → (next : Cpu Registers)
+          × (exec_instr rights instr cpu ≡ some next)
+          × (next.registers.pc ≡ trunc 64 (cpu.registers.pc + 4))
+          × Post cpu next)
+    → Execs [ word ] Pre Post
+exec_one word instr decoded det runs image rights cpu start code pre =
+    let (next, exec, pc_eq, post) = runs rights cpu pre in
+    step_instr word instr next
+      (fetch_at code 0 word refl (omega only start))
+      decoded det exec
+      (arrived (pc_eq ∙ omega, post))
+
+pub exec_seq : (w1 w2 : List ℕ)
+    {P1 P2 : Cpu Registers → Type 0}
+    {Q1 Q2 : Cpu Registers → Cpu Registers → Type 0}
+    → Execs w1 P1 Q1
+    → ((before mid : Cpu Registers) → P1 before → Q1 before mid → P2 mid)
+    → Execs w2 P2 Q2
+    → Execs (w1 ++ w2) P1 (λ before after. (mid : Cpu Registers) × Q1 before mid × Q2 mid after)
+exec_seq w1 w2 first bridge second image rights cpu start code pre =
+    and_then (first image rights cpu start (load_first w1 w2 code) pre) λ mid (pc1, q1).
+      and_then
+        (second image rights mid (omega only pc1)
+          (subst (λ p. Loaded image p w2) (sym pc1) (load_second w1 w2 code))
+          (bridge cpu mid pre q1))
+        λ after (pc2, q2).
+          arrived (pc2 ∙ omega only (pc1, length_both w1 w2), (mid, q1, q2))
+
+pub exec_conseq : (words : List ℕ)
+    {P P' : Cpu Registers → Type 0}
+    {Q Q' : Cpu Registers → Cpu Registers → Type 0}
+    → ((cpu : Cpu Registers) → P' cpu → P cpu)
+    → ((before after : Cpu Registers) → P' before → Q before after → Q' before after)
+    → Execs words P Q
+    → Execs words P' Q'
+exec_conseq words pre_impl post_impl run image rights cpu start code pre' =
+    and_then (run image rights cpu start code (pre_impl cpu pre')) λ after (pc_eq, q).
+      arrived (pc_eq, post_impl cpu after pre' q)

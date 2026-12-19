@@ -37,7 +37,19 @@ Updated: 2026-12-20 (local branch `experiment/arm64-proof`).
 - **Updated Stage 2 effort observation:**
   - Infrastructure setup + first verbatim `.rt` proof took ~25 min total wall-clock and ~9× proof-to-source ratio for raw bit-slicing into `Decode.decode`. With shared `DecodeLemmas` for `arm64.rt` encoders and cached `alloc` contracts, emitter functions in `buf.rt`/`emit.rt` should stay fast (seconds per theorem).
 
+### Step 3.0 & 3.1: Shared Stage 2 library (`Arm64Stage2`) & verbatim `arm64.rt` encoders (DONE)
+- **Backend UB cast fixes (separate cherry-pickable commit `ee9773158`):**
+  - Proving `arm64.rt::mask_signed` uncovered real Rattle-semantics UB: `(v as u32)` requires `0 <= v < 2^32` in Rattle (`as` is exact, not truncating), failing on negative offsets/branches. Audited `arm64.rt` and `buf.rt` and replaced out-of-range casts with `cast_unsigned()` / `unsigned_abs()` (`arm64.rt:151`, `buf.rt:365,412,433,474,479`).
+- **Shared logic library (`stage2/shared/src/`, 59 decls admitted in 13.2 s):**
+  - `Bits.antt`: disjoint bit-packing helpers built on `native.Bits`.
+  - `Decode.antt`: 34 parametric `RattleArm64.Decode.decode` lemmas covering move-wide, add/sub imm & reg & sp-ext, mul/madd, bitfields, cset/csel, ldr/str uoff, ldur/stur, branches, adr, br/blr/ret/nop.
+  - `Exec.antt`: general deterministic `RattleArm64` execution (`Reaches`, `not_stxr`, `step_instr`, `Execs`, `exec_nil`, `exec_one`, `exec_seq`, `exec_conseq`).
+- **Verbatim `arm64.rt` encoders (`stage2/encoders/`, 47 functions/methods proved):**
+  - Extracted verbatim from `rattle/compiler/backend/arm64/src/arm64.rt`: `Width::{bits,bytes,from_bytes}`, `Cond::{code,invert}`, `rd_rn`, `rd_rn_rm`, `rd_rn_imm12`, `mask_signed`, `movz`, `movk`, `movn`, `add_imm`, `add_imm12`, `sub_imm`, `sub_imm12`, `adds_imm`, `subs_imm`, `cmp_imm`, `cmn_imm`, `mov_reg`, `mov_sp`, `add_reg`, `add_sp_reg`, `sub_sp_reg`, `sub_reg`, `subs_reg`, `cmp_reg`, `ubfm64`, `sbfm64`, `uxt`, `sxt`, `mul`, `cset`, `csel`, `ldr_uoff`, `str_uoff`, `ldur`, `stur`, `adr`, `b_rel`, `bl_rel`, `b_cond`, `cbz`, `cbnz`, `br`, `blr`.
+  - Verified (`prove_stage2.py all`): `arm64_encoders` theorem PROVED in 1.6 s, typing PASSED in 0.4 s, interface + contracts exported for downstream `buf.rt` proofs.
+
 ## Next
 
-- **Step 3:** Stage 2 components bottom-up (`arm64.rt` encoders & decode lemmas, `buf.rt`, memory loops, `emit.rt`, optimizers, vectors).
-- **Step 4:** Stage 3 (Linux runtime/ELF, macOS runtime/Mach-O).
+- **Step 3.2:** `buf.rt` core emitters & labels (`load_imm`, `add_const`, `sub_const`, `add_index`, `stack_offset`, `forwarded`, `load_at`, `store_at`, labels & `resolve_labels`).
+- **Step 3.3:** `buf.rt` memory loops (`copy_fixed`, `emit_memcpy_up`, `emit_memmove`, `emit_memset`, `emit_memcmp`).
+- **Step 3.4+:** `emit.rt`, optimizers (`copies.rt`, `promote.rt`), vectors (`emit_vector`), Stage 3 (Linux & macOS).
