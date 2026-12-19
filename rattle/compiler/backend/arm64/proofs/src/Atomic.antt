@@ -10,7 +10,7 @@ from Arm64Ops.Results use is_wide_scratch
 from Arm64Ops.Run use put, run_word, x
 from Arm64Ops.Spec use Holds, Loaded, fetch_at, has_one_outcome, single_step
 from RattleArm64.Decode use decode
-from RattleArm64.Step use ExclusiveMonitor, MayRun, Registers, Step, fetch_word
+from RattleArm64.Step use ExclusiveMonitor, MayRun, Registers, Step, exec_instr, fetch_word, is_stxr_fail
 from RattleArm64.Syntax use
     AtomicSize, Instr, a1, a2, a4, a8, atomic_size_bytes, store_exclusive
 from RattleArm64.Words use read_le, trunc, write_le
@@ -150,7 +150,7 @@ CorrectFetch op ty words =
 -- ---- Steps
 
 mod _ {image : Image} {size address : ℕ} {End : Seen → Cpu Registers → Type 0} {cpu : Cpu Registers} {seen : Seen} {n : ℕ} where
-  abbrev Then : (m : ℕ) → Seen → Cpu Registers → Type 0
+  abbrev pub Then : (m : ℕ) → Seen → Cpu Registers → Type 0
   Then m next_seen next =
       (bytes : ℕ → ℕ) (exclusive : Option ExclusiveMonitor) → Meanwhile size address next bytes exclusive
       → Within image size address End m next_seen (others bytes exclusive next)
@@ -223,6 +223,77 @@ mod _ {image : Image} {size address : ℕ} {End : Seen → Cpu Registers → Typ
           changes new (λ _. won) may_still may (λ after taken. subst (λ c. c.bytes ≡ cond won (write_le size new address cpu.bytes) cpu.bytes) (only after taken) same)
             (λ after taken. subst (Then m (cond won (wrote (read_le size cpu.bytes address) new) (saw (read_le size cpu.bytes address)))) (only after taken) (go m is))
 
+  -- The same, where it is known already which way it goes.
+  pub change_if : (word new : ℕ) (won : Bool) (next : Cpu Registers)
+      → fetch_word image cpu.registers.pc ≡ some word
+      → has_one_outcome word ≡ true
+      → run_word (atomic (updates (range address size))) word cpu ≡ some next
+      → next.bytes ≡ cond won (write_le size new address cpu.bytes) cpu.bytes
+      → may_write seen ≡ true
+      → (won ≡ true → (m : ℕ) → suc m ≡ n → Then m (wrote (read_le size cpu.bytes address) new) next)
+      → (won ≡ false → (m : ℕ) → suc m ≡ n → Then m (saw (read_le size cpu.bytes address)) next)
+      → Within image size address End n seen cpu
+  change_if word new true next fetched settled ran same may_still if_won if_lost = change word new true next fetched settled ran same may_still (if_won refl)
+  change_if word new false next fetched settled ran same may_still if_won if_lost = change word new false next fetched settled ran same may_still (if_lost refl)
+
+  -- A store-exclusive. The processor may let it fail at any time, and X5 tells.
+  pub attempt : (word new : ℕ) (it : Instr) (win lose : Cpu Registers)
+      → fetch_word image cpu.registers.pc ≡ some word
+      → decode word ≡ some it
+      → ((after : Cpu Registers) → is_stxr_fail it cpu after → after ≡ lose)
+      → (exec_instr (atomic (writes (range address size))) it cpu ≡ some win) ⊎ (exec_instr (atomic (writes (range address size))) it cpu ≡ some lose)
+      → win.bytes ≡ write_le size new address cpu.bytes → x win 5 ≡ 0
+      → lose.bytes ≡ cpu.bytes → x lose 5 ≡ 1
+      → may_write seen ≡ true
+      → ((m : ℕ) → suc m ≡ n → Then m (wrote (read_le size cpu.bytes address) new) win)
+      → ((m : ℕ) → suc m ≡ n → Then m seen lose)
+      → Within image size address End n seen cpu
+  attempt word new it win lose fetched decoded fails runs win_bytes win_flag lose_bytes lose_flag may_still if_won if_lost = by_count n refl
+    where
+      ran : is_some (exec_instr (atomic (writes (range address size))) it cpu) ≡ true
+      ran = elim runs [ inl r ↦ ap is_some r | inr r ↦ ap is_some r ]
+      which : (after : Cpu Registers) → Step image (atomic (writes (range address size))) cpu after → (win ≡ after) ⊎ (lose ≡ after)
+      which after (Step.retires word' it' fetched' decoded' ran') =
+          let same_word : word ≡ word' = some-injective word word' (sym fetched ∙ fetched') in
+          let same_it : it ≡ it' = some-injective it it' (sym decoded ∙ ap decode same_word ∙ decoded') in
+          let own : exec_instr (atomic (writes (range address size))) it cpu ≡ some after =
+            ap (λ i. exec_instr (atomic (writes (range address size))) i cpu) same_it ∙ ran' in
+          elim runs [
+            | inl r ↦ inl (some-injective win after (sym r ∙ own))
+            | inr r ↦ inr (some-injective lose after (sym r ∙ own))
+          ]
+      which after (Step.stxr_fails word' it' fetched' decoded' ran' failed) =
+          let same_word : word ≡ word' = some-injective word word' (sym fetched ∙ fetched') in
+          let same_it : it ≡ it' = some-injective it it' (sym decoded ∙ ap decode same_word ∙ decoded') in
+          inr (sym (fails after (subst (λ i. is_stxr_fail i cpu after) (sym same_it) failed)))
+      won : Cpu Registers → Bool
+      won c = eqb (x c 5) 0
+      won_win : won win ≡ true
+      won_win = ap (λ k. eqb k 0) win_flag
+      won_lose : won lose ≡ false
+      won_lose = ap (λ k. eqb k 0) lose_flag
+      found : ℕ
+      found = read_le size cpu.bytes address
+      by_count : (k : ℕ) → k ≡ n → Within image size address End k seen cpu
+      by_count zero is = enough
+      by_count (suc m) is =
+          stores new won may_still (record { word = word; instr = it; fetched = fetched; decoded = decoded; runs = ran })
+            (λ after taken. elim (which after taken) [
+              | inl same ↦ subst (λ c. c.bytes ≡ cond (won c) (write_le size new address cpu.bytes) cpu.bytes) same
+                  (win_bytes ∙ ap (λ w. cond w (write_le size new address cpu.bytes) cpu.bytes) (sym won_win))
+              | inr same ↦ subst (λ c. c.bytes ≡ cond (won c) (write_le size new address cpu.bytes) cpu.bytes) same
+                  (lose_bytes ∙ ap (λ w. cond w (write_le size new address cpu.bytes) cpu.bytes) (sym won_lose))
+            ])
+            (λ after taken. elim (which after taken) [
+              | inl same ↦ subst (λ c. Then m (cond (won c) (wrote found new) seen) c) same
+                  (subst (λ w. Then m (cond w (wrote found new) seen) win) (sym won_win) (if_won m is))
+              | inr same ↦ subst (λ c. Then m (cond (won c) (wrote found new) seen) c) same
+                  (subst (λ w. Then m (cond w (wrote found new) seen) lose) (sym won_lose) (if_lost m is))
+            ])
+
+  pub no_steps : n ≤ 0 → Within image size address End n seen cpu
+  no_steps few = subst (λ k. Within image size address End k seen cpu) {x = 0} {y = n} (omega only few) enough
+
 -- ---- The monitor
 
 -- If it is still set, then the place still holds `old`.
@@ -262,3 +333,132 @@ tried failed cpu = record cpu {
     exclusive = none;
   };
 }
+
+abbrev pub leave : (bytes : ℕ → ℕ) → Cpu Registers → Cpu Registers
+leave bytes cpu = record cpu { bytes = bytes }
+
+abbrev pub watch : (address size : ℕ) → Cpu Registers → Cpu Registers
+watch address size cpu = record cpu {
+  registers = record cpu.registers { exclusive = some (record { address = address; size = size }) };
+}
+
+abbrev pub unwatch : Cpu Registers → Cpu Registers
+unwatch cpu = record cpu { registers = record cpu.registers { exclusive = none } }
+
+-- A store-exclusive goes through only if the monitor is set, and then the place still holds `old`.
+pub attempt_guarded : {image : Image} {size address : ℕ} {End : Seen → Cpu Registers → Type 0} {cpu : Cpu Registers} {seen : Seen} {n : ℕ}
+    (word new old : ℕ) (it : Instr) (win lose : Cpu Registers)
+    → fetch_word image cpu.registers.pc ≡ some word
+    → decode word ≡ some it
+    → ((after : Cpu Registers) → is_stxr_fail it cpu after → after ≡ lose)
+    → (cpu.registers.exclusive ≡ some (record { address = address; size = size })
+        → exec_instr (atomic (writes (range address size))) it cpu ≡ some win)
+    → (cpu.registers.exclusive ≡ none → exec_instr (atomic (writes (range address size))) it cpu ≡ some lose)
+    → win.bytes ≡ write_le size new address cpu.bytes → x win 5 ≡ 0
+    → lose.bytes ≡ cpu.bytes → x lose 5 ≡ 1
+    → may_write seen ≡ true
+    → Guards size address old cpu
+    → (read_le size cpu.bytes address ≡ old
+        → (m : ℕ) → suc m ≡ n → (bytes : ℕ → ℕ) (exclusive : Option ExclusiveMonitor) → Meanwhile size address win bytes exclusive
+        → Within image size address End m (wrote (read_le size cpu.bytes address) new) (others bytes exclusive win))
+    → ((m : ℕ) → suc m ≡ n → (bytes : ℕ → ℕ) (exclusive : Option ExclusiveMonitor) → Meanwhile size address lose bytes exclusive
+        → Within image size address End m seen (others bytes exclusive lose))
+    → Within image size address End n seen cpu
+unfolding Guards
+attempt_guarded word new old it win lose fetched decoded fails set_ unset wb wf lb lf may_still (inl (is, holds)) if_won if_lost =
+    attempt word new it win lose fetched decoded fails (inl (set_ is)) wb wf lb lf may_still (if_won holds) if_lost
+attempt_guarded {image} {size} {address} {End} {cpu} {seen} {n} word new old it win lose fetched decoded fails set_ unset wb wf lb lf may_still (inr gone) if_won if_lost =
+    attempt_lost word it lose fetched decoded fails (unset gone) lb if_lost
+  where
+    attempt_lost : (word : ℕ) (it : Instr) (lose : Cpu Registers)
+        → fetch_word image cpu.registers.pc ≡ some word
+        → decode word ≡ some it
+        → ((after : Cpu Registers) → is_stxr_fail it cpu after → after ≡ lose)
+        → exec_instr (atomic (writes (range address size))) it cpu ≡ some lose
+        → lose.bytes ≡ cpu.bytes
+        → ((m : ℕ) → suc m ≡ n → (bytes : ℕ → ℕ) (exclusive : Option ExclusiveMonitor) → Meanwhile size address lose bytes exclusive
+            → Within image size address End m seen (others bytes exclusive lose))
+        → Within image size address End n seen cpu
+    attempt_lost word it lose fetched decoded fails ran same go = by_count n refl
+      where
+        only : (after : Cpu Registers) → Step image (atomic (writes (range address size))) cpu after → lose ≡ after
+        only after (Step.retires word' it' fetched' decoded' ran') =
+            let same_word : word ≡ word' = some-injective word word' (sym fetched ∙ fetched') in
+            let same_it : it ≡ it' = some-injective it it' (sym decoded ∙ ap decode same_word ∙ decoded') in
+            some-injective lose after (sym ran ∙ ap (λ i. exec_instr (atomic (writes (range address size))) i cpu) same_it ∙ ran')
+        only after (Step.stxr_fails word' it' fetched' decoded' ran' failed) =
+            let same_word : word ≡ word' = some-injective word word' (sym fetched ∙ fetched') in
+            let same_it : it ≡ it' = some-injective it it' (sym decoded ∙ ap decode same_word ∙ decoded') in
+            sym (fails after (subst (λ i. is_stxr_fail i cpu after) (sym same_it) failed))
+        by_count : (k : ℕ) → k ≡ n → Within image size address End k seen cpu
+        by_count zero is = enough
+        by_count (suc m) is =
+            stores new (λ _. false) may_still (record { word = word; instr = it; fetched = fetched; decoded = decoded; runs = ap is_some ran })
+              (λ after taken. subst (λ c. c.bytes ≡ cpu.bytes) (only after taken) same)
+              (λ after taken. subst (λ c. (bytes : ℕ → ℕ) (exclusive : Option ExclusiveMonitor) → Meanwhile size address c bytes exclusive
+                  → Within image size address End m seen (others bytes exclusive c)) (only after taken) (go m is))
+
+-- What stays the same for as long as a loop goes round, seen from its state at instruction `index`.
+pub record Holding (index : ℕ) (start cpu : Cpu Registers) : Type 0 where
+  pub there : cpu.registers.pc ≡ trunc 64 (start.registers.pc + 4 * index)
+  pub address : x cpu 1 ≡ x start 1
+  pub operand : x cpu 2 ≡ x start 2
+  pub untouched : (i : ℕ) → is_wide_scratch i ≡ false → x cpu i ≡ x start i
+  pub same_v : cpu.registers.v ≡ start.registers.v
+  pub same_sp : cpu.registers.sp ≡ start.registers.sp
+  pub same_fpcr : cpu.registers.fpcr ≡ start.registers.fpcr
+  pub same_fpsr : cpu.registers.fpsr ≡ start.registers.fpsr
+  pub same_tpidrro : cpu.registers.tpidrro ≡ start.registers.tpidrro
+
+-- From one such state to another.
+pub holds_on : {i j : ℕ} {start cpu after : Cpu Registers} → Holding i start cpu
+    → after.registers.pc ≡ trunc 64 (start.registers.pc + 4 * j)
+    → x after 1 ≡ x cpu 1 → x after 2 ≡ x cpu 2
+    → ((k : ℕ) → is_wide_scratch k ≡ false → x after k ≡ x cpu k)
+    → after.registers.v ≡ cpu.registers.v → after.registers.sp ≡ cpu.registers.sp
+    → after.registers.fpcr ≡ cpu.registers.fpcr → after.registers.fpsr ≡ cpu.registers.fpsr
+    → after.registers.tpidrro ≡ cpu.registers.tpidrro
+    → Holding j start after
+holds_on at there one two rest v sp fpcr fpsr thread = record {
+  there = there;
+  address = one ∙ at.address;
+  operand = two ∙ at.operand;
+  untouched = λ k other. rest k other ∙ at.untouched k other;
+  same_v = v ∙ at.same_v;
+  same_sp = sp ∙ at.same_sp;
+  same_fpcr = fpcr ∙ at.same_fpcr;
+  same_fpsr = fpsr ∙ at.same_fpsr;
+  same_tpidrro = thread ∙ at.same_tpidrro;
+}
+
+pub at_start : (start : Cpu Registers) → start.registers.pc < 2 ^ 64 → Holding 0 start start
+at_start start low = record {
+  there = omega only low;
+  address = refl;
+  operand = refl;
+  untouched = λ i other. refl;
+  same_v = refl;
+  same_sp = refl;
+  same_fpcr = refl;
+  same_fpsr = refl;
+  same_tpidrro = refl;
+}
+
+pub left_at : {count : ℕ} {start after : Cpu Registers} → Holding count start after → Left count start after
+left_at at = record {
+  next = at.there;
+  untouched = at.untouched;
+  same_v = at.same_v;
+  same_sp = at.same_sp;
+  same_fpcr = at.same_fpcr;
+  same_fpsr = at.same_fpsr;
+  same_tpidrro = at.same_tpidrro;
+}
+
+pub read-lt : (size : ℕ) (bytes : ℕ → ℕ) (address : ℕ) → read_le size bytes address < 2 ^ (8 * size)
+read-lt zero bytes address = omega
+read-lt (suc size) bytes address =
+    let rest = read-lt size bytes (suc address) in
+    let power : 2 ^ (8 * suc size) ≡ 256 * 2 ^ (8 * size) =
+      ap (λ e. 2 ^ e) {x = 8 * suc size} {y = 8 + 8 * size} omega ∙ native.Nat.pow-add 2 8 (8 * size) in
+    omega only (rest, power)

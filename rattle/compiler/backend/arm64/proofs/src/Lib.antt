@@ -39,6 +39,7 @@ pub mod Segments
 pub mod LongFloats
 pub mod FloatRemainder
 pub mod Atomic
+pub mod AtomicResults
 pub mod Arithmetic
 pub mod Logic
 pub mod Comparison
@@ -54,6 +55,8 @@ pub mod Wider
 pub mod FloatOperations
 pub mod CastsOfFloats
 pub mod RemaindersOfFloats
+pub mod AtomicInstructions
+pub mod Atomics
 pub mod CarrylessProducts
 pub mod Rounds
 pub mod LongDivision

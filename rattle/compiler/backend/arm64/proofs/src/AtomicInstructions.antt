@@ -1,0 +1,257 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What each atomic instruction that the emitter gives does.
+-- Written by `extract/extract.py` from the words that the emitter gave.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌^◌
+from Arm64Ops.Atomic use leave, tried, unwatch, watch
+from Arm64Ops.Run use put, run_word, skip, x
+from RattleArm64.Step use Registers
+from RattleArm64.Words use read_le, write_le
+from RattleFunction.Processor use Cpu, Rights, atomic, reads, updates, writes
+from RattleLanguage.Bytes use range
+from native.Bool use eqb
+from std.Bool use cond
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+-- casal
+pub does_08e0fc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 1 ≡ 0
+    → run_word (atomic (updates (range address 1))) 0x08e0fc22 cpu ≡ some (leave (cond (eqb (read_le 1 cpu.bytes address) (x cpu 0 % 2 ^ 64 % 2 ^ 8)) (write_le 1 (x cpu 2 % 2 ^ 64 % 2 ^ 8) address cpu.bytes) cpu.bytes) (put 0 (read_le 1 cpu.bytes address % 2 ^ 32) cpu))
+does_08e0fc22 cpu address here aligned = grind_qf only (here, aligned)
+
+-- casal
+pub does_08e0fc24 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 1 ≡ 0
+    → run_word (atomic (updates (range address 1))) 0x08e0fc24 cpu ≡ some (leave (cond (eqb (read_le 1 cpu.bytes address) (x cpu 0 % 2 ^ 64 % 2 ^ 8)) (write_le 1 (x cpu 4 % 2 ^ 64 % 2 ^ 8) address cpu.bytes) cpu.bytes) (put 0 (read_le 1 cpu.bytes address % 2 ^ 32) cpu))
+does_08e0fc24 cpu address here aligned = grind_qf only (here, aligned)
+
+-- casal
+pub does_48e0fc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 2 ≡ 0
+    → run_word (atomic (updates (range address 2))) 0x48e0fc22 cpu ≡ some (leave (cond (eqb (read_le 2 cpu.bytes address) (x cpu 0 % 2 ^ 64 % 2 ^ 16)) (write_le 2 (x cpu 2 % 2 ^ 64 % 2 ^ 16) address cpu.bytes) cpu.bytes) (put 0 (read_le 2 cpu.bytes address % 2 ^ 32) cpu))
+does_48e0fc22 cpu address here aligned = grind_qf only (here, aligned)
+
+-- casal
+pub does_48e0fc24 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 2 ≡ 0
+    → run_word (atomic (updates (range address 2))) 0x48e0fc24 cpu ≡ some (leave (cond (eqb (read_le 2 cpu.bytes address) (x cpu 0 % 2 ^ 64 % 2 ^ 16)) (write_le 2 (x cpu 4 % 2 ^ 64 % 2 ^ 16) address cpu.bytes) cpu.bytes) (put 0 (read_le 2 cpu.bytes address % 2 ^ 32) cpu))
+does_48e0fc24 cpu address here aligned = grind_qf only (here, aligned)
+
+-- casal
+pub does_88e0fc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 4 ≡ 0
+    → run_word (atomic (updates (range address 4))) 0x88e0fc22 cpu ≡ some (leave (cond (eqb (read_le 4 cpu.bytes address) (x cpu 0 % 2 ^ 64 % 2 ^ 32)) (write_le 4 (x cpu 2 % 2 ^ 64 % 2 ^ 32) address cpu.bytes) cpu.bytes) (put 0 (read_le 4 cpu.bytes address % 2 ^ 32) cpu))
+does_88e0fc22 cpu address here aligned = grind_qf only (here, aligned)
+
+-- casal
+pub does_88e0fc24 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 4 ≡ 0
+    → run_word (atomic (updates (range address 4))) 0x88e0fc24 cpu ≡ some (leave (cond (eqb (read_le 4 cpu.bytes address) (x cpu 0 % 2 ^ 64 % 2 ^ 32)) (write_le 4 (x cpu 4 % 2 ^ 64 % 2 ^ 32) address cpu.bytes) cpu.bytes) (put 0 (read_le 4 cpu.bytes address % 2 ^ 32) cpu))
+does_88e0fc24 cpu address here aligned = grind_qf only (here, aligned)
+
+-- casal
+pub does_c8e0fc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 8 ≡ 0
+    → run_word (atomic (updates (range address 8))) 0xc8e0fc22 cpu ≡ some (leave (cond (eqb (read_le 8 cpu.bytes address) (x cpu 0 % 2 ^ 64 % 2 ^ 64)) (write_le 8 (x cpu 2 % 2 ^ 64 % 2 ^ 64) address cpu.bytes) cpu.bytes) (put 0 (read_le 8 cpu.bytes address % 2 ^ 64) cpu))
+does_c8e0fc22 cpu address here aligned = grind_qf only (here, aligned)
+
+-- casal
+pub does_c8e0fc24 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 8 ≡ 0
+    → run_word (atomic (updates (range address 8))) 0xc8e0fc24 cpu ≡ some (leave (cond (eqb (read_le 8 cpu.bytes address) (x cpu 0 % 2 ^ 64 % 2 ^ 64)) (write_le 8 (x cpu 4 % 2 ^ 64 % 2 ^ 64) address cpu.bytes) cpu.bytes) (put 0 (read_le 8 cpu.bytes address % 2 ^ 64) cpu))
+does_c8e0fc24 cpu address here aligned = grind_qf only (here, aligned)
+
+-- ldaddal
+pub does_38e20020 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 1 ≡ 0
+    → run_word (atomic (updates (range address 1))) 0x38e20020 cpu ≡ some (leave (write_le 1 ((read_le 1 cpu.bytes address + x cpu 2 % 2 ^ 64 % 2 ^ 8) % 2 ^ 8) address cpu.bytes) (put 0 (read_le 1 cpu.bytes address % 2 ^ 32) cpu))
+does_38e20020 cpu address here aligned = grind_qf only (here, aligned)
+
+-- ldaddal
+pub does_78e20020 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 2 ≡ 0
+    → run_word (atomic (updates (range address 2))) 0x78e20020 cpu ≡ some (leave (write_le 2 ((read_le 2 cpu.bytes address + x cpu 2 % 2 ^ 64 % 2 ^ 16) % 2 ^ 16) address cpu.bytes) (put 0 (read_le 2 cpu.bytes address % 2 ^ 32) cpu))
+does_78e20020 cpu address here aligned = grind_qf only (here, aligned)
+
+-- ldaddal
+pub does_b8e20020 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 4 ≡ 0
+    → run_word (atomic (updates (range address 4))) 0xb8e20020 cpu ≡ some (leave (write_le 4 ((read_le 4 cpu.bytes address + x cpu 2 % 2 ^ 64 % 2 ^ 32) % 2 ^ 32) address cpu.bytes) (put 0 (read_le 4 cpu.bytes address % 2 ^ 32) cpu))
+does_b8e20020 cpu address here aligned = grind_qf only (here, aligned)
+
+-- ldaddal
+pub does_f8e20020 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 8 ≡ 0
+    → run_word (atomic (updates (range address 8))) 0xf8e20020 cpu ≡ some (leave (write_le 8 ((read_le 8 cpu.bytes address + x cpu 2 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64) address cpu.bytes) (put 0 (read_le 8 cpu.bytes address % 2 ^ 64) cpu))
+does_f8e20020 cpu address here aligned = grind_qf only (here, aligned)
+
+-- ldar
+pub does_08dffc20 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 1 ≡ 0
+    → run_word (atomic (reads (range address 1))) 0x08dffc20 cpu ≡ some (put 0 (read_le 1 cpu.bytes address % 2 ^ 32) cpu)
+does_08dffc20 cpu address here aligned = grind_qf only (here, aligned)
+
+-- ldar
+pub does_48dffc20 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 2 ≡ 0
+    → run_word (atomic (reads (range address 2))) 0x48dffc20 cpu ≡ some (put 0 (read_le 2 cpu.bytes address % 2 ^ 32) cpu)
+does_48dffc20 cpu address here aligned = grind_qf only (here, aligned)
+
+-- ldar
+pub does_88dffc20 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 4 ≡ 0
+    → run_word (atomic (reads (range address 4))) 0x88dffc20 cpu ≡ some (put 0 (read_le 4 cpu.bytes address % 2 ^ 32) cpu)
+does_88dffc20 cpu address here aligned = grind_qf only (here, aligned)
+
+-- ldar
+pub does_c8dffc20 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 8 ≡ 0
+    → run_word (atomic (reads (range address 8))) 0xc8dffc20 cpu ≡ some (put 0 (read_le 8 cpu.bytes address % 2 ^ 64) cpu)
+does_c8dffc20 cpu address here aligned = grind_qf only (here, aligned)
+
+-- ldaxr
+pub does_085ffc20 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 1 ≡ 0
+    → run_word (atomic (reads (range address 1))) 0x085ffc20 cpu ≡ some (watch address 1 (put 0 (read_le 1 cpu.bytes address % 2 ^ 32) cpu))
+does_085ffc20 cpu address here aligned = grind_qf only (here, aligned)
+
+-- ldaxr
+pub does_485ffc20 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 2 ≡ 0
+    → run_word (atomic (reads (range address 2))) 0x485ffc20 cpu ≡ some (watch address 2 (put 0 (read_le 2 cpu.bytes address % 2 ^ 32) cpu))
+does_485ffc20 cpu address here aligned = grind_qf only (here, aligned)
+
+-- ldaxr
+pub does_885ffc20 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 4 ≡ 0
+    → run_word (atomic (reads (range address 4))) 0x885ffc20 cpu ≡ some (watch address 4 (put 0 (read_le 4 cpu.bytes address % 2 ^ 32) cpu))
+does_885ffc20 cpu address here aligned = grind_qf only (here, aligned)
+
+-- ldaxr
+pub does_c85ffc20 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 8 ≡ 0
+    → run_word (atomic (reads (range address 8))) 0xc85ffc20 cpu ≡ some (watch address 8 (put 0 (read_le 8 cpu.bytes address % 2 ^ 64) cpu))
+does_c85ffc20 cpu address here aligned = grind_qf only (here, aligned)
+
+-- stlr
+pub does_089ffc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 1 ≡ 0
+    → run_word (atomic (writes (range address 1))) 0x089ffc22 cpu ≡ some (leave (write_le 1 (x cpu 2 % 2 ^ 64 % 2 ^ 32) address cpu.bytes) (skip cpu))
+does_089ffc22 cpu address here aligned = grind_qf only (here, aligned)
+
+-- stlr
+pub does_489ffc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 2 ≡ 0
+    → run_word (atomic (writes (range address 2))) 0x489ffc22 cpu ≡ some (leave (write_le 2 (x cpu 2 % 2 ^ 64 % 2 ^ 32) address cpu.bytes) (skip cpu))
+does_489ffc22 cpu address here aligned = grind_qf only (here, aligned)
+
+-- stlr
+pub does_889ffc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 4 ≡ 0
+    → run_word (atomic (writes (range address 4))) 0x889ffc22 cpu ≡ some (leave (write_le 4 (x cpu 2 % 2 ^ 64 % 2 ^ 32) address cpu.bytes) (skip cpu))
+does_889ffc22 cpu address here aligned = grind_qf only (here, aligned)
+
+-- stlr
+pub does_c89ffc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 8 ≡ 0
+    → run_word (atomic (writes (range address 8))) 0xc89ffc22 cpu ≡ some (leave (write_le 8 (x cpu 2 % 2 ^ 64 % 2 ^ 64) address cpu.bytes) (skip cpu))
+does_c89ffc22 cpu address here aligned = grind_qf only (here, aligned)
+
+-- stlxr, if the monitor is set
+pub wins_0805fc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 1 ≡ 0
+    → cpu.registers.exclusive ≡ some (record { address = address; size = 1 })
+    → run_word (atomic (writes (range address 1))) 0x0805fc22 cpu ≡ some (leave (write_le 1 (x cpu 2 % 2 ^ 64 % 2 ^ 32) address cpu.bytes) (tried 0 cpu))
+wins_0805fc22 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if it is not
+pub loses_0805fc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 1 ≡ 0
+    → cpu.registers.exclusive ≡ none
+    → run_word (atomic (writes (range address 1))) 0x0805fc22 cpu ≡ some (tried 1 cpu)
+loses_0805fc22 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if the monitor is set
+pub wins_0805fc24 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 1 ≡ 0
+    → cpu.registers.exclusive ≡ some (record { address = address; size = 1 })
+    → run_word (atomic (writes (range address 1))) 0x0805fc24 cpu ≡ some (leave (write_le 1 (x cpu 4 % 2 ^ 64 % 2 ^ 32) address cpu.bytes) (tried 0 cpu))
+wins_0805fc24 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if it is not
+pub loses_0805fc24 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 1 ≡ 0
+    → cpu.registers.exclusive ≡ none
+    → run_word (atomic (writes (range address 1))) 0x0805fc24 cpu ≡ some (tried 1 cpu)
+loses_0805fc24 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if the monitor is set
+pub wins_4805fc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 2 ≡ 0
+    → cpu.registers.exclusive ≡ some (record { address = address; size = 2 })
+    → run_word (atomic (writes (range address 2))) 0x4805fc22 cpu ≡ some (leave (write_le 2 (x cpu 2 % 2 ^ 64 % 2 ^ 32) address cpu.bytes) (tried 0 cpu))
+wins_4805fc22 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if it is not
+pub loses_4805fc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 2 ≡ 0
+    → cpu.registers.exclusive ≡ none
+    → run_word (atomic (writes (range address 2))) 0x4805fc22 cpu ≡ some (tried 1 cpu)
+loses_4805fc22 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if the monitor is set
+pub wins_4805fc24 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 2 ≡ 0
+    → cpu.registers.exclusive ≡ some (record { address = address; size = 2 })
+    → run_word (atomic (writes (range address 2))) 0x4805fc24 cpu ≡ some (leave (write_le 2 (x cpu 4 % 2 ^ 64 % 2 ^ 32) address cpu.bytes) (tried 0 cpu))
+wins_4805fc24 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if it is not
+pub loses_4805fc24 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 2 ≡ 0
+    → cpu.registers.exclusive ≡ none
+    → run_word (atomic (writes (range address 2))) 0x4805fc24 cpu ≡ some (tried 1 cpu)
+loses_4805fc24 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if the monitor is set
+pub wins_8805fc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 4 ≡ 0
+    → cpu.registers.exclusive ≡ some (record { address = address; size = 4 })
+    → run_word (atomic (writes (range address 4))) 0x8805fc22 cpu ≡ some (leave (write_le 4 (x cpu 2 % 2 ^ 64 % 2 ^ 32) address cpu.bytes) (tried 0 cpu))
+wins_8805fc22 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if it is not
+pub loses_8805fc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 4 ≡ 0
+    → cpu.registers.exclusive ≡ none
+    → run_word (atomic (writes (range address 4))) 0x8805fc22 cpu ≡ some (tried 1 cpu)
+loses_8805fc22 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if the monitor is set
+pub wins_8805fc24 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 4 ≡ 0
+    → cpu.registers.exclusive ≡ some (record { address = address; size = 4 })
+    → run_word (atomic (writes (range address 4))) 0x8805fc24 cpu ≡ some (leave (write_le 4 (x cpu 4 % 2 ^ 64 % 2 ^ 32) address cpu.bytes) (tried 0 cpu))
+wins_8805fc24 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if it is not
+pub loses_8805fc24 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 4 ≡ 0
+    → cpu.registers.exclusive ≡ none
+    → run_word (atomic (writes (range address 4))) 0x8805fc24 cpu ≡ some (tried 1 cpu)
+loses_8805fc24 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if the monitor is set
+pub wins_c805fc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 8 ≡ 0
+    → cpu.registers.exclusive ≡ some (record { address = address; size = 8 })
+    → run_word (atomic (writes (range address 8))) 0xc805fc22 cpu ≡ some (leave (write_le 8 (x cpu 2 % 2 ^ 64 % 2 ^ 64) address cpu.bytes) (tried 0 cpu))
+wins_c805fc22 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if it is not
+pub loses_c805fc22 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 8 ≡ 0
+    → cpu.registers.exclusive ≡ none
+    → run_word (atomic (writes (range address 8))) 0xc805fc22 cpu ≡ some (tried 1 cpu)
+loses_c805fc22 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if the monitor is set
+pub wins_c805fc24 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 8 ≡ 0
+    → cpu.registers.exclusive ≡ some (record { address = address; size = 8 })
+    → run_word (atomic (writes (range address 8))) 0xc805fc24 cpu ≡ some (leave (write_le 8 (x cpu 4 % 2 ^ 64 % 2 ^ 64) address cpu.bytes) (tried 0 cpu))
+wins_c805fc24 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- stlxr, if it is not
+pub loses_c805fc24 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 8 ≡ 0
+    → cpu.registers.exclusive ≡ none
+    → run_word (atomic (writes (range address 8))) 0xc805fc24 cpu ≡ some (tried 1 cpu)
+loses_c805fc24 cpu address here aligned monitor = rw monitor (grind_qf only (here, aligned))
+
+-- swpal
+pub does_38e28020 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 1 ≡ 0
+    → run_word (atomic (updates (range address 1))) 0x38e28020 cpu ≡ some (leave (write_le 1 (x cpu 2 % 2 ^ 64 % 2 ^ 8 % 2 ^ 8) address cpu.bytes) (put 0 (read_le 1 cpu.bytes address % 2 ^ 32) cpu))
+does_38e28020 cpu address here aligned = grind_qf only (here, aligned)
+
+-- swpal
+pub does_78e28020 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 2 ≡ 0
+    → run_word (atomic (updates (range address 2))) 0x78e28020 cpu ≡ some (leave (write_le 2 (x cpu 2 % 2 ^ 64 % 2 ^ 16 % 2 ^ 16) address cpu.bytes) (put 0 (read_le 2 cpu.bytes address % 2 ^ 32) cpu))
+does_78e28020 cpu address here aligned = grind_qf only (here, aligned)
+
+-- swpal
+pub does_b8e28020 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 4 ≡ 0
+    → run_word (atomic (updates (range address 4))) 0xb8e28020 cpu ≡ some (leave (write_le 4 (x cpu 2 % 2 ^ 64 % 2 ^ 32 % 2 ^ 32) address cpu.bytes) (put 0 (read_le 4 cpu.bytes address % 2 ^ 32) cpu))
+does_b8e28020 cpu address here aligned = grind_qf only (here, aligned)
+
+-- swpal
+pub does_f8e28020 : (cpu : Cpu Registers) (address : ℕ) → x cpu 1 % 2 ^ 64 ≡ address → address % 8 ≡ 0
+    → run_word (atomic (updates (range address 8))) 0xf8e28020 cpu ≡ some (leave (write_le 8 (x cpu 2 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) address cpu.bytes) (put 0 (read_le 8 cpu.bytes address % 2 ^ 64) cpu))
+does_f8e28020 cpu address here aligned = grind_qf only (here, aligned)
+
+-- clrex
+pub does_d5033f5f : (r : Rights) (cpu : Cpu Registers) → run_word r 0xd5033f5f cpu ≡ some (unwatch (skip cpu))
+does_d5033f5f r cpu = refl

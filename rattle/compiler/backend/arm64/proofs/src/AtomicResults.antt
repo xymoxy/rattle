@@ -1,0 +1,153 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the operators of an atomic give for the number that was in memory.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Arm64Ops.Atomic use Seen, wrote
+from Arm64Ops.Bitwise use and_bits, nand_bits, or_bits, xor_bits
+from Arm64Ops.Choice use greatest, least
+from Arm64Ops.Order use
+    extended_i16, extended_i32, extended_i64, extended_i8, extended_u16, extended_u32, extended_u64, extended_u8, word_of,
+    word_of-lt
+from Arm64Ops.Values use difference_bits, sum_bits, to_bits-from_bits, to_bits-lt
+from RattleArm64.Words use sign_extend
+from RattleIntegers.Integer use ltb_ℤ, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleLanguage.Operators use int_binary, wrap
+from RattleLanguage.Syntax use BinaryOp, IntTy, i16, i32, i64, i8, strict, u16, u32, u64, u8, wrapping
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use fits, from_bits, int, to_bits, width
+from native.Bits use bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow, two-pow-pos
+from native.Nat use mod-lt
+from std.Bool use Bool, cond, true
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `new` has the result for the number that the low bits of `old` are.
+pub record Gives (op : BinaryOp) (ty : IntTy) (old : ℕ) (b : ℤ) (new : ℕ) : Type 0 where
+  pub result : ℤ
+  pub gives : int_binary op ty (from_bits ty (old % 2 ^ width ty)) b ≡ some (int ty result)
+  pub is : new % 2 ^ width ty ≡ to_bits ty result
+
+mod _ (ty : IntTy) (m n : ℕ) (b : ℤ) (new : ℕ) (right : n % 2 ^ width ty ≡ to_bits ty b) where
+  a : ℤ
+  a = from_bits ty (m % 2 ^ width ty)
+
+  pub low_old : m % 2 ^ width ty ≡ to_bits ty (from_bits ty (m % 2 ^ width ty))
+  low_old = sym (to_bits-from_bits ty (m % 2 ^ width ty) (mod-lt m (two-pow-pos (width ty))))
+
+  wrapped : (k : ℤ) → to_bits ty (wrap ty k) ≡ to_bits ty k
+  wrapped k = to_bits-from_bits ty (to_bits ty k) (to_bits-lt ty k)
+
+  pub gives_add : new % 2 ^ width ty ≡ (m % 2 ^ width ty + n % 2 ^ width ty) % 2 ^ width ty → Gives (S.add wrapping) ty m b new
+  unfolding a
+  gives_add is = record {
+    result = wrap ty (a +ℤ b);
+    gives = refl;
+    is = is ∙ sym (sum_bits ty m n a b low_old right) ∙ sym (wrapped (a +ℤ b));
+  }
+
+  pub gives_sub : new % 2 ^ width ty ≡ (m % 2 ^ width ty + (2 ^ width ty - n % 2 ^ width ty)) % 2 ^ width ty
+      → Gives (S.sub wrapping) ty m b new
+  unfolding a
+  gives_sub is = record {
+    result = wrap ty (a -ℤ b);
+    gives = refl;
+    is = is ∙ sym (difference_bits ty m n a b low_old right) ∙ sym (wrapped (a -ℤ b));
+  }
+
+  pub gives_and : new % 2 ^ width ty ≡ bit_and m n % 2 ^ width ty → Gives S.bit_and ty m b new
+  unfolding a
+  gives_and is = record {
+    result = from_bits ty (bit_and (to_bits ty a) (to_bits ty b));
+    gives = refl;
+    is = is ∙ sym (and_bits ty m n a b (int ty (from_bits ty (bit_and (to_bits ty a) (to_bits ty b)))) low_old right refl);
+  }
+
+  pub gives_or : new % 2 ^ width ty ≡ bit_or m n % 2 ^ width ty → Gives S.bit_or ty m b new
+  unfolding a
+  gives_or is = record {
+    result = from_bits ty (bit_or (to_bits ty a) (to_bits ty b));
+    gives = refl;
+    is = is ∙ sym (or_bits ty m n a b (int ty (from_bits ty (bit_or (to_bits ty a) (to_bits ty b)))) low_old right refl);
+  }
+
+  pub gives_xor : new % 2 ^ width ty ≡ bit_xor m n % 2 ^ width ty → Gives S.bit_xor ty m b new
+  unfolding a
+  gives_xor is = record {
+    result = from_bits ty (bit_xor (to_bits ty a) (to_bits ty b));
+    gives = refl;
+    is = is ∙ sym (xor_bits ty m n a b (int ty (from_bits ty (bit_xor (to_bits ty a) (to_bits ty b)))) low_old right refl);
+  }
+
+  pub gives_nand : new % 2 ^ width ty ≡ 2 ^ width ty - 1 - bit_and m n % 2 ^ width ty → Gives S.bit_nand ty m b new
+  unfolding a
+  gives_nand is = record {
+    result = from_bits ty (2 ^ width ty - 1 - bit_and (to_bits ty a) (to_bits ty b));
+    gives = refl;
+    is = is ∙ sym (nand_bits ty m n a b (int ty (from_bits ty (2 ^ width ty - 1 - bit_and (to_bits ty a) (to_bits ty b)))) low_old right refl);
+  }
+
+  -- `i` and `j` are the two operands in wider registers.
+  pub gives_min : (i j : ℕ) → i % 2 ^ width ty ≡ to_bits ty (from_bits ty (m % 2 ^ width ty)) → j % 2 ^ width ty ≡ to_bits ty b
+      → new % 2 ^ width ty ≡ cond (ltb_ℤ (from_bits ty (m % 2 ^ width ty)) b) i j % 2 ^ width ty → Gives (S.min strict) ty m b new
+  gives_min i j left right is = record {
+    result = cond (ltb_ℤ b (from_bits ty (m % 2 ^ width ty))) b (from_bits ty (m % 2 ^ width ty));
+    gives = refl;
+    is = is ∙ least ty i j (from_bits ty (m % 2 ^ width ty)) b left right;
+  }
+
+  pub gives_max : (i j : ℕ) → i % 2 ^ width ty ≡ to_bits ty (from_bits ty (m % 2 ^ width ty)) → j % 2 ^ width ty ≡ to_bits ty b
+      → new % 2 ^ width ty ≡ cond (ltb_ℤ b (from_bits ty (m % 2 ^ width ty))) i j % 2 ^ width ty → Gives (S.max strict) ty m b new
+  gives_max i j left right is = record {
+    result = cond (ltb_ℤ (from_bits ty (m % 2 ^ width ty)) b) b (from_bits ty (m % 2 ^ width ty));
+    gives = refl;
+    is = is ∙ greatest ty i j (from_bits ty (m % 2 ^ width ty)) b left right;
+  }
+
+-- The end of a fetch: `found` is what the step that wrote `new` had read, and X0 has it.
+pub fetched : (op : BinaryOp) (ty : IntTy) (b : ℤ) (old new other found x0 : ℕ) → Gives op ty old b other
+    → new % 2 ^ width ty ≡ other % 2 ^ width ty → x0 ≡ old % 2 ^ width ty → found ≡ old % 2 ^ width ty
+    → (w : ℕ) × (r : ℤ) × (wrote found new ≡ wrote x0 w)
+      × (int_binary op ty (from_bits ty x0) b ≡ some (int ty r)) × (w % 2 ^ width ty ≡ to_bits ty r)
+fetched op ty b old new other found x0 it same own there =
+    (new, it.result, ap (λ o. wrote o new) (there ∙ sym own),
+      subst (λ o. int_binary op ty (from_bits ty o) b ≡ some (int ty it.result)) (sym own) it.gives,
+      same ∙ it.is)
+
+-- An operand in a wider register, as `cmp` reads it.
+
+pub widened_u8 : (m : ℕ) (a : ℤ) (wide : ℕ) → fits u8 a ≡ true → m % 2 ^ 8 ≡ to_bits u8 a
+    → wide ≡ m % 2 ^ 8 % 2 ^ 64 % 2 ^ 64 → wide ≡ word_of a
+widened_u8 m a wide fit held is = is ∙ ap (λ n. n % 2 ^ 64 % 2 ^ 64) (extended_u8 m a fit held) ∙ omega only (word_of-lt a)
+
+pub widened_u16 : (m : ℕ) (a : ℤ) (wide : ℕ) → fits u16 a ≡ true → m % 2 ^ 16 ≡ to_bits u16 a
+    → wide ≡ m % 2 ^ 16 % 2 ^ 64 % 2 ^ 64 → wide ≡ word_of a
+widened_u16 m a wide fit held is = is ∙ ap (λ n. n % 2 ^ 64 % 2 ^ 64) (extended_u16 m a fit held) ∙ omega only (word_of-lt a)
+
+pub widened_u32 : (m : ℕ) (a : ℤ) (wide : ℕ) → fits u32 a ≡ true → m % 2 ^ 32 ≡ to_bits u32 a
+    → wide ≡ m % 2 ^ 32 % 2 ^ 64 % 2 ^ 64 → wide ≡ word_of a
+widened_u32 m a wide fit held is = is ∙ ap (λ n. n % 2 ^ 64 % 2 ^ 64) (extended_u32 m a fit held) ∙ omega only (word_of-lt a)
+
+pub widened_u64 : (m : ℕ) (a : ℤ) (wide : ℕ) → fits u64 a ≡ true → m % 2 ^ 64 ≡ to_bits u64 a
+    → wide ≡ m % 2 ^ 64 % 2 ^ 64 → wide ≡ word_of a
+widened_u64 m a wide fit held is = is ∙ omega only (extended_u64 m a fit held, word_of-lt a)
+
+pub widened_i8 : (m : ℕ) (a : ℤ) (wide : ℕ) → fits i8 a ≡ true → m % 2 ^ 8 ≡ to_bits i8 a
+    → wide ≡ sign_extend 8 64 m % 2 ^ 64 % 2 ^ 64 → wide ≡ word_of a
+widened_i8 m a wide fit held is = is ∙ ap (λ n. n % 2 ^ 64 % 2 ^ 64) (extended_i8 m a fit held) ∙ omega only (word_of-lt a)
+
+pub widened_i16 : (m : ℕ) (a : ℤ) (wide : ℕ) → fits i16 a ≡ true → m % 2 ^ 16 ≡ to_bits i16 a
+    → wide ≡ sign_extend 16 64 m % 2 ^ 64 % 2 ^ 64 → wide ≡ word_of a
+widened_i16 m a wide fit held is = is ∙ ap (λ n. n % 2 ^ 64 % 2 ^ 64) (extended_i16 m a fit held) ∙ omega only (word_of-lt a)
+
+pub widened_i32 : (m : ℕ) (a : ℤ) (wide : ℕ) → fits i32 a ≡ true → m % 2 ^ 32 ≡ to_bits i32 a
+    → wide ≡ sign_extend 32 64 m % 2 ^ 64 % 2 ^ 64 → wide ≡ word_of a
+widened_i32 m a wide fit held is = is ∙ ap (λ n. n % 2 ^ 64 % 2 ^ 64) (extended_i32 m a fit held) ∙ omega only (word_of-lt a)
+
+pub widened_i64 : (m : ℕ) (a : ℤ) (wide : ℕ) → fits i64 a ≡ true → m % 2 ^ 64 ≡ to_bits i64 a
+    → wide ≡ m % 2 ^ 64 % 2 ^ 64 → wide ≡ word_of a
+widened_i64 m a wide fit held is = is ∙ omega only (extended_i64 m a fit held, word_of-lt a)
+
+pub picked : (w : ℕ) (c d : Bool) (new i j : ℕ) → c ≡ d → new % 2 ^ w ≡ cond c i j % 2 ^ w → new % 2 ^ w ≡ cond d i j % 2 ^ w
+picked w c d new i j same is = is ∙ ap (λ t. cond t i j % 2 ^ w) same

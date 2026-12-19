@@ -129,7 +129,7 @@ def proof(ws,value,extra=(),decide=None,tail=leaves):
     final=value if callable(value) else (tuple(extra),value)
     return "    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in\n"+emit(ws,decide,final,tail=tail)
 
-HAND = "Blocks Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns RoundTrip FloatCasts Patterns Grid Units Remainders Segments LongFloats FloatRemainder Atomic Instructions".split()
+HAND = "Blocks Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns RoundTrip FloatCasts Patterns Grid Units Remainders Segments LongFloats FloatRemainder Atomic AtomicResults Instructions".split()
 
 
 ROUNDS = "divide divide_words make_positive give_quotient give_clamped give_rest move_quotient move_rest"
@@ -143,6 +143,24 @@ def write_module(name, doc, bodies, pre="", uses=()):
     names = {k: v.split() for k, v in NAMES.items()}
     for m in HAND:
         names["Arm64Ops." + m] = [a or b for a, b in re.findall(r"^(?:abbrev |unfoldable )?pub ([^\s:]+) :|^pub record (\w+)", open(f"src/{m}.antt").read(), re.M)]
+    if name == "Atomics":
+        for m in "FloatValues FloatSigns FloatCasts FloatRemainder LongFloats Patterns Grid Units Remainders RoundTrip Segments".split():
+            names["Arm64Ops." + m] = []
+        text = open("src/AtomicInstructions.antt").read()
+        names["Arm64Ops.AtomicInstructions"] = re.findall(r"^pub (\w+) :", text, re.M)
+        names["RattleArm64.Words"] += " read_le write_le".split()
+        names["RattleArm64.Step"] = ["Registers"]
+        names["RattleFunction.Processor"] = "Cpu Image atomic reads".split()
+        names["RattleLanguage.Bytes"] = ["range"]
+        names["RattleLanguage.Value"] += ["from_bits"]
+        names["RattleLanguage.Operators"] += ["int_binary"]
+        names["RattleLanguage.Proofs.Value"] = ["fits-from_bits"]
+        names["Prim.Native.Nat"] += ["zero"]
+        names["native.List"] = ["length"]
+        names["std.Logic"] = "inl inr ◌⊎◌".split()
+        names["Arm64Ops.Spec"] += ["Loaded"]
+        names["Arm64Ops.Atomic"] += "Seen fresh saw wrote Left Within ended Holding calm look put_there change change_if no_steps".split()
+        names["Arm64Ops.AtomicResults"] += "Gives low_old gives_add gives_sub gives_and gives_or gives_xor gives_nand gives_min gives_max".split()
     if name == "RemaindersOfFloats":
         names["Arm64Ops.FloatRemainder"] += "Steps large not_a_number nothing up_to above below from_on alike unlike".split()
     lines = []
@@ -403,6 +421,6 @@ def write_operations(W, others):
     for g,bs in G.items():
         body=PRE.get(g,"")+"\n".join(bs)
         open(f"src/{g}.antt","w").write(f"-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- {DOC[g]}\n-- Written by `extract/extract.py` from the words that the emitter gave.\n\n{names_in(body)}\n{body}")
-    lib="Run Counts Bytes Instructions Spec Results Blocks Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns RoundTrip FloatCasts Patterns Grid Units Remainders Segments LongFloats FloatRemainder Atomic".split()+list(G)+others
+    lib="Run Counts Bytes Instructions Spec Results Blocks Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns RoundTrip FloatCasts Patterns Grid Units Remainders Segments LongFloats FloatRemainder Atomic AtomicResults".split()+list(G)+others
     open("src/Lib.antt","w").write("-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- The ARM64 backend's scalar operations, proved against the language's semantics.\n\n"+"".join(f"pub mod {m}\n" for m in lib))
 

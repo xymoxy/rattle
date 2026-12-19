@@ -4,6 +4,7 @@
 
 import re
 
+from atomics import write_atomics
 from instructions import desc, f
 from proofs import BITS, done, proof, write_module, tag
 
@@ -1127,4 +1128,4 @@ def write_remainder(W):
 
 
 def write_more(words):
-    return write_unary(words) + write_bools(words) + write_casts(words) + write_two_results(words) + write_floats(words) + write_float_casts(words) + write_remainder(words) + write_carryless(words) + write_division(words) + write_long(words)
+    return write_unary(words) + write_bools(words) + write_casts(words) + write_two_results(words) + write_floats(words) + write_float_casts(words) + write_remainder(words) + write_atomics(words) + write_carryless(words) + write_division(words) + write_long(words)
