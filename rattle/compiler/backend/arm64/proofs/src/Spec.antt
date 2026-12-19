@@ -121,6 +121,27 @@ only_step image rights before next after word it fetched decoded settled ran
       (one_outcome it before after settled
         (subst (λ i. is_stxr_fail i before after) (sym same_it) failed))
 
+-- The one way that an instruction with one outcome can go.
+pub single_step : (image : Image) (rights : Rights) (cpu : Cpu Registers) (word : ℕ) (next : Cpu Registers)
+    → fetch_word image cpu.registers.pc ≡ some word
+    → has_one_outcome word ≡ true
+    → run_word rights word cpu ≡ some next
+    → MayRun image rights cpu × ((after : Cpu Registers) → Step image rights cpu after → next ≡ after)
+single_step image rights cpu word next fetched settled ran = go (decode word) refl settled ran
+  where
+    go : (d : Option Instr)
+        → decode word ≡ d
+        → elim d [
+            | some it ↦ elim it [ store_exclusive _ _ _ _ _ ↦ false | _ ↦ true ]
+            | none ↦ false
+          ] ≡ true
+        → elim d [ some it ↦ exec_instr rights it cpu | none ↦ none ] ≡ some next
+        → MayRun image rights cpu × ((after : Cpu Registers) → Step image rights cpu after → next ≡ after)
+    go none is settled ran = absurd (none-ne-some next ran)
+    go (some it) is settled ran =
+        (record { word = word; instr = it; fetched = fetched; decoded = is; runs = ap is_some ran },
+          λ after taken. only_step image rights cpu next after word it fetched is settled ran taken)
+
 pub step : {image : Image} {rights : Rights} {cpu : Cpu Registers} {P : Cpu Registers → Type 0}
     (word : ℕ) (next : Cpu Registers)
     → fetch_word image cpu.registers.pc ≡ some word

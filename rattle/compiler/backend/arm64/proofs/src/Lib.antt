@@ -38,6 +38,7 @@ pub mod Remainders
 pub mod Segments
 pub mod LongFloats
 pub mod FloatRemainder
+pub mod Atomic
 pub mod Arithmetic
 pub mod Logic
 pub mod Comparison

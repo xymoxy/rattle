@@ -1,0 +1,264 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What it means that a list of machine words is right for an atomic operation, with other threads at
+-- work on the same memory. Most of them may go round a loop any number of times, so this says what
+-- each run does as far as it goes, and not that it ends.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Results use is_wide_scratch
+from Arm64Ops.Run use put, run_word, x
+from Arm64Ops.Spec use Holds, Loaded, fetch_at, has_one_outcome, single_step
+from RattleArm64.Decode use decode
+from RattleArm64.Step use ExclusiveMonitor, MayRun, Registers, Step, fetch_word
+from RattleArm64.Syntax use
+    AtomicSize, Instr, a1, a2, a4, a8, atomic_size_bytes, store_exclusive
+from RattleArm64.Words use read_le, trunc, write_le
+from RattleFunction.Processor use Cpu, Image, Rights, atomic, reads, updates, writes
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use range
+from RattleLanguage.Operators use int_binary
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use BinaryOp, IntTy
+from RattleLanguage.Value use fits, from_bits, int, to_bits, width
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What the thread has done to its place in memory so far: nothing, read a number there, or put one
+-- there in the same step that found `old`.
+pub data Seen : Type 0 where
+  fresh : Seen
+  saw : (old : ℕ) → Seen
+  wrote : (old new : ℕ) → Seen
+
+abbrev pub may_write : Seen → Bool
+may_write (wrote _ _) = false
+may_write _ = true
+
+-- The same processor, once other threads have been at work.
+abbrev pub others : (bytes : ℕ → ℕ) (exclusive : Option ExclusiveMonitor) → Cpu Registers → Cpu Registers
+others bytes exclusive cpu = record {
+  bytes = bytes;
+  registers = record cpu.registers { exclusive = exclusive };
+}
+
+-- Between two steps other threads may change any memory, and may clear the monitor. If the monitor is
+-- still set, then nobody wrote to the `size` bytes at `address`.
+pub data Meanwhile (size address : ℕ) (cpu : Cpu Registers) (bytes : ℕ → ℕ) (exclusive : Option ExclusiveMonitor) : Type 0 where
+  left_alone : exclusive ≡ cpu.registers.exclusive → read_le size bytes address ≡ read_le size cpu.bytes address
+      → Meanwhile size address cpu bytes exclusive
+  cleared : exclusive ≡ none → Meanwhile size address cpu bytes exclusive
+
+-- For `n` steps from `cpu`, unless it gets to a state with `End` before that, a run goes on. Each step
+-- reads or writes no memory but the `size` bytes at `address`, with one atomic access, and writes there
+-- at most once in all.
+pub data Within (image : Image) (size address : ℕ) (End : Seen → Cpu Registers → Type 0) :
+    ℕ → Seen → Cpu Registers → Type 0 where
+  enough : {seen : Seen} {cpu : Cpu Registers} → Within image size address End zero seen cpu
+  ended : {n : ℕ} {seen : Seen} {cpu : Cpu Registers} → End seen cpu → Within image size address End n seen cpu
+  -- A step that leaves memory alone. If it reads the place, what it finds may be noted.
+  quiet : {n : ℕ} {seen : Seen} {cpu : Cpu Registers} (next_seen : Seen)
+      → (next_seen ≡ seen) ⊎ ((may_write seen ≡ true) × (next_seen ≡ saw (read_le size cpu.bytes address)))
+      → MayRun image (atomic (reads (range address size))) cpu
+      → ((next : Cpu Registers) → Step image (atomic (reads (range address size))) cpu next → next.bytes ≡ cpu.bytes)
+      → ((next : Cpu Registers) → Step image (atomic (reads (range address size))) cpu next
+          → (bytes : ℕ → ℕ) (exclusive : Option ExclusiveMonitor) → Meanwhile size address next bytes exclusive
+          → Within image size address End n next_seen (others bytes exclusive next))
+      → Within image size address End (suc n) seen cpu
+  -- A step that only writes, and may fail to, which `won` says.
+  stores : {n : ℕ} {seen : Seen} {cpu : Cpu Registers} (new : ℕ) (won : Cpu Registers → Bool)
+      → may_write seen ≡ true
+      → MayRun image (atomic (writes (range address size))) cpu
+      → ((next : Cpu Registers) → Step image (atomic (writes (range address size))) cpu next
+          → next.bytes ≡ cond (won next) (write_le size new address cpu.bytes) cpu.bytes)
+      → ((next : Cpu Registers) → Step image (atomic (writes (range address size))) cpu next
+          → (bytes : ℕ → ℕ) (exclusive : Option ExclusiveMonitor) → Meanwhile size address next bytes exclusive
+          → Within image size address End n (cond (won next) (wrote (read_le size cpu.bytes address) new) seen) (others bytes exclusive next))
+      → Within image size address End (suc n) seen cpu
+  -- A step that reads and writes at once, or only reads.
+  changes : {n : ℕ} {seen : Seen} {cpu : Cpu Registers} (new : ℕ) (won : Cpu Registers → Bool)
+      → may_write seen ≡ true
+      → MayRun image (atomic (updates (range address size))) cpu
+      → ((next : Cpu Registers) → Step image (atomic (updates (range address size))) cpu next
+          → next.bytes ≡ cond (won next) (write_le size new address cpu.bytes) cpu.bytes)
+      → ((next : Cpu Registers) → Step image (atomic (updates (range address size))) cpu next
+          → (bytes : ℕ → ℕ) (exclusive : Option ExclusiveMonitor) → Meanwhile size address next bytes exclusive
+          → Within image size address End n (cond (won next) (wrote (read_le size cpu.bytes address) new) (saw (read_le size cpu.bytes address))) (others bytes exclusive next))
+      → Within image size address End (suc n) seen cpu
+
+-- What else is true at the end, `count` instructions on. Memory and the monitor are shared.
+pub record Left (count : ℕ) (before after : Cpu Registers) : Type 0 where
+  pub next : after.registers.pc ≡ trunc 64 (before.registers.pc + 4 * count)
+  pub untouched : (i : ℕ) → is_wide_scratch i ≡ false → x after i ≡ x before i
+  pub same_v : after.registers.v ≡ before.registers.v
+  pub same_sp : after.registers.sp ≡ before.registers.sp
+  pub same_fpcr : after.registers.fpcr ≡ before.registers.fpcr
+  pub same_fpsr : after.registers.fpsr ≡ before.registers.fpsr
+  pub same_tpidrro : after.registers.tpidrro ≡ before.registers.tpidrro
+
+-- The address is in X1, and is a multiple of the size.
+abbrev pub Atomically : (size : ℕ) (words : List ℕ) (Operands : Cpu Registers → Type 0)
+    (Result : (before : Cpu Registers) → Seen → Cpu Registers → Type 0) → Type 0
+Atomically size words Operands Result =
+    (image : Image) (cpu : Cpu Registers)
+    → cpu.registers.pc < 2 ^ 64
+    → Loaded image cpu.registers.pc words
+    → x cpu 1 % 2 ^ 64 % size ≡ 0
+    → Operands cpu
+    → (n : ℕ)
+    → Within image size (x cpu 1 % 2 ^ 64) (λ seen after. Result cpu seen after × Left (length words) cpu after) n fresh cpu
+
+abbrev pub CorrectLoad : (size : ℕ) → List ℕ → Type 0
+CorrectLoad size words =
+    Atomically size words (λ cpu. Unit) (λ before seen after. seen ≡ saw (x after 0))
+
+-- What is stored is in X2. The other operations leave what was there in X0.
+abbrev pub CorrectStore : (size : ℕ) → List ℕ → Type 0
+CorrectStore size words =
+    Atomically size words (λ cpu. Unit)
+      (λ before seen after. (old : ℕ) × (new : ℕ) × (seen ≡ wrote old new) × (new % 2 ^ (8 * size) ≡ x before 2 % 2 ^ (8 * size)))
+
+abbrev pub CorrectSwap : (size : ℕ) → List ℕ → Type 0
+CorrectSwap size words =
+    Atomically size words (λ cpu. Unit)
+      (λ before seen after. (new : ℕ) × (seen ≡ wrote (x after 0) new) × (new % 2 ^ (8 * size) ≡ x before 2 % 2 ^ (8 * size)))
+
+-- X0 has the number that is expected there. If another one is found, nothing is written.
+abbrev pub CorrectExchange : (size : ℕ) → List ℕ → Type 0
+CorrectExchange size words =
+    Atomically size words (λ cpu. Unit)
+      (λ before seen after.
+        ((new : ℕ) × (seen ≡ wrote (x after 0) new) × (new % 2 ^ (8 * size) ≡ x before 2 % 2 ^ (8 * size))
+          × (x after 0 ≡ x before 0 % 2 ^ (8 * size)))
+        ⊎ ((seen ≡ saw (x after 0)) × (x after 0 ≡ x before 0 % 2 ^ (8 * size) → ⊥)))
+
+-- What is written is what the language's operator gives for the number that was there and the one in X2.
+abbrev pub CorrectFetch : BinaryOp → IntTy → List ℕ → Type 0
+CorrectFetch op ty words =
+    (b : ℤ)
+    → fits ty b ≡ true
+    → Atomically (width ty / 8) words (λ cpu. Holds ty (x cpu 2) b)
+        (λ before seen after.
+          (new : ℕ) × (r : ℤ) × (seen ≡ wrote (x after 0) new)
+          × (int_binary op ty (from_bits ty (x after 0)) b ≡ some (int ty r)) × (new % 2 ^ width ty ≡ to_bits ty r))
+
+-- ---- Steps
+
+mod _ {image : Image} {size address : ℕ} {End : Seen → Cpu Registers → Type 0} {cpu : Cpu Registers} {seen : Seen} {n : ℕ} where
+  abbrev Then : (m : ℕ) → Seen → Cpu Registers → Type 0
+  Then m next_seen next =
+      (bytes : ℕ → ℕ) (exclusive : Option ExclusiveMonitor) → Meanwhile size address next bytes exclusive
+      → Within image size address End m next_seen (others bytes exclusive next)
+
+  -- `go` gets the number of steps that are left.
+  pub calm : (word : ℕ) (next : Cpu Registers)
+      → fetch_word image cpu.registers.pc ≡ some word
+      → has_one_outcome word ≡ true
+      → run_word (atomic (reads (range address size))) word cpu ≡ some next
+      → next.bytes ≡ cpu.bytes
+      → ((m : ℕ) → suc m ≡ n → Then m seen next)
+      → Within image size address End n seen cpu
+  calm word next fetched settled ran same go = by_count n refl
+    where
+      by_count : (k : ℕ) → k ≡ n → Within image size address End k seen cpu
+      by_count zero is = enough
+      by_count (suc m) is =
+          let (may, only) = single_step image (atomic (reads (range address size))) cpu word next fetched settled ran in
+          quiet seen (inl refl) may (λ after taken. subst (λ c. c.bytes ≡ cpu.bytes) (only after taken) same)
+            (λ after taken. subst (Then m seen) (only after taken) (go m is))
+
+  pub look : (word : ℕ) (next : Cpu Registers)
+      → fetch_word image cpu.registers.pc ≡ some word
+      → has_one_outcome word ≡ true
+      → run_word (atomic (reads (range address size))) word cpu ≡ some next
+      → next.bytes ≡ cpu.bytes
+      → may_write seen ≡ true
+      → ((m : ℕ) → suc m ≡ n → Then m (saw (read_le size cpu.bytes address)) next)
+      → Within image size address End n seen cpu
+  look word next fetched settled ran same may_still go = by_count n refl
+    where
+      by_count : (k : ℕ) → k ≡ n → Within image size address End k seen cpu
+      by_count zero is = enough
+      by_count (suc m) is =
+          let (may, only) = single_step image (atomic (reads (range address size))) cpu word next fetched settled ran in
+          quiet (saw (read_le size cpu.bytes address)) (inr (may_still, refl)) may (λ after taken. subst (λ c. c.bytes ≡ cpu.bytes) (only after taken) same)
+            (λ after taken. subst (Then m (saw (read_le size cpu.bytes address))) (only after taken) (go m is))
+
+  pub put_there : (word : ℕ) (new : ℕ) (next : Cpu Registers)
+      → fetch_word image cpu.registers.pc ≡ some word
+      → has_one_outcome word ≡ true
+      → run_word (atomic (writes (range address size))) word cpu ≡ some next
+      → next.bytes ≡ write_le size new address cpu.bytes
+      → may_write seen ≡ true
+      → ((m : ℕ) → suc m ≡ n → Then m (wrote (read_le size cpu.bytes address) new) next)
+      → Within image size address End n seen cpu
+  put_there word new next fetched settled ran same may_still go = by_count n refl
+    where
+      by_count : (k : ℕ) → k ≡ n → Within image size address End k seen cpu
+      by_count zero is = enough
+      by_count (suc m) is =
+          let (may, only) = single_step image (atomic (writes (range address size))) cpu word next fetched settled ran in
+          stores new (λ _. true) may_still may (λ after taken. subst (λ c. c.bytes ≡ write_le size new address cpu.bytes) (only after taken) same)
+            (λ after taken. subst (Then m (wrote (read_le size cpu.bytes address) new)) (only after taken) (go m is))
+
+  pub change : (word : ℕ) (new : ℕ) (won : Bool) (next : Cpu Registers)
+      → fetch_word image cpu.registers.pc ≡ some word
+      → has_one_outcome word ≡ true
+      → run_word (atomic (updates (range address size))) word cpu ≡ some next
+      → next.bytes ≡ cond won (write_le size new address cpu.bytes) cpu.bytes
+      → may_write seen ≡ true
+      → ((m : ℕ) → suc m ≡ n → Then m (cond won (wrote (read_le size cpu.bytes address) new) (saw (read_le size cpu.bytes address))) next)
+      → Within image size address End n seen cpu
+  change word new won next fetched settled ran same may_still go = by_count n refl
+    where
+      by_count : (k : ℕ) → k ≡ n → Within image size address End k seen cpu
+      by_count zero is = enough
+      by_count (suc m) is =
+          let (may, only) = single_step image (atomic (updates (range address size))) cpu word next fetched settled ran in
+          changes new (λ _. won) may_still may (λ after taken. subst (λ c. c.bytes ≡ cond won (write_le size new address cpu.bytes) cpu.bytes) (only after taken) same)
+            (λ after taken. subst (Then m (cond won (wrote (read_le size cpu.bytes address) new) (saw (read_le size cpu.bytes address)))) (only after taken) (go m is))
+
+-- ---- The monitor
+
+-- If it is still set, then the place still holds `old`.
+pub Guards : (size address old : ℕ) → Cpu Registers → Type 0
+Guards size address old cpu =
+    ((cpu.registers.exclusive ≡ some (record { address = address; size = size })) × (read_le size cpu.bytes address ≡ old))
+    ⊎ (cpu.registers.exclusive ≡ none)
+
+pub guarded : {size address old : ℕ} {cpu : Cpu Registers}
+    → cpu.registers.exclusive ≡ some (record { address = address; size = size }) → read_le size cpu.bytes address ≡ old
+    → Guards size address old cpu
+unfolding Guards
+guarded is holds = inl (is, holds)
+
+pub still : {size address old : ℕ} {cpu : Cpu Registers} {bytes : ℕ → ℕ} {exclusive : Option ExclusiveMonitor}
+    → Guards size address old cpu → Meanwhile size address cpu bytes exclusive → Guards size address old (others bytes exclusive cpu)
+unfolding Guards
+still (inl (is, holds)) (left_alone same own) = inl (same ∙ is, own ∙ holds)
+still (inr gone) (left_alone same own) = inr (same ∙ gone)
+still _ (cleared gone) = inr gone
+
+-- A step that changes neither memory nor the monitor.
+pub passes : {size address old : ℕ} {before after : Cpu Registers} → after.bytes ≡ before.bytes
+    → after.registers.exclusive ≡ before.registers.exclusive
+    → Guards size address old before → Guards size address old after
+unfolding Guards
+passes {size} {address} bytes_same monitor_same (inl (is, holds)) =
+    inl (monitor_same ∙ is, ap (λ b. read_le size b address) bytes_same ∙ holds)
+passes bytes_same monitor_same (inr gone) = inr (monitor_same ∙ gone)
+
+-- W5 says whether the store-exclusive failed.
+abbrev pub tried : (failed : ℕ) → Cpu Registers → Cpu Registers
+tried failed cpu = record cpu {
+  registers = record cpu.registers {
+    pc = trunc 64 (cpu.registers.pc + 4);
+    x = λ i. cond (eqb i 5) (trunc 32 failed) (cpu.registers.x i);
+    exclusive = none;
+  };
+}
