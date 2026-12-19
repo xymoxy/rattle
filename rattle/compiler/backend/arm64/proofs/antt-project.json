@@ -2,13 +2,32 @@
   "name": "Arm64Ops",
   "mounts": {
     "RattleArm64": "../../refinement/arm64",
+    "RattleAssertions": "../../../../logic/assertions",
+    "RattleDenotation": "../../../../logic/semantics/denotation",
+    "RattleFloats": "../../../../logic/floats",
     "RattleFunction": "../../refinement/function",
+    "RattleGuarantees": "../../../../logic/guarantees",
     "RattleIeee": "../../../../logic/semantics/ieee",
     "RattleIntegers": "../../../../logic/semantics/integers",
     "RattleLanguage": "../../../../logic/semantics/language",
     "RattleLemmas": "../../../lemmas",
+    "RattleMachine": "../../../../logic/semantics/machine",
+    "RattleMemory": "../../../../logic/semantics/memory",
+    "RattleOwnership": "../../../../logic/ownership",
+    "RattleSep": "../../../../logic/sep",
+    "RattleSpecs": "../../../../logic/specs",
+    "RattleTrees": "../../../../logic/semantics/trees",
+    "RattleTriples": "../../../../logic/triples",
+    "RattleTypeCheck": "../../../../logic/guarantees/typecheck",
+    "collections": "../../../../antt/port/collections",
     "native": "../../../../antt/lib/native",
+    "reals": "../../../../antt/lib/reals",
+    "seplogic": "../../../../antt/port/seplogic",
     "std": "../../../../antt/lib"
   },
-  "native-extensions": ["nat", "char", "string"]
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
 }

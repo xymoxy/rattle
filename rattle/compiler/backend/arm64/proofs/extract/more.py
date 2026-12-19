@@ -905,5 +905,60 @@ divide N D signs small divides =
     return ["Rounds", "LongDivision"]
 
 
+def write_floats(W):
+    out = []
+    formats = {"f32": ("binary32", 32), "f64": ("binary64", 64)}
+    W64 = "% 2 ^ 64"
+
+    def theorem(key, t, statement, op, value, vectors):
+        ws, name = W[key, t], key.replace(":", "_") + "_" + t
+        fmt = formats[t][0]
+        one = statement in ("CorrectFloatUnary", "CorrectIsNan")
+        s = f"pub {name} : {statement} {op + ' ' if op else ''}{fmt} {words_list(ws)}\n"
+        s += f"{name} {'a v gives' if one else 'a b v gives'} image rights cpu start code held =\n"
+        out.append(s + proof(ws, value, (), None, done(vectors)) + "\n")
+
+    for t, (fmt, w) in formats.items():
+        size = f"% 2 ^ {w}"
+        # ---- one float: it is moved to V0 first
+        x0, one = "(c1.registers.v 0)", f"(moved {fmt} (x cpu 0) (c1.registers.v 0) omega held)"
+        for key, op, law in (
+            [("neg", "S.neg", "neg_holds"), ("abs:strict", "(S.abs strict)", "abs_holds"), ("sqrt:strict", "(S.sqrt strict)", "sqrt_holds strict")]
+            + [(f"to_whole:{way}", f"(S.to_whole strict {way})", f"whole_holds strict {way}")
+               for way in ("toward_zero", "toward_negative", "toward_positive", "ties_away", "ties_even")]
+        ):
+            last = len(W[key, t])
+            theorem(key, t, "CorrectFloatUnary", op,
+                    f"{law} {fmt} {x0} (x c{last} 0) v {one} gives " + (f"(omega only ({key[:3]}-lt {fmt} {x0}))" if key[:3] in ("neg", "abs") else "omega"), 1)
+        theorem("is_nan", t, "CorrectIsNan", "",
+                f"grind_qf only (float_flags {fmt} {x0} {x0}, is_nan_gives {fmt} {x0} v {one} gives)", 1)
+        last = len(W["canonical", t])
+        theorem("canonical", t, "CorrectFloatUnary", "S.canonical",
+                lambda tags, x0=x0, one=one, fmt=fmt, last=last: (
+                    [f"let which = (float_flags {fmt} {x0} {x0}).5 in"],
+                    f"canonical_holds {fmt} {x0} (x c{last} 0) v (is_nan (in_register {fmt} {x0})) {one} gives refl (grind_qf only which)"), 1)
+        # ---- two floats, in V0 and V1
+        x1 = "(c2.registers.v 1)"
+        x0 = "(c2.registers.v 0)"
+        two = f"(moved {fmt} (x cpu 0) {x0} omega held.0) (moved {fmt} (x cpu 1) {x1} omega held.1)"
+        for o in ("add", "sub", "mul", "div"):
+            theorem(f"{o}:strict", t, "CorrectFloat", f"(S.{o} strict)",
+                    f"{o}_holds strict {fmt} {x0} {x1} (x c4 0) v {two} gives omega", 2)
+        for o in ("eq", "ne", "lt", "le", "gt", "ge"):
+            theorem(o, t, "CorrectFloatTest", f"S.{o}",
+                    f"{o}_flag {fmt} {x0} {x1} ∙ sym ({o}_gives {fmt} {x0} {x1} v {two} gives)" if o in ("gt", "ge") else
+                    f"grind_qf only (float_flags {fmt} {x0} {x1}, {o}_gives {fmt} {x0} {x1} v {two} gives)", 2)
+        for o in ("min", "max"):
+            theorem(f"{o}:strict", t, "CorrectFloatExtreme", f"(S.{o} strict)",
+                    f"{o}_holds strict {fmt} {x0} {x1} (x c4 0) v (tie_moved {fmt} (x cpu 0) (x cpu 1) {x0} {x1} omega omega held.2)"
+                    f" (moved {fmt} (x cpu 0) {x0} omega held.0) (moved {fmt} (x cpu 1) {x1} omega held.1) gives (omega only ({o}-lt {fmt} {x0} {x1}))", 2)
+        last = len(W["copy_sign", t])
+        theorem("copy_sign", t, "CorrectFloat", "S.copy_sign",
+                f"copy_holds {fmt} (x cpu 0) (x cpu 1) (x c{last} 0) v held.0 held.1 gives"
+                f" (joined_word {fmt} (x cpu 0) (x cpu 1))", 2)
+    write_module("FloatOperations", "Operations on floats.", out, uses=["RattleLanguage.Syntax as S"])
+    return ["FloatOperations"]
+
+
 def write_more(words):
-    return write_unary(words) + write_bools(words) + write_casts(words) + write_two_results(words) + write_carryless(words) + write_division(words) + write_long(words)
+    return write_unary(words) + write_bools(words) + write_casts(words) + write_two_results(words) + write_floats(words) + write_carryless(words) + write_division(words) + write_long(words)

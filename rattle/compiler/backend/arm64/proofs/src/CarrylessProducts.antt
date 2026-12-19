@@ -6,6 +6,7 @@
 
 from Arm64Ops.Blocks use one_then, Returns, around
 from Arm64Ops.Carryless use Adding, bit_test, raised, next_clear, next_set, adding_starts, low_part
+from Arm64Ops.FloatValues use moved
 from Arm64Ops.Instructions use does_9100054a, does_8a0c016b, does_17fffff2, does_540001c2, does_b40000aa, does_b400010b, does_f100215f, does_f100415f, does_f100815f, does_f101015f, does_ca0b0042, does_ca0b0129, does_9aca200b, does_9aca242b, does_9acc240b, does_aa0903e0, does_d2800002, does_d2800009, does_d280000a, does_d280002c, does_d280010c, does_d280020c, does_d280040c, does_d280080c, does_cb0a018c, does_d3401c00, does_d3401c21, does_d3401c42, does_d3401d20, does_d3403c00, does_d3403c21, does_d3403c42, does_d3403d20, does_d3407c00, does_d3407c21, does_d3407c42, does_d3407d20
 from Arm64Ops.LongQuotient use shifted
 from Arm64Ops.LongShift use lsl_is, lsr_is

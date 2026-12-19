@@ -1,0 +1,440 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- MIR's two kinds of float in a register, and what an operation's result has to be.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌<◌, ◌^◌
+from Arm64Ops.Results use Computes
+from Arm64Ops.Run use x
+from Arm64Ops.Spec use encoded, is_scratch
+from Arm64Ops.Values use encoded_some
+from RattleArm64.Simd use fp_add, fp_bits, fp_cmp, fp_div, fp_load, fp_mul, fp_sub
+from RattleArm64.Words use Flags, cond_holds, eq, ge, gt, le, ls, lt, mi, vs
+use RattleIeee.Arithmetic
+from RattleIeee.Bits use nan_bits, of_bits, to_bits, top
+use RattleIeee.Compare
+from RattleIeee.Float use Float, Format, binary32, binary64, canonical_nan, canonicalize, fin, inf, is_nan, nan
+from RattleLanguage.Floats use FloatTy, as_float, common_type, float_result, float_value
+from RattleLanguage.Operators use binary_value, float_binary, unary_value
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Syntax use BinaryOp, Mode, UnaryOp, any_nan, copy_sign, saturating, strict, wrapping
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value, bool, eqb_Format, float, int, maybe_nan, ptr, unit
+from RattleSep.Proofs.Ieee.Bits use nan_bits_is, of_bits-to_bits, to_bits-lt, to_bits-of_bits
+from RattleSep.Proofs.Ieee.Class use fits
+use RattleSep.Proofs.Ieee.Fits
+from std.Bool use Bool, cond, false, false≢true, not, true, xor, ◌||◌
+from std.List use List
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The register's low bits are this value of the format. A `maybe_nan` without bits is any NaN.
+pub data HoldsFloat (format : Format) (register : ℕ) : Value → Type 0 where
+  exactly : (bits : ℕ) → register % 2 ^ fp_bits format ≡ bits → HoldsFloat format register (float format bits)
+  if_number : (bits : Option ℕ)
+      → only_if (not (nan_bits format (register % 2 ^ fp_bits format))) (register % 2 ^ fp_bits format) ≡ bits
+      → HoldsFloat format register (maybe_nan format bits)
+
+-- A `maybe_nan` forgets its NaN's bits.
+abbrev pub seen : (is_maybe_nan : Bool) → Float → Float
+seen forgets x = cond forgets (canonicalize x) x
+
+abbrev pub float_type : Format → (is_maybe_nan : Bool) → FloatTy
+float_type format forgets = record { format = format; is_maybe_nan = forgets }
+
+-- The float whose pattern the register's low bits are.
+abbrev pub in_register : Format → (register : ℕ) → Float
+in_register format register = of_bits format (register % 2 ^ fp_bits format)
+
+pub small_pattern : (format : Format) (n : ℕ) → (n < 2 ^ fp_bits format → n < 2 * top format) × (n < 2 * top format → n < 2 ^ fp_bits format)
+small_pattern binary32 n = (λ small. omega only small, λ small. omega only small)
+small_pattern binary64 n = (λ small. omega only small, λ small. omega only small)
+
+is_of_nan : (x : Float) (b : Bool) → is_nan x ≡ b → cond b canonical_nan x ≡ canonicalize x
+is_of_nan (nan _ _ _) true is = refl
+is_of_nan (nan _ _ _) false is = absurd (false≢true (sym is))
+is_of_nan (inf _) true is = absurd (false≢true is)
+is_of_nan (inf _) false is = refl
+is_of_nan (fin _ _ _) true is = absurd (false≢true is)
+is_of_nan (fin _ _ _) false is = refl
+
+pub reads : (format : Format) (register : ℕ) {value : Value} → HoldsFloat format register value
+    → (forgets : Bool) × (as_float value ≡ some (float_type format forgets, seen forgets (in_register format register)))
+reads format register (exactly bits is) =
+    (false, ap (λ n. some (float_type format false, of_bits format n)) (sym is))
+reads format register (if_number bits is) =
+    (true, ap (λ b. as_float (maybe_nan format b)) (sym is) ∙ go (nan_bits format word) (sym (nan_bits_is format word)))
+  where
+    word : ℕ
+    word = register % 2 ^ fp_bits format
+    go : (b : Bool) → is_nan (of_bits format word) ≡ b
+        → as_float (maybe_nan format (only_if (not b) word)) ≡ some (float_type format true, canonicalize (of_bits format word))
+    go true is_one = ap (λ x. some (float_type format true, x)) (is_of_nan (of_bits format word) true is_one)
+    go false is_none = ap (λ x. some (float_type format true, x)) (is_of_nan (of_bits format word) false is_none)
+
+-- ---- Results
+
+-- The number has a pattern in the format, from which it can be read back.
+pub record InFormat (format : Format) (x : Float) : Type 0 where
+  pub small : to_bits format x < 2 ^ fp_bits format
+  pub read_back : of_bits format (to_bits format x) ≡ x
+
+pub in_format : (format : Format) (x : Float) → RattleTriples.Tests.T (fits format x) → InFormat format x
+in_format format x is = record {
+  small = (small_pattern format (to_bits format x)).1 (to_bits-lt format x is);
+  read_back = of_bits-to_bits format x is;
+}
+
+pub found : {A : Type 0} (c : Bool) (x v : A) → only_if c x ≡ some v → x ≡ v
+found true x v is = some-injective x v is
+found false x v is = absurd (none-ne-some v is)
+
+pub holds_value : (format : Format) (register : ℕ) (forgets : Bool) (x : Float)
+    → register % 2 ^ fp_bits format ≡ to_bits format x → is_nan (of_bits format (register % 2 ^ fp_bits format)) ≡ is_nan x
+    → HoldsFloat format register (float_value (float_type format forgets) x)
+holds_value format register false x is same = exactly (to_bits format x) is
+holds_value format register true x is same =
+    if_number _ (ap (λ b. only_if (not b) (register % 2 ^ fp_bits format)) (nan_bits_is format (register % 2 ^ fp_bits format) ∙ same)
+      ∙ ap (only_if (not (is_nan x))) is)
+
+pub holds_result : (mode : Mode) (format : Format) (register : ℕ) (forgets : Bool) (x : Float) (v : Value)
+    → InFormat format x
+    → register % 2 ^ fp_bits format ≡ to_bits format x
+    → float_result mode (float_type format forgets) x ≡ some v
+    → HoldsFloat format register v
+holds_result strict format register forgets x v it is gives =
+    subst (HoldsFloat format register) (found (forgets || not (is_nan x)) _ v gives)
+      (holds_value format register forgets x is (ap is_nan (ap (of_bits format) is ∙ it.read_back)))
+holds_result any_nan format register forgets x v it is gives =
+    subst (HoldsFloat format register) (some-injective _ v gives)
+      (holds_value format register true x is (ap is_nan (ap (of_bits format) is ∙ it.read_back)))
+holds_result wrapping format register forgets x v it is gives = absurd (none-ne-some v gives)
+holds_result saturating format register forgets x v it is gives = absurd (none-ne-some v gives)
+
+-- ---- Operators on two floats
+
+abbrev is_copy : BinaryOp → Bool
+is_copy copy_sign = true
+is_copy _ = false
+
+abbrev through : BinaryOp → Option (FloatTy × Float) → Option (FloatTy × Float) → Option Value
+through op a b = bind a λ (left, x). bind b λ (right, y). bind (common_type left right) λ ty. float_binary op ty x y
+
+direct : (op : BinaryOp) (format : Format) (r0 r1 : ℕ) {a b : Value} → is_copy op ≡ false
+    → HoldsFloat format r0 a → HoldsFloat format r1 b
+    → binary_value op a b ≡ through op (as_float a) (as_float b)
+direct copy_sign format r0 r1 other _ _ = absurd (false≢true (sym other))
+direct _ format r0 r1 other (exactly m i) (exactly n j) = refl
+direct _ format r0 r1 other (exactly m i) (if_number n j) = refl
+direct _ format r0 r1 other (if_number m i) (exactly n j) = refl
+direct _ format r0 r1 other (if_number m i) (if_number n j) = refl
+
+same_type : (format : Format) (p q : Bool)
+    → common_type (float_type format p) (float_type format q) ≡ some (float_type format (p || q))
+same_type binary32 p q = refl
+same_type binary64 p q = refl
+
+-- What an operator is asked to do with the floats that two registers hold.
+pub on_registers : (op : BinaryOp) (format : Format) (r0 r1 : ℕ) {a b v : Value} → is_copy op ≡ false
+    → HoldsFloat format r0 a → HoldsFloat format r1 b
+    → binary_value op a b ≡ some v
+    → (p q : Bool) × (float_binary op (float_type format (p || q)) (seen p (in_register format r0)) (seen q (in_register format r1)) ≡ some v)
+on_registers op format r0 r1 other held_a held_b gives =
+    let (p, is_a) = reads format r0 held_a in
+    let (q, is_b) = reads format r1 held_b in
+    let x = seen p (in_register format r0) in
+    let y = seen q (in_register format r1) in
+    (p, q,
+      ap (λ ty. bind ty λ t. float_binary op t x y) (sym (same_type format p q))
+      ∙ sym (ap₂ (through op) is_a is_b)
+      ∙ sym (direct op format r0 r1 other held_a held_b)
+      ∙ gives)
+
+pub by_seen : {A : Type 0} (f : Float → Float → A)
+    → ((x y : Float) → (f (canonicalize x) y ≡ f x y) × (f x (canonicalize y) ≡ f x y))
+    → (p q : Bool) (x y : Float) → f (seen p x) (seen q y) ≡ f x y
+by_seen f ignores true true x y = (ignores x (canonicalize y)).0 ∙ (ignores x y).1
+by_seen f ignores true false x y = (ignores x y).0
+by_seen f ignores false true x y = (ignores x y).1
+by_seen f ignores false false x y = refl
+
+stored : (format : Format) (r0 r1 : ℕ) (op : Float → Float → Float)
+    → to_bits format (op (in_register format r0) (in_register format r1)) < 2 ^ fp_bits format
+    → to_bits format (op (in_register format r0) (in_register format r1)) % 2 ^ fp_bits format
+      ≡ to_bits format (op (in_register format r0) (in_register format r1))
+stored format r0 r1 op small = native.Nat.mod-eq_of_lt small
+
+add_ignores : (f : Format) (x y : Float)
+    → (Arithmetic.add f (canonicalize x) y ≡ Arithmetic.add f x y) × (Arithmetic.add f x (canonicalize y) ≡ Arithmetic.add f x y)
+add_ignores f (nan _ _ _) (nan _ _ _) = (refl, refl)
+add_ignores f (nan _ _ _) (inf _) = (refl, refl)
+add_ignores f (nan _ _ _) (fin _ _ _) = (refl, refl)
+add_ignores f (inf _) (nan _ _ _) = (refl, refl)
+add_ignores f (inf _) (inf _) = (refl, refl)
+add_ignores f (inf _) (fin _ _ _) = (refl, refl)
+add_ignores f (fin _ _ _) (nan _ _ _) = (refl, refl)
+add_ignores f (fin _ _ _) (inf _) = (refl, refl)
+add_ignores f (fin _ _ _) (fin _ _ _) = (refl, refl)
+
+pub add_holds : (mode : Mode) (format : Format) (r0 r1 r : ℕ) {a b : Value} (v : Value)
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value (S.add mode) a b ≡ some v
+    → r % 2 ^ fp_bits format ≡ fp_add format r0 r1
+    → HoldsFloat format r v
+add_holds mode format r0 r1 r v held_a held_b gives is =
+    let x = in_register format r0 in
+    let y = in_register format r1 in
+    let (p, q, result) = on_registers (S.add mode) format r0 r1 refl held_a held_b gives in
+    let it = in_format format (Arithmetic.add format x y) (Fits.add-fits format x y) in
+    holds_result mode format r (p || q) (Arithmetic.add format x y) v it
+      (is ∙ stored format r0 r1 (Arithmetic.add format) it.small)
+      (ap (float_result mode (float_type format (p || q))) (sym (by_seen (Arithmetic.add format) (add_ignores format) p q x y)) ∙ result)
+
+sub_ignores : (f : Format) (x y : Float)
+    → (Arithmetic.sub f (canonicalize x) y ≡ Arithmetic.sub f x y) × (Arithmetic.sub f x (canonicalize y) ≡ Arithmetic.sub f x y)
+sub_ignores f (nan _ _ _) (nan _ _ _) = (refl, refl)
+sub_ignores f (nan _ _ _) (inf _) = (refl, refl)
+sub_ignores f (nan _ _ _) (fin _ _ _) = (refl, refl)
+sub_ignores f (inf _) (nan _ _ _) = (refl, refl)
+sub_ignores f (inf _) (inf _) = (refl, refl)
+sub_ignores f (inf _) (fin _ _ _) = (refl, refl)
+sub_ignores f (fin _ _ _) (nan _ _ _) = (refl, refl)
+sub_ignores f (fin _ _ _) (inf _) = (refl, refl)
+sub_ignores f (fin _ _ _) (fin _ _ _) = (refl, refl)
+
+pub sub_holds : (mode : Mode) (format : Format) (r0 r1 r : ℕ) {a b : Value} (v : Value)
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value (S.sub mode) a b ≡ some v
+    → r % 2 ^ fp_bits format ≡ fp_sub format r0 r1
+    → HoldsFloat format r v
+sub_holds mode format r0 r1 r v held_a held_b gives is =
+    let x = in_register format r0 in
+    let y = in_register format r1 in
+    let (p, q, result) = on_registers (S.sub mode) format r0 r1 refl held_a held_b gives in
+    let it = in_format format (Arithmetic.sub format x y) (Fits.sub-fits format x y) in
+    holds_result mode format r (p || q) (Arithmetic.sub format x y) v it
+      (is ∙ stored format r0 r1 (Arithmetic.sub format) it.small)
+      (ap (float_result mode (float_type format (p || q))) (sym (by_seen (Arithmetic.sub format) (sub_ignores format) p q x y)) ∙ result)
+
+mul_ignores : (f : Format) (x y : Float)
+    → (Arithmetic.mul f (canonicalize x) y ≡ Arithmetic.mul f x y) × (Arithmetic.mul f x (canonicalize y) ≡ Arithmetic.mul f x y)
+mul_ignores f (nan _ _ _) (nan _ _ _) = (refl, refl)
+mul_ignores f (nan _ _ _) (inf _) = (refl, refl)
+mul_ignores f (nan _ _ _) (fin _ _ _) = (refl, refl)
+mul_ignores f (inf _) (nan _ _ _) = (refl, refl)
+mul_ignores f (inf _) (inf _) = (refl, refl)
+mul_ignores f (inf _) (fin _ _ _) = (refl, refl)
+mul_ignores f (fin _ _ _) (nan _ _ _) = (refl, refl)
+mul_ignores f (fin _ _ _) (inf _) = (refl, refl)
+mul_ignores f (fin _ _ _) (fin _ _ _) = (refl, refl)
+
+pub mul_holds : (mode : Mode) (format : Format) (r0 r1 r : ℕ) {a b : Value} (v : Value)
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value (S.mul mode) a b ≡ some v
+    → r % 2 ^ fp_bits format ≡ fp_mul format r0 r1
+    → HoldsFloat format r v
+mul_holds mode format r0 r1 r v held_a held_b gives is =
+    let x = in_register format r0 in
+    let y = in_register format r1 in
+    let (p, q, result) = on_registers (S.mul mode) format r0 r1 refl held_a held_b gives in
+    let it = in_format format (Arithmetic.mul format x y) (Fits.mul-fits format x y) in
+    holds_result mode format r (p || q) (Arithmetic.mul format x y) v it
+      (is ∙ stored format r0 r1 (Arithmetic.mul format) it.small)
+      (ap (float_result mode (float_type format (p || q))) (sym (by_seen (Arithmetic.mul format) (mul_ignores format) p q x y)) ∙ result)
+
+div_ignores : (f : Format) (x y : Float)
+    → (Arithmetic.div f (canonicalize x) y ≡ Arithmetic.div f x y) × (Arithmetic.div f x (canonicalize y) ≡ Arithmetic.div f x y)
+div_ignores f (nan _ _ _) (nan _ _ _) = (refl, refl)
+div_ignores f (nan _ _ _) (inf _) = (refl, refl)
+div_ignores f (nan _ _ _) (fin _ _ _) = (refl, refl)
+div_ignores f (inf _) (nan _ _ _) = (refl, refl)
+div_ignores f (inf _) (inf _) = (refl, refl)
+div_ignores f (inf _) (fin _ _ _) = (refl, refl)
+div_ignores f (fin _ _ _) (nan _ _ _) = (refl, refl)
+div_ignores f (fin _ _ _) (inf _) = (refl, refl)
+div_ignores f (fin _ _ _) (fin _ _ _) = (refl, refl)
+
+pub div_holds : (mode : Mode) (format : Format) (r0 r1 r : ℕ) {a b : Value} (v : Value)
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value (S.div mode) a b ≡ some v
+    → r % 2 ^ fp_bits format ≡ fp_div format r0 r1
+    → HoldsFloat format r v
+div_holds mode format r0 r1 r v held_a held_b gives is =
+    let x = in_register format r0 in
+    let y = in_register format r1 in
+    let (p, q, result) = on_registers (S.div mode) format r0 r1 refl held_a held_b gives in
+    let it = in_format format (Arithmetic.div format x y) (Fits.div-fits format x y) in
+    holds_result mode format r (p || q) (Arithmetic.div format x y) v it
+      (is ∙ stored format r0 r1 (Arithmetic.div format) it.small)
+      (ap (float_result mode (float_type format (p || q))) (sym (by_seen (Arithmetic.div format) (div_ignores format) p q x y)) ∙ result)
+
+eq_ignores : (x y : Float) → (Compare.eq (canonicalize x) y ≡ Compare.eq x y) × (Compare.eq x (canonicalize y) ≡ Compare.eq x y)
+eq_ignores (nan _ _ _) (nan _ _ _) = (refl, refl)
+eq_ignores (nan _ _ _) (inf _) = (refl, refl)
+eq_ignores (nan _ _ _) (fin _ _ _) = (refl, refl)
+eq_ignores (inf _) (nan _ _ _) = (refl, refl)
+eq_ignores (inf _) (inf _) = (refl, refl)
+eq_ignores (inf _) (fin _ _ _) = (refl, refl)
+eq_ignores (fin _ _ _) (nan _ _ _) = (refl, refl)
+eq_ignores (fin _ _ _) (inf _) = (refl, refl)
+eq_ignores (fin _ _ _) (fin _ _ _) = (refl, refl)
+
+ne_ignores : (x y : Float) → (Compare.ne (canonicalize x) y ≡ Compare.ne x y) × (Compare.ne x (canonicalize y) ≡ Compare.ne x y)
+ne_ignores (nan _ _ _) (nan _ _ _) = (refl, refl)
+ne_ignores (nan _ _ _) (inf _) = (refl, refl)
+ne_ignores (nan _ _ _) (fin _ _ _) = (refl, refl)
+ne_ignores (inf _) (nan _ _ _) = (refl, refl)
+ne_ignores (inf _) (inf _) = (refl, refl)
+ne_ignores (inf _) (fin _ _ _) = (refl, refl)
+ne_ignores (fin _ _ _) (nan _ _ _) = (refl, refl)
+ne_ignores (fin _ _ _) (inf _) = (refl, refl)
+ne_ignores (fin _ _ _) (fin _ _ _) = (refl, refl)
+
+lt_ignores : (x y : Float) → (Compare.lt (canonicalize x) y ≡ Compare.lt x y) × (Compare.lt x (canonicalize y) ≡ Compare.lt x y)
+lt_ignores (nan _ _ _) (nan _ _ _) = (refl, refl)
+lt_ignores (nan _ _ _) (inf _) = (refl, refl)
+lt_ignores (nan _ _ _) (fin _ _ _) = (refl, refl)
+lt_ignores (inf _) (nan _ _ _) = (refl, refl)
+lt_ignores (inf _) (inf _) = (refl, refl)
+lt_ignores (inf _) (fin _ _ _) = (refl, refl)
+lt_ignores (fin _ _ _) (nan _ _ _) = (refl, refl)
+lt_ignores (fin _ _ _) (inf _) = (refl, refl)
+lt_ignores (fin _ _ _) (fin _ _ _) = (refl, refl)
+
+le_ignores : (x y : Float) → (Compare.le (canonicalize x) y ≡ Compare.le x y) × (Compare.le x (canonicalize y) ≡ Compare.le x y)
+le_ignores (nan _ _ _) (nan _ _ _) = (refl, refl)
+le_ignores (nan _ _ _) (inf _) = (refl, refl)
+le_ignores (nan _ _ _) (fin _ _ _) = (refl, refl)
+le_ignores (inf _) (nan _ _ _) = (refl, refl)
+le_ignores (inf _) (inf _) = (refl, refl)
+le_ignores (inf _) (fin _ _ _) = (refl, refl)
+le_ignores (fin _ _ _) (nan _ _ _) = (refl, refl)
+le_ignores (fin _ _ _) (inf _) = (refl, refl)
+le_ignores (fin _ _ _) (fin _ _ _) = (refl, refl)
+
+pub eq_gives : (format : Format) (r0 r1 : ℕ) {a b : Value} (v : Value)
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value S.eq a b ≡ some v
+    → encoded v ≡ cond (Compare.eq (in_register format r0) (in_register format r1)) 1 0
+eq_gives format r0 r1 v held_a held_b gives =
+    let x = in_register format r0 in
+    let y = in_register format r1 in
+    let (p, q, result) = on_registers S.eq format r0 r1 refl held_a held_b gives in
+    sym (ap encoded_some result) ∙ ap (λ c. cond c 1 0) (by_seen Compare.eq eq_ignores p q x y)
+
+pub ne_gives : (format : Format) (r0 r1 : ℕ) {a b : Value} (v : Value)
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value S.ne a b ≡ some v
+    → encoded v ≡ cond (Compare.ne (in_register format r0) (in_register format r1)) 1 0
+ne_gives format r0 r1 v held_a held_b gives =
+    let x = in_register format r0 in
+    let y = in_register format r1 in
+    let (p, q, result) = on_registers S.ne format r0 r1 refl held_a held_b gives in
+    sym (ap encoded_some result) ∙ ap (λ c. cond c 1 0) (by_seen Compare.ne ne_ignores p q x y)
+
+pub lt_gives : (format : Format) (r0 r1 : ℕ) {a b : Value} (v : Value)
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value S.lt a b ≡ some v
+    → encoded v ≡ cond (Compare.lt (in_register format r0) (in_register format r1)) 1 0
+lt_gives format r0 r1 v held_a held_b gives =
+    let x = in_register format r0 in
+    let y = in_register format r1 in
+    let (p, q, result) = on_registers S.lt format r0 r1 refl held_a held_b gives in
+    sym (ap encoded_some result) ∙ ap (λ c. cond c 1 0) (by_seen Compare.lt lt_ignores p q x y)
+
+pub le_gives : (format : Format) (r0 r1 : ℕ) {a b : Value} (v : Value)
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value S.le a b ≡ some v
+    → encoded v ≡ cond (Compare.le (in_register format r0) (in_register format r1)) 1 0
+le_gives format r0 r1 v held_a held_b gives =
+    let x = in_register format r0 in
+    let y = in_register format r1 in
+    let (p, q, result) = on_registers S.le format r0 r1 refl held_a held_b gives in
+    sym (ap encoded_some result) ∙ ap (λ c. cond c 1 0) (by_seen Compare.le le_ignores p q x y)
+
+pub gt_gives : (format : Format) (r0 r1 : ℕ) {a b : Value} (v : Value)
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value S.gt a b ≡ some v
+    → encoded v ≡ cond (Compare.lt (in_register format r1) (in_register format r0)) 1 0
+gt_gives format r0 r1 v held_a held_b gives =
+    let x = in_register format r0 in
+    let y = in_register format r1 in
+    let (p, q, result) = on_registers S.gt format r0 r1 refl held_a held_b gives in
+    sym (ap encoded_some result) ∙ ap (λ c. cond c 1 0) (by_seen Compare.lt lt_ignores q p y x)
+
+pub ge_gives : (format : Format) (r0 r1 : ℕ) {a b : Value} (v : Value)
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value S.ge a b ≡ some v
+    → encoded v ≡ cond (Compare.le (in_register format r1) (in_register format r0)) 1 0
+ge_gives format r0 r1 v held_a held_b gives =
+    let x = in_register format r0 in
+    let y = in_register format r1 in
+    let (p, q, result) = on_registers S.ge format r0 r1 refl held_a held_b gives in
+    sym (ap encoded_some result) ∙ ap (λ c. cond c 1 0) (by_seen Compare.le le_ignores q p y x)
+
+-- ---- What the generated theorems say
+
+pub moved : (format : Format) (r s : ℕ) {v : Value} → s % 2 ^ fp_bits format ≡ r % 2 ^ fp_bits format
+    → HoldsFloat format r v → HoldsFloat format s v
+moved format r s same (exactly bits is) = exactly bits (same ∙ is)
+moved format r s same (if_number bits is) =
+    if_number bits (ap (λ n. only_if (not (nan_bits format n)) n) same ∙ is)
+
+abbrev pub CorrectFloat : BinaryOp → Format → List ℕ → Type 0
+CorrectFloat op format words =
+    (a b v : Value)
+    → binary_value op a b ≡ some v
+    → Computes words is_scratch 2 (λ cpu. HoldsFloat format (x cpu 0) a × HoldsFloat format (x cpu 1) b)
+        (λ after. HoldsFloat format (x after 0) v)
+
+abbrev pub CorrectFloatTest : BinaryOp → Format → List ℕ → Type 0
+CorrectFloatTest op format words =
+    (a b v : Value)
+    → binary_value op a b ≡ some v
+    → Computes words is_scratch 2 (λ cpu. HoldsFloat format (x cpu 0) a × HoldsFloat format (x cpu 1) b)
+        (λ after. x after 0 % 2 ^ 64 ≡ encoded v)
+
+abbrev pub CorrectFloatUnary : UnaryOp → Format → List ℕ → Type 0
+CorrectFloatUnary op format words =
+    (a v : Value)
+    → unary_value op a ≡ some v
+    → Computes words is_scratch 1 (λ cpu. HoldsFloat format (x cpu 0) a) (λ after. HoldsFloat format (x after 0) v)
+
+abbrev pub CorrectIsNan : Format → List ℕ → Type 0
+CorrectIsNan format words =
+    (a v : Value)
+    → unary_value S.UnaryOp.is_nan a ≡ some v
+    → Computes words is_scratch 1 (λ cpu. HoldsFloat format (x cpu 0) a) (λ after. x after 0 % 2 ^ 64 ≡ encoded v)
+
+-- The flags of a comparison, and which conditions read them.
+abbrev pub Reads : Float → Float → Flags → Type 0
+Reads x y flags =
+    (cond_holds eq flags ≡ Compare.eq x y)
+    × (cond_holds mi flags ≡ Compare.lt x y)
+    × (cond_holds ls flags ≡ Compare.le x y)
+    × (cond_holds gt flags ≡ Compare.lt y x)
+    × (cond_holds ge flags ≡ Compare.le y x)
+    × (cond_holds vs flags ≡ (is_nan x || is_nan y))
+
+flags_of : Float → Float → Flags
+flags_of x y =
+    cond (is_nan x || is_nan y) (record { n = false; z = false; c = true; v = true })
+      (cond (Compare.eq x y) (record { n = false; z = true; c = true; v = false })
+        (cond (Compare.lt x y) (record { n = true; z = false; c = false; v = false })
+          (record { n = false; z = false; c = true; v = false })))
+
+flags_read : (x y : Float) → Reads x y (flags_of x y)
+unfolding flags_of xor
+flags_read (nan s p m) (nan t q n) = (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+flags_read (nan s p m) (inf t) = (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+flags_read (nan s p m) (fin t n d) = (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+flags_read (inf s) (nan t q n) = (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+flags_read (inf s) (inf t) = (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+flags_read (inf s) (fin t n d) = (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+flags_read (fin s m e) (nan t q n) = (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+flags_read (fin s m e) (inf t) = (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+flags_read (fin s m e) (fin t n d) = (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+
+pub float_flags : (format : Format) (m n : ℕ) → Reads (fp_load format m) (fp_load format n) (fp_cmp format m n)
+unfolding flags_of
+float_flags format m n = flags_read (fp_load format m) (fp_load format n)
+
+pub gt_flag : (format : Format) (m n : ℕ)
+    → cond {A = ℕ} (cond_holds le (fp_cmp format m n)) 0 1 % 2 ^ 64 % 2 ^ 64 ≡ cond {A = ℕ} (Compare.lt (fp_load format n) (fp_load format m)) 1 0
+unfolding xor
+gt_flag format m n = grind_qf only (float_flags format m n)
+
+pub ge_flag : (format : Format) (m n : ℕ)
+    → cond {A = ℕ} (cond_holds lt (fp_cmp format m n)) 0 1 % 2 ^ 64 % 2 ^ 64 ≡ cond {A = ℕ} (Compare.le (fp_load format n) (fp_load format m)) 1 0
+unfolding xor
+ge_flag format m n = grind_qf only (float_flags format m n)

@@ -1,0 +1,606 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Operations on one float, and those that only move a sign or choose one of two floats.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.FloatValues use
+    HoldsFloat, InFormat, exactly, float_type, found, holds_result, holds_value, if_number, in_format, in_register,
+    on_registers, reads, seen, small_pattern
+from Arm64Ops.Results use Computes
+from Arm64Ops.Run use x
+from Arm64Ops.Spec use by_cases, encoded, is_scratch
+from Arm64Ops.Values use encoded_some
+from RattleArm64.Simd use fp_abs, fp_bits, fp_load, fp_maxnm, fp_minnm, fp_neg, fp_rint, fp_sqrt
+use RattleIeee.Arithmetic
+from RattleIeee.Arithmetic use
+    Rounding, ties_away, ties_even, toward_negative, toward_positive, toward_zero
+from RattleIeee.Bits use hid, nan_bits, of_bits, of_fields, ones, quiet, to_bits, top
+use RattleIeee.Compare
+from RattleIeee.Float use
+    Float, Format, binary32, binary64, canonical_nan, canonicalize, fin, inf, is_nan, is_sign_negative, low, nan,
+    neg, prec, with_sign
+from RattleIeee.Round use odd
+from RattleLanguage.Floats use FloatTy, as_float, float_result, float_value
+from RattleLanguage.Operators use binary_value, float_binary, float_unary, unary_value
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Syntax use BinaryOp, Mode, UnaryOp, any_nan, saturating, strict, wrapping
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value, float, maybe_nan
+from RattleSep.Proofs.Ieee.Bits use nan_bits_is, of_bits-fits, to_bits-of_bits
+use RattleSep.Proofs.Ieee.Fits
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌||◌
+from std.List use List
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The sign of a pattern
+
+-- The floats differ only in their sign, which is the argument.
+abbrev IsSigned : (Bool → Float) → Type 0
+IsSigned x = (s t : Bool) → with_sign t (x s) ≡ x t
+
+odd_is_signed : (d q k l : ℕ) → IsSigned λ s. odd d s q k l
+odd_is_signed d zero k l _ _ = refl
+odd_is_signed d (suc q) k l _ _ = refl
+
+cond_is_signed : (b : Bool) (x y : Bool → Float) → IsSigned x → IsSigned y → IsSigned λ s. cond b (x s) (y s)
+cond_is_signed true _ _ first _ = first
+cond_is_signed false _ _ _ second = second
+
+fields_are_signed : (format : Format) (exponent fraction : ℕ) → IsSigned λ s. of_fields format s exponent fraction
+fields_are_signed format zero fraction = odd_is_signed (prec format) fraction 0 (low format)
+fields_are_signed format (suc exponent) fraction =
+    cond_is_signed (eqb (suc exponent) (ones format)) _ _
+      (cond_is_signed (eqb fraction 0) inf (λ s. nan s (leb (quiet format) fraction) (fraction % quiet format))
+        (λ _ _. refl) λ _ _. refl)
+      (odd_is_signed (prec format) (hid format + fraction) exponent (low format))
+
+-- A pattern with another sign is the same float with that sign.
+abbrev pub signed : Format → (sign : Bool) (word : ℕ) → ℕ
+signed format sign word = cond sign (top format) 0 + word % top format
+
+signed_fields : (format : Format) (sign : Bool) (word : ℕ)
+    → (leb (top format) (signed format sign word) ≡ sign)
+      × (signed format sign word % top format ≡ word % top format)
+      × (signed format sign word % hid format ≡ word % hid format)
+      × (signed format sign word < 2 * top format)
+signed_fields binary32 true word = (grind_qf, omega, omega, omega)
+signed_fields binary64 true word = (grind_qf, omega, omega, omega)
+signed_fields binary32 false word = (grind_qf, omega, omega, omega)
+signed_fields binary64 false word = (grind_qf, omega, omega, omega)
+
+pub of_signed : (format : Format) (sign : Bool) (word : ℕ)
+    → of_bits format (signed format sign word) ≡ with_sign sign (of_bits format word)
+of_signed format sign word =
+    let (has_sign, has_exponent, has_fraction, small) = signed_fields format sign word in
+    let new = signed format sign word in
+    ap (λ s. of_fields format s (new % top format / hid format) (new % hid format)) has_sign
+    ∙ ap (λ n. of_fields format sign (n / hid format) (new % hid format)) has_exponent
+    ∙ ap (of_fields format sign (word % top format / hid format)) has_fraction
+    ∙ sym (fields_are_signed format (word % top format / hid format) (word % hid format) (leb (top format) word) sign)
+
+sign-with_sign : (t : Bool) (x : Float) → is_sign_negative (with_sign t x) ≡ t
+sign-with_sign t (nan _ _ _) = refl
+sign-with_sign t (inf _) = refl
+sign-with_sign t (fin _ _ _) = refl
+
+pub sign_of_bits : (format : Format) (word : ℕ) → is_sign_negative (of_bits format word) ≡ leb (top format) word
+sign_of_bits format word =
+    let fields = λ (s : Bool). of_fields format s (word % top format / hid format) (word % hid format) in
+    let own = leb (top format) word in
+    ap is_sign_negative (sym (fields_are_signed format (word % top format / hid format) (word % hid format) own own))
+    ∙ sign-with_sign own (fields own)
+
+-- A pattern that reads as this float is the float's own.
+pub from_pattern : (format : Format) (word : ℕ) (x : Float) → word < 2 ^ fp_bits format → of_bits format word ≡ x
+    → word ≡ to_bits format x
+from_pattern format word x small is =
+    sym (to_bits-of_bits format word ((small_pattern format word).0 small)) ∙ ap (to_bits format) is
+
+-- ---- One float
+
+through : UnaryOp → Option (FloatTy × Float) → Option Value
+through op a = bind a λ (ty, x). float_unary op ty x
+
+direct : (op : UnaryOp) (format : Format) (r : ℕ) {a : Value} → HoldsFloat format r a
+    → unary_value op a ≡ through op (as_float a)
+unfolding through
+direct S.neg format r (exactly m i) = refl
+direct S.neg format r (if_number m i) = refl
+direct (S.abs _) format r (exactly m i) = refl
+direct (S.abs _) format r (if_number m i) = refl
+direct S.UnaryOp.not format r (exactly m i) = refl
+direct S.UnaryOp.not format r (if_number m i) = refl
+direct S.leading_zeros format r (exactly m i) = refl
+direct S.leading_zeros format r (if_number m i) = refl
+direct S.trailing_zeros format r (exactly m i) = refl
+direct S.trailing_zeros format r (if_number m i) = refl
+direct S.count_ones format r (exactly m i) = refl
+direct S.count_ones format r (if_number m i) = refl
+direct S.swap_bytes format r (exactly m i) = refl
+direct S.swap_bytes format r (if_number m i) = refl
+direct S.reverse_bits format r (exactly m i) = refl
+direct S.reverse_bits format r (if_number m i) = refl
+direct (S.sqrt _) format r (exactly m i) = refl
+direct (S.sqrt _) format r (if_number m i) = refl
+direct (S.to_whole _ _) format r (exactly m i) = refl
+direct (S.to_whole _ _) format r (if_number m i) = refl
+direct S.UnaryOp.is_nan format r (exactly m i) = refl
+direct S.UnaryOp.is_nan format r (if_number m i) = refl
+direct S.canonical format r (exactly m i) = refl
+direct S.canonical format r (if_number m i) = refl
+
+pub on_register : (op : UnaryOp) (format : Format) (r : ℕ) {a v : Value} → HoldsFloat format r a
+    → unary_value op a ≡ some v
+    → (p : Bool) × (float_unary op (float_type format p) (seen p (in_register format r)) ≡ some v)
+unfolding through
+on_register op format r held gives =
+    let (p, is) = reads format r held in
+    (p, ap (through op) (sym is) ∙ sym (direct op format r held) ∙ gives)
+
+-- The result of an operation that only changes the sign.
+pub holds_signed : (format : Format) (r word : ℕ) (p : Bool) (sign : Bool) (v : Value)
+    → r % 2 ^ fp_bits format ≡ signed format sign word
+    → float_value (float_type format p) (with_sign sign (seen p (of_bits format word))) ≡ v
+    → HoldsFloat format r v
+holds_signed format r word p sign v is gives =
+    let x = with_sign sign (of_bits format word) in
+    let reads_as : of_bits format (r % 2 ^ fp_bits format) ≡ x = ap (of_bits format) is ∙ of_signed format sign word in
+    subst (HoldsFloat format r) (same p (of_bits format word) ∙ gives)
+      (holds_value format r p x (from_pattern format (r % 2 ^ fp_bits format) x (native.Nat.mod-lt r (native.Bits.two-pow-pos (fp_bits format))) reads_as) (ap is_nan reads_as))
+  where
+    same : (p : Bool) (y : Float) → float_value (float_type format p) (with_sign sign y) ≡ float_value (float_type format p) (with_sign sign (seen p y))
+    same true (nan _ _ _) = refl
+    same true (inf _) = refl
+    same true (fin _ _ _) = refl
+    same false y = refl
+
+neg_is : (x : Float) → with_sign (not (is_sign_negative x)) x ≡ neg x
+neg_is (nan _ _ _) = refl
+neg_is (inf _) = refl
+neg_is (fin _ _ _) = refl
+
+sign_seen : (p : Bool) (y : Float) (f : FloatTy) → f.is_maybe_nan ≡ p
+    → float_value f (with_sign (not (is_sign_negative y)) (seen p y)) ≡ float_value f (neg (seen p y))
+sign_seen true (nan _ _ _) f is = rw is refl
+sign_seen true (inf _) f is = refl
+sign_seen true (fin _ _ _) f is = refl
+sign_seen false y f is = ap (float_value f) (neg_is y)
+
+flip_32 : (n : ℕ) → n < 2 ^ 32 → bit_xor n (2 ^ 31) ≡ signed binary32 (not (leb (top binary32) n)) n
+flip_32 n small =
+    grind_qf only (small, native.Bits.bit_xor-add-bit_and n (2 ^ 31), native.Bits.bit_and-two-pow 31 n, native.Bits.test_bit_def n 31)
+
+flip_64 : (n : ℕ) → n < 2 ^ 64 → bit_xor n (2 ^ 63) ≡ signed binary64 (not (leb (top binary64) n)) n
+flip_64 n small =
+    grind_qf only (small, native.Bits.bit_xor-add-bit_and n (2 ^ 63), native.Bits.bit_and-two-pow 63 n, native.Bits.test_bit_def n 63)
+
+pub neg_holds : (format : Format) (r0 r : ℕ) {a : Value} (v : Value) → HoldsFloat format r0 a
+    → unary_value S.neg a ≡ some v → r % 2 ^ fp_bits format ≡ fp_neg format r0 → HoldsFloat format r v
+neg_holds format r0 r v held gives is =
+    let word = r0 % 2 ^ fp_bits format in
+    let (p, result) = on_register S.neg format r0 held gives in
+    let sign = not (leb (top format) word) in
+    holds_signed format r word p sign v (is ∙ flipped format word (native.Nat.mod-lt r0 (native.Bits.two-pow-pos (fp_bits format))))
+      (ap (λ s. float_value (float_type format p) (with_sign (not s) (seen p (of_bits format word)))) (sym (sign_of_bits format word))
+        ∙ sign_seen p (of_bits format word) (float_type format p) refl ∙ some-injective _ v result)
+  where
+    flipped : (format : Format) (n : ℕ) → n < 2 ^ fp_bits format → bit_xor n (2 ^ (fp_bits format - 1)) ≡ signed format (not (leb (top format) n)) n
+    flipped binary32 = flip_32
+    flipped binary64 = flip_64
+
+pub abs_holds : (format : Format) (r0 r : ℕ) {a : Value} (v : Value) → HoldsFloat format r0 a
+    → unary_value (S.abs strict) a ≡ some v → r % 2 ^ fp_bits format ≡ fp_abs format r0 → HoldsFloat format r v
+abs_holds format r0 r v held gives is =
+    let word = r0 % 2 ^ fp_bits format in
+    let (p, result) = on_register (S.abs strict) format r0 held gives in
+    holds_signed format r word p false v (is ∙ cleared format word) (some-injective _ v result)
+  where
+    cleared : (format : Format) (n : ℕ) → bit_and n (RattleArm64.Words.ones (fp_bits format - 1)) ≡ signed format false n
+    cleared binary32 n = native.Bits.bit_and-two-pow-sub-one 31 n ∙ omega
+    cleared binary64 n = native.Bits.bit_and-two-pow-sub-one 63 n ∙ omega
+
+-- ---- Results that are rounded
+
+sqrt_ignores : (f : Format) (p : Bool) (x : Float) → Arithmetic.sqrt f (seen p x) ≡ Arithmetic.sqrt f x
+sqrt_ignores f true (nan _ _ _) = refl
+sqrt_ignores f true (inf _) = refl
+sqrt_ignores f true (fin _ _ _) = refl
+sqrt_ignores f false x = refl
+
+pub sqrt_holds : (mode : Mode) (format : Format) (r0 r : ℕ) {a : Value} (v : Value) → HoldsFloat format r0 a
+    → unary_value (S.sqrt mode) a ≡ some v → r % 2 ^ fp_bits format ≡ fp_sqrt format r0 → HoldsFloat format r v
+sqrt_holds mode format r0 r v held gives is =
+    let x = in_register format r0 in
+    let (p, result) = on_register (S.sqrt mode) format r0 held gives in
+    let it = in_format format (Arithmetic.sqrt format x) (Fits.sqrt-fits format x) in
+    holds_result mode format r p (Arithmetic.sqrt format x) v it (is ∙ native.Nat.mod-eq_of_lt it.small)
+      (ap (float_result mode (float_type format p)) (sym (sqrt_ignores format p x)) ∙ result)
+
+whole_ignores : (way : Rounding) (f : Format) (p : Bool) (x : Float) → Arithmetic.to_whole way f (seen p x) ≡ Arithmetic.to_whole way f x
+whole_ignores toward_zero f true (nan _ _ _) = refl
+whole_ignores toward_negative f true (nan _ _ _) = refl
+whole_ignores toward_positive f true (nan _ _ _) = refl
+whole_ignores ties_away f true (nan _ _ _) = refl
+whole_ignores ties_even f true (nan _ _ _) = refl
+whole_ignores way f true (inf _) = refl
+whole_ignores way f true (fin _ _ _) = refl
+whole_ignores way f false x = refl
+
+rint_is : (way : Rounding) (format : Format) (r0 : ℕ)
+    → fp_rint way format r0 ≡ to_bits format (Arithmetic.to_whole way format (in_register format r0)) % 2 ^ fp_bits format
+rint_is toward_zero format r0 = refl
+rint_is toward_negative format r0 = refl
+rint_is toward_positive format r0 = refl
+rint_is ties_away format r0 = refl
+rint_is ties_even format r0 = refl
+
+pub whole_holds : (mode : Mode) (way : Rounding) (format : Format) (r0 r : ℕ) {a : Value} (v : Value) → HoldsFloat format r0 a
+    → unary_value (S.to_whole mode way) a ≡ some v → r % 2 ^ fp_bits format ≡ fp_rint way format r0 → HoldsFloat format r v
+whole_holds mode way format r0 r v held gives is =
+    let x = in_register format r0 in
+    let (p, result) = on_register (S.to_whole mode way) format r0 held gives in
+    let it = in_format format (Arithmetic.to_whole way format x) (Fits.to_whole-fits way format x) in
+    holds_result mode format r p (Arithmetic.to_whole way format x) v it
+      (is ∙ rint_is way format r0 ∙ native.Nat.mod-eq_of_lt it.small)
+      (ap (float_result mode (float_type format p)) (sym (whole_ignores way format p x)) ∙ result)
+
+-- ---- NaNs
+
+nan_seen : (p : Bool) (x : Float) → is_nan (seen p x) ≡ is_nan x
+nan_seen true (nan _ _ _) = refl
+nan_seen true (inf _) = refl
+nan_seen true (fin _ _ _) = refl
+nan_seen false x = refl
+
+pub is_nan_gives : (format : Format) (r0 : ℕ) {a : Value} (v : Value) → HoldsFloat format r0 a
+    → unary_value S.UnaryOp.is_nan a ≡ some v
+    → encoded v ≡ cond (is_nan (in_register format r0)) 1 0
+is_nan_gives format r0 v held gives =
+    let (p, result) = on_register S.UnaryOp.is_nan format r0 held gives in
+    sym (ap encoded_some result) ∙ ap (λ c. cond c 1 0) (nan_seen p (in_register format r0))
+
+canonical_once : (p : Bool) (x : Float) → canonicalize (seen p x) ≡ canonicalize x
+canonical_once true (nan _ _ _) = refl
+canonical_once true (inf _) = refl
+canonical_once true (fin _ _ _) = refl
+canonical_once false x = refl
+
+canonical_is : (x : Float) (c : Bool) → is_nan x ≡ c → canonicalize x ≡ cond c canonical_nan x
+canonical_is (nan _ _ _) true is = refl
+canonical_is (nan _ _ _) false is = absurd (false≢true (sym is))
+canonical_is (inf _) true is = absurd (false≢true is)
+canonical_is (inf _) false is = refl
+canonical_is (fin _ _ _) true is = absurd (false≢true is)
+canonical_is (fin _ _ _) false is = refl
+
+pub canonical_holds : (format : Format) (r0 r : ℕ) {a : Value} (v : Value) (c : Bool) → HoldsFloat format r0 a
+    → unary_value S.canonical a ≡ some v
+    → is_nan (in_register format r0) ≡ c
+    → r % 2 ^ fp_bits format ≡ cond c (to_bits format canonical_nan) (r0 % 2 ^ fp_bits format)
+    → HoldsFloat format r v
+canonical_holds format r0 r v c held gives which is =
+    let x = in_register format r0 in
+    let word = r0 % 2 ^ fp_bits format in
+    let (p, result) = on_register S.canonical format r0 held gives in
+    let own : to_bits format x ≡ word =
+      to_bits-of_bits format word ((small_pattern format word).0 (native.Nat.mod-lt r0 (native.Bits.two-pow-pos (fp_bits format)))) in
+    subst (HoldsFloat format r) (some-injective _ v result)
+      (exactly _ (is ∙ chosen c own ∙ ap (to_bits format) (sym (canonical_once p x ∙ canonical_is x c which))))
+  where
+    chosen : (c : Bool) → to_bits format (in_register format r0) ≡ r0 % 2 ^ fp_bits format
+        → cond c (to_bits format canonical_nan) (r0 % 2 ^ fp_bits format) ≡ to_bits format (cond c canonical_nan (in_register format r0))
+    chosen true own = refl
+    chosen false own = sym own
+
+-- ---- One of two floats
+
+result_seen : (mode : Mode) (format : Format) (pq p : Bool) (x : Float)
+    → float_result mode (float_type format pq) (seen p x) ≡ float_result mode (float_type format pq) x
+result_seen strict f true true (nan _ _ _) = refl
+result_seen strict f false true (nan _ _ _) = refl
+result_seen any_nan f pq true (nan _ _ _) = refl
+result_seen wrapping f pq true (nan _ _ _) = refl
+result_seen saturating f pq true (nan _ _ _) = refl
+result_seen mode f pq true (inf _) = refl
+result_seen mode f pq true (fin _ _ _) = refl
+result_seen mode f pq false x = refl
+
+any_two_nans : (mode : Mode) (format : Format) (pq : Bool) (x : Float) → is_nan x ≡ true
+    → (v : Value) → float_result mode (float_type format pq) x ≡ some v
+    → float_result mode (float_type format pq) canonical_nan ≡ some v
+any_two_nans strict f true (nan _ _ _) is v gives = gives
+any_two_nans strict f false (nan _ _ _) is v gives = absurd (none-ne-some v gives)
+any_two_nans any_nan f pq (nan _ _ _) is v gives = gives
+any_two_nans wrapping f pq (nan _ _ _) is v gives = absurd (none-ne-some v gives)
+any_two_nans saturating f pq (nan _ _ _) is v gives = absurd (none-ne-some v gives)
+any_two_nans mode f pq (inf _) is v gives = absurd (false≢true is)
+any_two_nans mode f pq (fin _ _ _) is v gives = absurd (false≢true is)
+
+holds_operand : (mode : Mode) (format : Format) (r s : ℕ) (pq p : Bool) (v : Value)
+    → r % 2 ^ fp_bits format ≡ s % 2 ^ fp_bits format
+    → float_result mode (float_type format pq) (seen p (in_register format s)) ≡ some v
+    → HoldsFloat format r v
+holds_operand mode format r s pq p v is gives =
+    let word = s % 2 ^ fp_bits format in
+    let small = (small_pattern format word).0 (native.Nat.mod-lt s (native.Bits.two-pow-pos (fp_bits format))) in
+    holds_result mode format r pq (in_register format s) v (in_format format (in_register format s) (of_bits-fits format word))
+      (is ∙ sym (to_bits-of_bits format word small))
+      (sym (result_seen mode format pq p (in_register format s)) ∙ gives)
+
+holds_nan : (mode : Mode) (format : Format) (r : ℕ) (pq p : Bool) (x : Float) (v : Value)
+    → is_nan x ≡ true
+    → r % 2 ^ fp_bits format ≡ to_bits format canonical_nan % 2 ^ fp_bits format
+    → float_result mode (float_type format pq) (seen p x) ≡ some v
+    → HoldsFloat format r v
+holds_nan mode format r pq p x v one is gives =
+    let it = in_format format canonical_nan (Fits.nan-fits format) in
+    holds_result mode format r pq canonical_nan v it (is ∙ native.Nat.mod-eq_of_lt it.small)
+      (any_two_nans mode format pq x one v (sym (result_seen mode format pq p x) ∙ gives))
+
+-- Only the two zeros are equal and have different patterns.
+pub SameIfLevel : Format → (r0 r1 : ℕ) → Type 0
+SameIfLevel format r0 r1 =
+    Compare.eq (in_register format r0) (in_register format r1) ≡ true
+    → r0 % 2 ^ fp_bits format ≡ r1 % 2 ^ fp_bits format
+
+-- Whether the first operand is the one, for numbers, and how the model's comparison is the other way round.
+compared : (x y : Float)
+    → (is_nan x ≡ true → Compare.lt y x ≡ false × Compare.lt x y ≡ false)
+      × (is_nan y ≡ true → Compare.lt y x ≡ false × Compare.lt x y ≡ false)
+      × (Compare.lt x y ≡ true → Compare.lt y x ≡ false)
+      × (is_nan x ≡ false → is_nan y ≡ false → Compare.lt x y ≡ false → Compare.lt y x ≡ false → Compare.eq x y ≡ true)
+compared (nan s p m) (nan t q n) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
+compared (nan s p m) (inf t) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
+compared (nan s p m) (fin t n d) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
+compared (inf s) (nan t q n) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
+compared (inf s) (inf t) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
+compared (inf s) (fin t n d) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
+compared (fin s m e) (nan t q n) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
+compared (fin s m e) (inf t) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
+compared (fin s m e) (fin t n d) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
+
+min_seen : (p q : Bool) (x y : Float)
+    → (is_nan (seen p x) || Compare.lt (seen q y) (seen p x)) ≡ (is_nan x || Compare.lt y x)
+min_seen true true (nan _ _ _) (nan _ _ _) = refl
+min_seen true true (nan _ _ _) (inf _) = refl
+min_seen true true (nan _ _ _) (fin _ _ _) = refl
+min_seen true true (inf _) (nan _ _ _) = refl
+min_seen true true (inf _) (inf _) = refl
+min_seen true true (inf _) (fin _ _ _) = refl
+min_seen true true (fin _ _ _) (nan _ _ _) = refl
+min_seen true true (fin _ _ _) (inf _) = refl
+min_seen true true (fin _ _ _) (fin _ _ _) = refl
+min_seen true false (nan _ _ _) (nan _ _ _) = refl
+min_seen true false (nan _ _ _) (inf _) = refl
+min_seen true false (nan _ _ _) (fin _ _ _) = refl
+min_seen true false (inf _) (nan _ _ _) = refl
+min_seen true false (inf _) (inf _) = refl
+min_seen true false (inf _) (fin _ _ _) = refl
+min_seen true false (fin _ _ _) (nan _ _ _) = refl
+min_seen true false (fin _ _ _) (inf _) = refl
+min_seen true false (fin _ _ _) (fin _ _ _) = refl
+min_seen false true (nan _ _ _) (nan _ _ _) = refl
+min_seen false true (nan _ _ _) (inf _) = refl
+min_seen false true (nan _ _ _) (fin _ _ _) = refl
+min_seen false true (inf _) (nan _ _ _) = refl
+min_seen false true (inf _) (inf _) = refl
+min_seen false true (inf _) (fin _ _ _) = refl
+min_seen false true (fin _ _ _) (nan _ _ _) = refl
+min_seen false true (fin _ _ _) (inf _) = refl
+min_seen false true (fin _ _ _) (fin _ _ _) = refl
+min_seen false false (nan _ _ _) (nan _ _ _) = refl
+min_seen false false (nan _ _ _) (inf _) = refl
+min_seen false false (nan _ _ _) (fin _ _ _) = refl
+min_seen false false (inf _) (nan _ _ _) = refl
+min_seen false false (inf _) (inf _) = refl
+min_seen false false (inf _) (fin _ _ _) = refl
+min_seen false false (fin _ _ _) (nan _ _ _) = refl
+min_seen false false (fin _ _ _) (inf _) = refl
+min_seen false false (fin _ _ _) (fin _ _ _) = refl
+
+pub min_holds : (mode : Mode) (format : Format) (r0 r1 r : ℕ) {a b : Value} (v : Value) → SameIfLevel format r0 r1
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value (S.min mode) a b ≡ some v
+    → r % 2 ^ fp_bits format ≡ fp_minnm format r0 r1
+    → HoldsFloat format r v
+unfolding SameIfLevel
+min_holds mode format r0 r1 r v level held_a held_b gives is =
+    let x = in_register format r0 in
+    let y = in_register format r1 in
+    let (p, q, result) = on_registers (S.min mode) format r0 r1 refl held_a held_b gives in
+    let ty = float_type format (p || q) in
+    let taken = λ (c : Bool). float_result mode ty (cond c (seen q y) (seen p x)) in
+    let asked : taken (is_nan x || Compare.lt y x) ≡ some v = ap taken (sym (min_seen p q x y)) ∙ result in
+    let first = λ (here : r % 2 ^ fp_bits format ≡ r0 % 2 ^ fp_bits format) (c : (is_nan x || Compare.lt y x) ≡ false).
+      holds_operand mode format r r0 (p || q) p v here (ap taken (sym c) ∙ asked) in
+    let second = λ (here : r % 2 ^ fp_bits format ≡ r1 % 2 ^ fp_bits format) (c : (is_nan x || Compare.lt y x) ≡ true).
+      holds_operand mode format r r1 (p || q) q v here (ap taken (sym c) ∙ asked) in
+    let (x_nan, y_nan, before, tied) = compared x y in
+    let (x_nan', y_nan', before', tied') = compared y x in
+    by_cases (is_nan x)
+      (λ nx. by_cases (is_nan y)
+        (λ ny. holds_nan mode format r (p || q) q y v ny (is ∙ grind_qf only (nx, ny))
+          (ap taken {x = true} (grind_qf only nx) ∙ asked))
+        (λ ny. second (is ∙ grind_qf only (nx, ny)) (grind_qf only nx)))
+      (λ nx. by_cases (is_nan y)
+        (λ ny. first (is ∙ grind_qf only (nx, ny)) (grind_qf only (nx, (y_nan ny).0, (y_nan ny).1)))
+        (λ ny. by_cases (Compare.lt x y)
+          (λ less. first (is ∙ grind_qf only (nx, ny, less)) (grind_qf only (nx, before less)))
+          (λ not_less. by_cases (Compare.lt y x)
+            (λ more. second (is ∙ grind_qf only (nx, ny, not_less)) (grind_qf only more))
+            (λ not_more. first (is ∙ grind_qf only (nx, ny, not_less) ∙ sym (level (tied nx ny not_less not_more)))
+              (grind_qf only (nx, not_more))))))
+
+max_seen : (p q : Bool) (x y : Float)
+    → (is_nan (seen p x) || Compare.lt (seen p x) (seen q y)) ≡ (is_nan x || Compare.lt x y)
+max_seen true true (nan _ _ _) (nan _ _ _) = refl
+max_seen true true (nan _ _ _) (inf _) = refl
+max_seen true true (nan _ _ _) (fin _ _ _) = refl
+max_seen true true (inf _) (nan _ _ _) = refl
+max_seen true true (inf _) (inf _) = refl
+max_seen true true (inf _) (fin _ _ _) = refl
+max_seen true true (fin _ _ _) (nan _ _ _) = refl
+max_seen true true (fin _ _ _) (inf _) = refl
+max_seen true true (fin _ _ _) (fin _ _ _) = refl
+max_seen true false (nan _ _ _) (nan _ _ _) = refl
+max_seen true false (nan _ _ _) (inf _) = refl
+max_seen true false (nan _ _ _) (fin _ _ _) = refl
+max_seen true false (inf _) (nan _ _ _) = refl
+max_seen true false (inf _) (inf _) = refl
+max_seen true false (inf _) (fin _ _ _) = refl
+max_seen true false (fin _ _ _) (nan _ _ _) = refl
+max_seen true false (fin _ _ _) (inf _) = refl
+max_seen true false (fin _ _ _) (fin _ _ _) = refl
+max_seen false true (nan _ _ _) (nan _ _ _) = refl
+max_seen false true (nan _ _ _) (inf _) = refl
+max_seen false true (nan _ _ _) (fin _ _ _) = refl
+max_seen false true (inf _) (nan _ _ _) = refl
+max_seen false true (inf _) (inf _) = refl
+max_seen false true (inf _) (fin _ _ _) = refl
+max_seen false true (fin _ _ _) (nan _ _ _) = refl
+max_seen false true (fin _ _ _) (inf _) = refl
+max_seen false true (fin _ _ _) (fin _ _ _) = refl
+max_seen false false (nan _ _ _) (nan _ _ _) = refl
+max_seen false false (nan _ _ _) (inf _) = refl
+max_seen false false (nan _ _ _) (fin _ _ _) = refl
+max_seen false false (inf _) (nan _ _ _) = refl
+max_seen false false (inf _) (inf _) = refl
+max_seen false false (inf _) (fin _ _ _) = refl
+max_seen false false (fin _ _ _) (nan _ _ _) = refl
+max_seen false false (fin _ _ _) (inf _) = refl
+max_seen false false (fin _ _ _) (fin _ _ _) = refl
+
+pub max_holds : (mode : Mode) (format : Format) (r0 r1 r : ℕ) {a b : Value} (v : Value) → SameIfLevel format r0 r1
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value (S.max mode) a b ≡ some v
+    → r % 2 ^ fp_bits format ≡ fp_maxnm format r0 r1
+    → HoldsFloat format r v
+unfolding SameIfLevel
+max_holds mode format r0 r1 r v level held_a held_b gives is =
+    let x = in_register format r0 in
+    let y = in_register format r1 in
+    let (p, q, result) = on_registers (S.max mode) format r0 r1 refl held_a held_b gives in
+    let ty = float_type format (p || q) in
+    let taken = λ (c : Bool). float_result mode ty (cond c (seen q y) (seen p x)) in
+    let asked : taken (is_nan x || Compare.lt x y) ≡ some v = ap taken (sym (max_seen p q x y)) ∙ result in
+    let first = λ (here : r % 2 ^ fp_bits format ≡ r0 % 2 ^ fp_bits format) (c : (is_nan x || Compare.lt x y) ≡ false).
+      holds_operand mode format r r0 (p || q) p v here (ap taken (sym c) ∙ asked) in
+    let second = λ (here : r % 2 ^ fp_bits format ≡ r1 % 2 ^ fp_bits format) (c : (is_nan x || Compare.lt x y) ≡ true).
+      holds_operand mode format r r1 (p || q) q v here (ap taken (sym c) ∙ asked) in
+    let (x_nan, y_nan, before, tied) = compared x y in
+    let (x_nan', y_nan', before', tied') = compared y x in
+    by_cases (is_nan x)
+      (λ nx. by_cases (is_nan y)
+        (λ ny. holds_nan mode format r (p || q) q y v ny (is ∙ grind_qf only (nx, ny))
+          (ap taken {x = true} (grind_qf only nx) ∙ asked))
+        (λ ny. second (is ∙ grind_qf only (nx, ny)) (grind_qf only nx)))
+      (λ nx. by_cases (is_nan y)
+        (λ ny. first (is ∙ grind_qf only (nx, ny)) (grind_qf only (nx, (y_nan ny).0, (y_nan ny).1)))
+        (λ ny. by_cases (Compare.lt y x)
+          (λ less. first (is ∙ grind_qf only (nx, ny, less)) (grind_qf only (nx, before' less)))
+          (λ not_less. by_cases (Compare.lt x y)
+            (λ more. second (is ∙ grind_qf only (nx, ny, not_less)) (grind_qf only more))
+            (λ not_more. first (is ∙ grind_qf only (nx, ny, not_less) ∙ sym (level (tied nx ny not_more not_less)))
+              (grind_qf only (nx, not_more))))))
+
+-- ---- The sign of one float and the size of another
+
+joined_32 : (m n : ℕ) → m < 2 ^ 64 → n < 2 ^ 64
+    → bit_or (bit_and m (2 ^ 31 - 1) % 2 ^ 64 % 2 ^ 64) (bit_and n (2 ^ 31) % 2 ^ 64 % 2 ^ 64) % 2 ^ 32
+      ≡ signed binary32 (leb (top binary32) (n % 2 ^ 32)) (m % 2 ^ 32)
+joined_32 m n hm hn =
+    let low : bit_and m (2 ^ 31 - 1) % 2 ^ 64 % 2 ^ 64 ≡ m % 2 ^ 31 = omega only (native.Bits.bit_and-two-pow-sub-one 31 m) in
+    let high : bit_and n (2 ^ 31) % 2 ^ 64 % 2 ^ 64 ≡ cond (native.Bits.test_bit n 31) 1 0 * 2 ^ 31 = grind_qf only (native.Bits.bit_and-two-pow 31 n) in
+    let both = native.Bits.mul-two-pow-bit_or 31 (cond (native.Bits.test_bit n 31) 1 0) (m % 2 ^ 31) omega in
+    let turned = native.Bits.bit_or_comm (m % 2 ^ 31) (cond (native.Bits.test_bit n 31) 1 0 * 2 ^ 31) in
+    ap (λ k. k % 2 ^ 32) (ap₂ bit_or low high ∙ turned ∙ both) ∙ grind_qf only (native.Bits.test_bit_def n 31)
+
+joined_64 : (m n : ℕ) → m < 2 ^ 64 → n < 2 ^ 64
+    → bit_or (bit_and m (2 ^ 63 - 1) % 2 ^ 64 % 2 ^ 64) (bit_and n (2 ^ 63) % 2 ^ 64 % 2 ^ 64) % 2 ^ 64
+      ≡ signed binary64 (leb (top binary64) (n % 2 ^ 64)) (m % 2 ^ 64)
+joined_64 m n hm hn =
+    let low : bit_and m (2 ^ 63 - 1) % 2 ^ 64 % 2 ^ 64 ≡ m % 2 ^ 63 = omega only (native.Bits.bit_and-two-pow-sub-one 63 m) in
+    let high : bit_and n (2 ^ 63) % 2 ^ 64 % 2 ^ 64 ≡ cond (native.Bits.test_bit n 63) 1 0 * 2 ^ 63 = grind_qf only (native.Bits.bit_and-two-pow 63 n) in
+    let both = native.Bits.mul-two-pow-bit_or 63 (cond (native.Bits.test_bit n 63) 1 0) (m % 2 ^ 63) omega in
+    let turned = native.Bits.bit_or_comm (m % 2 ^ 63) (cond (native.Bits.test_bit n 63) 1 0 * 2 ^ 63) in
+    ap (λ k. k % 2 ^ 64) (ap₂ bit_or low high ∙ turned ∙ both) ∙ grind_qf only (native.Bits.test_bit_def n 63)
+
+pub joined : (format : Format) (m n : ℕ) → m < 2 ^ 64 → n < 2 ^ 64
+    → bit_or (bit_and m (top format - 1) % 2 ^ 64 % 2 ^ 64) (bit_and n (top format) % 2 ^ 64 % 2 ^ 64) % 2 ^ fp_bits format
+      ≡ signed format (leb (top format) (n % 2 ^ fp_bits format)) (m % 2 ^ fp_bits format)
+joined binary32 = joined_32
+joined binary64 = joined_64
+
+pub joined_word : (format : Format) (m n : ℕ)
+    → bit_or (bit_and (m % 2 ^ 64) (top format - 1) % 2 ^ 64 % 2 ^ 64) (bit_and (n % 2 ^ 64) (top format) % 2 ^ 64 % 2 ^ 64) % 2 ^ 64 % 2 ^ fp_bits format
+      ≡ signed format (leb (top format) (n % 2 ^ fp_bits format)) (m % 2 ^ fp_bits format)
+joined_word binary32 m n =
+    let whole = bit_or (bit_and (m % 2 ^ 64) (2 ^ 31 - 1) % 2 ^ 64 % 2 ^ 64) (bit_and (n % 2 ^ 64) (2 ^ 31) % 2 ^ 64 % 2 ^ 64) in
+    let once : whole % 2 ^ 64 % 2 ^ 32 ≡ whole % 2 ^ 32 = omega in
+    once ∙ joined_32 (m % 2 ^ 64) (n % 2 ^ 64) omega omega
+    ∙ ap₂ (λ i j. signed binary32 (leb (top binary32) i) j) {x = n % 2 ^ 64 % 2 ^ 32} {y = n % 2 ^ 32} {u = m % 2 ^ 64 % 2 ^ 32} {v = m % 2 ^ 32} omega omega
+joined_word binary64 m n =
+    let whole = bit_or (bit_and (m % 2 ^ 64) (2 ^ 63 - 1) % 2 ^ 64 % 2 ^ 64) (bit_and (n % 2 ^ 64) (2 ^ 63) % 2 ^ 64 % 2 ^ 64) in
+    let once : whole % 2 ^ 64 % 2 ^ 64 ≡ whole % 2 ^ 64 = omega in
+    once ∙ joined_64 (m % 2 ^ 64) (n % 2 ^ 64) omega omega
+    ∙ ap₂ (λ i j. signed binary64 (leb (top binary64) i) j) {x = n % 2 ^ 64 % 2 ^ 64} {y = n % 2 ^ 64} {u = m % 2 ^ 64 % 2 ^ 64} {v = m % 2 ^ 64} omega omega
+
+pub copy_holds : (format : Format) (r0 r1 r : ℕ) {a b : Value} (v : Value)
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value S.copy_sign a b ≡ some v
+    → r % 2 ^ fp_bits format ≡ signed format (leb (top format) (r1 % 2 ^ fp_bits format)) (r0 % 2 ^ fp_bits format)
+    → HoldsFloat format r v
+copy_holds format r0 r1 r v held_a (exactly bits is_b) gives is =
+    let word = r0 % 2 ^ fp_bits format in
+    let (p, is_a) = reads format r0 held_a in
+    let sign = is_sign_negative (of_bits format bits) in
+    let same : sign ≡ leb (top format) (r1 % 2 ^ fp_bits format) = sign_of_bits format bits ∙ ap (leb (top format)) (sym is_b) in
+    let step = λ (it : Option (FloatTy × Float)). bind it λ (ty, x). only_if (RattleLanguage.Value.eqb_Format ty.format format) (float_value ty (with_sign sign x)) in
+    let result : only_if (RattleLanguage.Value.eqb_Format format format) (float_value (float_type format p) (with_sign sign (seen p (of_bits format word)))) ≡ some v =
+      ap step (sym is_a) ∙ gives_from held_a gives in
+    holds_signed format r word p (leb (top format) (r1 % 2 ^ fp_bits format)) v is
+      (ap (λ s. float_value (float_type format p) (with_sign s (seen p (of_bits format word)))) (sym same) ∙ found _ _ v result)
+  where
+    gives_from : {a : Value} → HoldsFloat format r0 a → binary_value S.copy_sign a (float format bits) ≡ some v
+        → bind (as_float a) (λ (ty, x). only_if (RattleLanguage.Value.eqb_Format ty.format format) (float_value ty (with_sign (is_sign_negative (of_bits format bits)) x))) ≡ some v
+    gives_from (exactly _ _) it = it
+    gives_from (if_number _ _) it = it
+copy_holds binary32 r0 r1 r v (exactly _ _) (if_number bits is_b) gives is = absurd (none-ne-some v gives)
+copy_holds binary32 r0 r1 r v (if_number _ _) (if_number bits is_b) gives is = absurd (none-ne-some v gives)
+copy_holds binary64 r0 r1 r v (exactly _ _) (if_number bits is_b) gives is = absurd (none-ne-some v gives)
+copy_holds binary64 r0 r1 r v (if_number _ _) (if_number bits is_b) gives is = absurd (none-ne-some v gives)
+
+pub tie_moved : (format : Format) (r0 r1 s0 s1 : ℕ)
+    → s0 % 2 ^ fp_bits format ≡ r0 % 2 ^ fp_bits format → s1 % 2 ^ fp_bits format ≡ r1 % 2 ^ fp_bits format
+    → SameIfLevel format r0 r1 → SameIfLevel format s0 s1
+unfolding SameIfLevel
+tie_moved format r0 r1 s0 s1 one two level tied =
+    one ∙ level (ap₂ (λ m n. Compare.eq (of_bits format m) (of_bits format n)) (sym one) (sym two) ∙ tied) ∙ sym two
+
+-- Where the operands are zeros with different signs, the instruction gives the second one, and the
+-- language asks for the first. So the theorems about `min` and `max` leave that case out.
+abbrev pub CorrectFloatExtreme : BinaryOp → Format → List ℕ → Type 0
+CorrectFloatExtreme op format words =
+    (a b v : Value)
+    → binary_value op a b ≡ some v
+    → Computes words is_scratch 2
+        (λ cpu. HoldsFloat format (x cpu 0) a × HoldsFloat format (x cpu 1) b × SameIfLevel format (x cpu 0) (x cpu 1))
+        (λ after. HoldsFloat format (x after 0) v)
+
+-- ---- The instructions leave the rest of the register clear
+
+pub neg-lt : (format : Format) (r : ℕ) → fp_neg format r < 2 ^ fp_bits format
+neg-lt binary32 r = native.Bits.bit_xor-lt-two-pow 32 (r % 2 ^ 32) (2 ^ 31) omega omega
+neg-lt binary64 r = native.Bits.bit_xor-lt-two-pow 64 (r % 2 ^ 64) (2 ^ 63) omega omega
+
+pub abs-lt : (format : Format) (r : ℕ) → fp_abs format r < 2 ^ fp_bits format
+abs-lt binary32 r = omega only (native.Bits.bit_and-le_left (r % 2 ^ 32) (RattleArm64.Words.ones 31))
+abs-lt binary64 r = omega only (native.Bits.bit_and-le_left (r % 2 ^ 64) (RattleArm64.Words.ones 63))
+
+pub min-lt : (format : Format) (r s : ℕ) → fp_minnm format r s < 2 ^ fp_bits format
+min-lt binary32 r s = grind_qf
+min-lt binary64 r s = grind_qf
+
+pub max-lt : (format : Format) (r s : ℕ) → fp_maxnm format r s < 2 ^ fp_bits format
+max-lt binary32 r s = grind_qf
+max-lt binary64 r s = grind_qf

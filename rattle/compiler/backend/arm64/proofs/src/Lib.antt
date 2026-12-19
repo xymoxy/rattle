@@ -27,6 +27,8 @@ pub mod LongShift
 pub mod LongProduct
 pub mod LongQuotient
 pub mod Carryless
+pub mod FloatValues
+pub mod FloatSigns
 pub mod Arithmetic
 pub mod Logic
 pub mod Comparison
@@ -39,6 +41,7 @@ pub mod Unary
 pub mod Bools
 pub mod Casts
 pub mod Wider
+pub mod FloatOperations
 pub mod CarrylessProducts
 pub mod Rounds
 pub mod LongDivision
