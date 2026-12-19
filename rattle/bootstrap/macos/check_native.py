@@ -48,6 +48,23 @@ def check(compiler, folder, suite, args, expected, stdout):
     print(f'{suite} {args[0]} OK', flush=True)
 
 
+def check_remainder(compiler, folder, args):
+    """The remainder of floats, with the real library."""
+    lib = TESTS.parents[2] / 'library'
+    crates = {'core': '', 'os': ',core', 'global': ',core', 'access': ',core,os',
+              'alloc': ',core,global', 'heap': ',core,os,access,alloc',
+              'std': ',core,os,access,heap,global,alloc'}
+    binary = folder / 'remainder'
+    sp.run([compiler, 'build', '--unproved', '--target', 'arm64-macos', *args,
+            '--crate-name', 'app', '--output', binary, '--library-crates', ','.join(crates),
+            *(f'{name}={lib}/{name}/src/lib.rt{uses}' for name, uses in crates.items()),
+            f'app={TESTS}/remainder/src/main.rt,core,os,std'], cwd=folder, check=True, timeout=90)
+    run = sp.run([binary], cwd=folder, capture_output=True, timeout=30)
+    if run.returncode != 55:
+        raise SystemExit(f'remainder {args}: exit={run.returncode}, {run.stderr!r}')
+    print(f'remainder {args[0]} OK', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('compiler', type=Path)
@@ -57,6 +74,7 @@ def main():
             check(compiler, Path(temp), 'smoke', args, 55, b'Hello from native Rattle ARM64 on macOS!\n')
             check(compiler, Path(temp), 'features', args, 0, b'ALL 7 SUITES PASSED OK!\n')
             check(compiler, Path(temp), 'registers', args, 0, b'')
+            check_remainder(compiler, Path(temp), args)
 
 
 if __name__ == '__main__':

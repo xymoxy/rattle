@@ -382,7 +382,9 @@ fn emit_binary_int(b: &mut CodeBuf, op: BinaryOp, ity: IntTy) {
             b.cbnz(X1, nz);
             b.jump_item(rt_key(RT_PANIC));
             b.bind(nz);
-            if signed {
+            if signed && matches!(op, BinaryOp::Div(Mode::Saturating)) {
+                emit_saturating_sdiv(b, ity);
+            } else if signed {
                 b.emit(sdiv(X0, X0, X1));
             } else {
                 b.emit(udiv(X0, X0, X1));
@@ -547,8 +549,96 @@ fn emit_binary_int(b: &mut CodeBuf, op: BinaryOp, ity: IntTy) {
     }
 }
 
+/// Divides X0 by X1, which isn't zero. Only `MIN / -1` overflows, and it gives `MAX`.
+fn emit_saturating_sdiv(b: &mut CodeBuf, ity: IntTy) {
+    if int_bits(ity) < 64 {
+        // The quotient is exact in 64 bits.
+        b.emit(sdiv(X0, X0, X1));
+        b.load_imm(X9, signed_max(ity));
+        b.emit(cmp_reg(X0, X9));
+        b.emit(csel(X0, X9, X0, Cond::Gt));
+    } else {
+        // `sdiv` wraps to MIN, the only negative quotient of two negative numbers. One less is MAX.
+        b.emit(sdiv(X9, X0, X1));
+        b.emit(and_reg(X10, X0, X1));
+        b.emit(and_reg(X10, X10, X9));
+        b.emit(lsr_imm(X10, X10, 63));
+        b.emit(sub_reg(X0, X9, X10));
+    }
+}
+
+/// Leaves the remainder of the float in X0 by the one in X1 in X0, like C's `fmod`. It is the code
+/// of `float_remainder` in `codegen/baseline`, and calls nothing, so it needs no library.
+///
+/// Every step of the long division is exact. It doubles the divisor, undoes a doubling, or
+/// subtracts two numbers within a factor of two of each other. Without their signs, floats are
+/// ordered as their bits are. X1 is the divisor, X2 what is left, X3 the divisor's multiple, X4
+/// the dividend's sign and X9 a constant.
+fn emit_float_remainder(b: &mut CodeBuf, d: bool) {
+    let (sign, infinity, canonical_nan, half) = if d {
+        (0x8000_0000_0000_0000u64, 0x7FF0_0000_0000_0000u64, 0x7FF8_0000_0000_0000u64, 0x3FE0_0000_0000_0000u64)
+    } else {
+        (0x8000_0000u64, 0x7F80_0000u64, 0x7FC0_0000u64, 0x3F00_0000u64)
+    };
+    let double = b.new_label();
+    let subtract = b.new_label();
+    let halve = b.new_label();
+    let done = b.new_label();
+
+    // Clear both signs, and keep the dividend's.
+    b.load_imm(X9, sign);
+    b.emit(and_reg(X4, X0, X9));
+    b.load_imm(X9, sign.wrapping_sub(1));
+    b.emit(and_reg(X0, X0, X9));
+    b.emit(and_reg(X1, X1, X9));
+
+    // There is no remainder of an infinity or a NaN, or by a zero or a NaN.
+    b.load_imm(X2, canonical_nan);
+    b.load_imm(X9, infinity);
+    b.emit(cmp_reg(X0, X9));
+    b.b_cond(Cond::Hs, done);
+    b.emit(cmp_reg(X1, X9));
+    b.b_cond(Cond::Hi, done);
+    b.cbz(X1, done);
+
+    b.emit(mov_reg(X2, X0));
+    b.emit(mov_reg(X0, X1));
+    b.bind(double);
+    b.emit(mov_reg(X3, X0));
+    b.emit(fmov_from_gpr(d, 0, X0));
+    b.emit(fadd(d, 0, 0, 0));
+    b.emit(fmov_to_gpr(d, X0, 0));
+    b.emit(cmp_reg(X0, X2));
+    b.b_cond(Cond::Ls, double);
+
+    b.load_imm(X9, half);
+    b.b(subtract);
+    b.bind(halve);
+    b.emit(cmp_reg(X3, X1));
+    b.b_cond(Cond::Eq, done);
+    b.emit(fmov_from_gpr(d, 0, X3));
+    b.emit(fmov_from_gpr(d, 1, X9));
+    b.emit(fmul(d, 0, 0, 1));
+    b.emit(fmov_to_gpr(d, X3, 0));
+    b.bind(subtract);
+    b.emit(cmp_reg(X2, X3));
+    b.b_cond(Cond::Lo, halve);
+    b.emit(fmov_from_gpr(d, 0, X2));
+    b.emit(fmov_from_gpr(d, 1, X3));
+    b.emit(fsub(d, 0, 0, 1));
+    b.emit(fmov_to_gpr(d, X2, 0));
+    b.b(halve);
+
+    b.bind(done);
+    b.emit(orr_reg(X0, X2, X4));
+}
+
 fn emit_binary_float(b: &mut CodeBuf, op: BinaryOp, fmt: Format) {
     let d = matches!(fmt, Format::Binary64);
+    if matches!(op, BinaryOp::Rem(_)) {
+        emit_float_remainder(b, d);
+        return;
+    }
     if matches!(op, BinaryOp::CopySign) {
         if d {
             b.load_imm(X9, 0x7FFF_FFFF_FFFF_FFFF);
@@ -580,13 +670,6 @@ fn emit_binary_float(b: &mut CodeBuf, op: BinaryOp, fmt: Format) {
         }
         BinaryOp::Div(_) => {
             b.emit(fdiv(d, 0, 0, 1));
-            b.emit(fmov_to_gpr(d, X0, 0));
-        }
-        BinaryOp::Rem(_) => {
-            b.emit(fdiv(d, 2, 0, 1));
-            b.emit(frintz(d, 2, 2));
-            b.emit(fmul(d, 2, 2, 1));
-            b.emit(fsub(d, 0, 0, 2));
             b.emit(fmov_to_gpr(d, X0, 0));
         }
         BinaryOp::Min(_) => {
@@ -955,11 +1038,23 @@ pub fn emit_binary_128(b: &mut CodeBuf, op: BinaryOp, signed: bool) {
                     b.emit(mov_reg(X0, X4));
                     b.emit(mov_reg(X1, X5));
                     let done = b.new_label();
+                    let not_negative = b.new_label();
                     b.emit(movz(X9, 2, 0));
                     b.emit(and_reg(X9, X13, X9));
-                    b.cbz(X9, done);
+                    b.cbz(X9, not_negative);
                     b.emit(subs_reg(X0, XZR, X0));
                     b.emit(sbc_reg(X1, XZR, X1));
+                    if matches!(op, BinaryOp::Div(Mode::Saturating)) {
+                        // `MIN / -1` is 2^127, one more than MAX.
+                        b.b(done);
+                        b.bind(not_negative);
+                        b.emit(cmp_imm(X1, 0));
+                        b.b_cond(Cond::Ge, done);
+                        b.load_imm(X0, u64::MAX);
+                        b.load_imm(X1, 0x7FFF_FFFF_FFFF_FFFF);
+                    } else {
+                        b.bind(not_negative);
+                    }
                     b.bind(done);
                 }
             }
