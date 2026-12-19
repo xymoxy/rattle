@@ -157,3 +157,27 @@ so_also words needs gives block image rights cpu start code held =
         same_tpidrro = done.same_tpidrro;
         same_exclusive = done.same_exclusive;
       })
+
+-- A block that ends with a branch back to its own start.
+abbrev pub Returns : (words : List ℕ) (is_free : ℕ → Bool) (vectors : ℕ) (P Q : Cpu Registers → Type 0) → Type 0
+Returns words is_free vectors P Q =
+    (image : Image) (rights : Rights) (cpu : Cpu Registers)
+    → cpu.registers.pc < 2 ^ 64
+    → Loaded image cpu.registers.pc words
+    → P cpu
+    → Reaches image rights (Done 0 is_free vectors Q cpu) cpu
+
+-- A loop that tests at its start: each round takes `Inv (suc n)` to `Inv n`, and `Inv 0` leaves it.
+pub around : (words : List ℕ) {is_free : ℕ → Bool} {vectors : ℕ}
+    (Inv : ℕ → (registers : ℕ → ℕ) → Type 0) {R : Cpu Registers → Type 0}
+    → ((n : ℕ) → Returns words is_free vectors (λ cpu. Inv (suc n) cpu.registers.x) (λ cpu. Inv n cpu.registers.x))
+    → Computes words is_free vectors (λ cpu. Inv 0 cpu.registers.x) R
+    → (n : ℕ)
+    → Computes words is_free vectors (λ cpu. Inv n cpu.registers.x) R
+around words Inv again out zero image rights cpu start code held = out image rights cpu start code held
+around words {is_free} {vectors} Inv {R = R} again out (suc n) image rights cpu start code held =
+    and_then (again n image rights cpu start code held) λ back done.
+      let same : back.registers.pc ≡ cpu.registers.pc = omega only (done.next, start) in
+      and_then
+        (around words Inv again out n image rights back (omega only (same, start)) (subst (λ p. Loaded image p words) (sym same) code) done.result)
+        λ after finished. arrived (subst (λ k. Done k is_free vectors R cpu after) {x = 0 + length words} {y = length words} omega (done_both done finished))

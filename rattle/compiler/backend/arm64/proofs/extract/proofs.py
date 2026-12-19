@@ -111,19 +111,25 @@ def emit(ws,decide,final,i=0,tags=(),tail=leaves):
         flag=re.match(r"jump (\(.*\)|true) (\d+) cpu$",v); test,off=flag.group(1),int(flag.group(2)); test=re.sub(r"\bcpu\b",c,test)
         def arm(t,e,tg):
             return go(i+(off if off<2**63 else off-2**64) if t else i+1,f"jump {str(t).lower()} {off} {c}",f"(does_{w:08x} rights {c} ∙ ap (λ t. some (jump t {off} {c})) {e})",tg)
+        if k=="b" and off>=2**63:
+            # Back to the start of the words, where this part of the proof ends.
+            assert i+off==2**64
+            ex,val=final(tags+(tag(True,"again"),))
+            return (f"    let again = jump true {off} {c} in\n    let pagain : again.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only (p{i}, start) in\n"
+                    f"    step 0x{w:08x} again {head} (does_{w:08x} rights {c}) (\n"+"".join(f"    {e}\n" for e in ex)+tail(val,"again")+")")
         if k=="b": return go(i+off,f"jump true {off} {c}",f"(does_{w:08x} rights {c})",tags)
         d=decide(i,c)
         pre="".join(f"    {e}\n" for e in d[0])
         if d[1]=="split":
             n=d[2] if len(d)>2 else "taken"
             return pre+f"    by_cases {test} (λ {n}.\n{arm(True,n,tags+(tag(True,n),))}) (λ {n}.\n{arm(False,n,tags+(tag(False,n),))})"
-        return pre+arm(True,d[1],tags)
+        return pre+arm(len(d)<3,d[1],tags)
     return go(i+1,re.sub(r"\bcpu\b",c,v),f"(does_{w:08x} rights {c})",tags)
 def proof(ws,value,extra=(),decide=None,tail=leaves):
     final=value if callable(value) else (tuple(extra),value)
     return "    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in\n"+emit(ws,decide,final,tail=tail)
 
-HAND = "Blocks Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Instructions".split()
+HAND = "Blocks Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless Instructions".split()
 
 
 ROUNDS = "divide divide_words make_positive give_quotient give_clamped give_rest move_quotient move_rest"
@@ -156,22 +162,22 @@ def write_module(name, doc, bodies, pre="", uses=()):
 NAMES = {
     "Prim.Native.Nat": "suc bit_and bit_or bit_xor ℕ ◌%◌ ◌*◌ ◌+◌ ◌-◌ ◌/◌ ◌<◌ ◌^◌ ◌≤◌",
     "Arm64Ops.Run": "jump put put_v set_flags skip x",
-    "Arm64Ops.Spec": "Correct arrived by_cases encoded fetch_at step",
-    "Arm64Ops.Results": "CorrectBool CorrectFromBool CorrectLong CorrectLongShift CorrectLongTest CorrectLongUnary CorrectOverflowing CorrectUnary CorrectWidening Computes carry HoldsLong fourth is_wide_scratch long third",
+    "Arm64Ops.Spec": "Correct Holds is_scratch arrived by_cases encoded fetch_at step",
+    "Arm64Ops.Results": "CorrectBool CorrectCarryless CorrectFromBool CorrectLong CorrectLongShift CorrectLongTest CorrectLongUnary CorrectOverflowing CorrectUnary CorrectWidening Computes carry HoldsLong TwoResults fourth is_wide_scratch long third",
     "Arm64Ops.Bitwise": "shl_bits shr_bits",
-    "Arm64Ops.Values": "encoded-strict encoded-wrapping encoded_some to_bits-from_bits to_bits-lt",
+    "Arm64Ops.Values": "to_bits-lt encoded-strict encoded-wrapping encoded_some to_bits-from_bits",
     "RattleArm64.Words": "add_with_carry al cc clz_op cond_holds cs eq ge gt hi le ls lt mi msub_op ne nv pl rbit_op rev16_op rev32_op rev64_op sbfm_op sdiv_op shift_asr shift_lsl shift_lsr shift_ror sign_extend smulh_op sub_with_borrow trunc ubfm_op udiv_op umulh_op vc vs",
     "Arm64Ops.Rounds": ROUNDS,
     "RattleIntegers.Integer": "eqb_ℤ floor_div leb_ℤ ltb_ℤ magnitude modulo neg_ℤ negsuc pos ℤ ◌*ℤ◌ ◌+ℤ◌ ◌-ℤ◌ ◌/ℤ◌ ◌%ℤ◌",
     "RattleIntegers.Proofs.Modulo": "modulo-lt modulo-neg",
-    "RattleLanguage.Bits": "bytes_swapped",
-    "RattleLanguage.Operators": "bool_binary cast_value clamp saturated_value truncated_value unary_value",
+    "RattleLanguage.Bits": "bytes_swapped carryless_product",
+    "RattleLanguage.Operators": "bool_binary cast_value clamp int_wide saturated_value truncated_value unary_value",
     "RattleLanguage.Syntax": "IntTy i128 i16 i32 i64 i8 saturating strict u128 u16 u32 u64 u8 wrapping",
-    "RattleLanguage.Value": "bool fits int to_bits",
+    "RattleLanguage.Value": "Value bool fits int to_bits width",
     "std.Bool": "cond false not true xor",
     "std.List": "List [] ◌∷◌",
     "std.Option": "none some",
-    "native.Bits": "bit_and-mod-two-pow bit_or-eq-zero_iff bit_or-lt-two-pow bit_or-mod-two-pow bit_xor-mod-two-pow",
+    "native.Bits": "test_bit bit_and-mod-two-pow bit_or-eq-zero_iff bit_or-lt-two-pow bit_or-mod-two-pow bit_xor-mod-two-pow",
     "native.Bool": "eqb",
     "native.Nat": "div-le_self",
     "std.Path": "ap ap₂ refl sym ◌∙◌ ◌≡◌",
@@ -391,6 +397,6 @@ def write_operations(W, others):
     for g,bs in G.items():
         body=PRE.get(g,"")+"\n".join(bs)
         open(f"src/{g}.antt","w").write(f"-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- {DOC[g]}\n-- Written by `extract/extract.py` from the words that the emitter gave.\n\n{names_in(body)}\n{body}")
-    lib="Run Counts Bytes Instructions Spec Results Blocks Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient".split()+list(G)+others
+    lib="Run Counts Bytes Instructions Spec Results Blocks Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless".split()+list(G)+others
     open("src/Lib.antt","w").write("-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- The ARM64 backend's scalar operations, proved against the language's semantics.\n\n"+"".join(f"pub mod {m}\n" for m in lib))
 

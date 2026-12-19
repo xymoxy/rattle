@@ -621,6 +621,101 @@ def write_long(W):
     return ["Longer"]
 
 
+def piece(name, over, words, needs, gives, value, decide=None, free="is_wide_scratch", again=False):
+    """A proof about a part of an operation's words, to be put together with the others."""
+    types = "".join(f"({n} : {t}) → " for n, t in over)
+    text = f"pub {name} : {types}{'Returns' if again else 'Computes'} {words_list(words)} {free} 0\n"
+    text += f"        (λ cpu. {needs}) (λ after. {gives})\n"
+    text += f"{name} {' '.join(n for n, _ in over)} image rights cpu start code held =\n"
+    return text + proof(words, value, (), decide, done(0)) + "\n"
+
+
+def write_carryless(W):
+    out = []
+    W64 = "% 2 ^ 64"
+    for t in BITS:
+        w, ws = BITS[t], W["widening_carryless_mul", t]
+        loop = next(i for i, word in enumerate(ws) if word >> 24 == 0xF1)
+        end = next(i for i, word in enumerate(ws) if word >> 26 == 5) + 1
+        masks, loops, rest = ws[:loop], ws[loop:end], ws[end:]
+        over = [("A", "ℕ"), ("B", "ℕ")]
+        below = ("small", f"A < 2 ^ {w}")
+        ints = [("a", "ℤ"), ("b", "ℤ")]
+        s = len(masks)
+        out.append(piece(f"carryless_start_{t}", ints, masks, f"Holds {t} (x cpu 0) a × Holds {t} (x cpu 1) b",
+                        f"Adding {w} (to_bits {t} a) (to_bits {t} b) {w} after.registers.x",
+                        lambda tags: ([], f"adding_starts {w} (to_bits {t} a) (to_bits {t} b) c{s}.registers.x omega omega (omega only held.0) (omega only held.1) omega omega"),
+                        None, "is_scratch"))
+        k = f"({w} - suc n)"
+        base = ["let is_place : x c2 10 % 2 ^ 64 ≡ " + k + " = held.place in"]
+
+        def value(tags):
+            facts = base + [
+                f"let shifted : x c3 11 {W64} ≡ B / 2 ^ {k} = omega only (lsr_is (x cpu 1) (x c2 10 {W64}) {k} is_place (omega only held.few), held.second, native.Nat.div-le_self (x cpu 1 {W64}) (2 ^ {k}), ap (λ m. m / 2 ^ {k}) held.second) in",
+                f"let test = bit_test B {k} (x c4 11 {W64}) (x c4 12 {W64}) shifted refl in",
+                f"let place : x again 10 {W64} ≡ {w} - n = omega only (held.place, held.few) in",
+            ]
+            if tags[0]:
+                return facts + [f"let clear : test_bit B {k} ≡ false = grind_qf only (test, at5) in"], (
+                    f"next_clear {w} A B n cpu.registers.x again.registers.x small held clear place omega omega omega omega")
+            facts += [
+                f"let set_ : test_bit B {k} ≡ true = grind_qf only (test, at5) in",
+                f"let moved : x c7 11 {W64} ≡ A * 2 ^ {k} {W64} = omega only (lsl_is (x c6 0) (x c6 10 {W64}) {k} is_place (omega only held.few), ap (λ m. m * 2 ^ {k} {W64}) held.first) in",
+                f"let low_is : x c8 9 % 2 ^ {w} ≡ bit_xor (x cpu 9 % 2 ^ {w}) (A * 2 ^ {k} % 2 ^ {w}) ="
+                f" omega only (low_part {w} (x c7 9 {W64}) (x c7 11 {W64}), ap₂ bit_xor {{x = x c7 9 {W64} % 2 ^ {w}}} {{y = x cpu 9 % 2 ^ {w}}} {{u = x c7 11 {W64} % 2 ^ {w}}} {{v = A * 2 ^ {k} % 2 ^ {w}}} omega (omega only moved)) in",
+            ]
+            if tags[1]:
+                facts += [
+                    f"let first_one : {k} ≡ 0 = grind_qf only (is_place, at8) in",
+                    f"let none_ : A * 2 ^ {k} / 2 ^ {w} ≡ 0 = ap (λ e. A * 2 ^ e / 2 ^ {w}) first_one ∙ omega only small in",
+                    f"let high_is : x again 2 {W64} ≡ bit_xor (x cpu 2 {W64}) (A * 2 ^ {k} / 2 ^ {w}) = omega only (ap (bit_xor (x cpu 2 {W64})) none_, native.Bits.bit_xor-zero (x cpu 2 {W64})) in",
+                ]
+            else:
+                facts += [
+                    f"let later : 0 < {k} = grind_qf only (is_place, at8) in",
+                    f"let back_by : x c11 12 {W64} ≡ {w} - {k} = omega only (is_place, held.few) in",
+                    f"let over : x c12 11 {W64} ≡ A * 2 ^ {k} / 2 ^ {w} ="
+                    f" omega only (lsr_is (x c11 0) (x c11 12 {W64}) ({w} - {k}) back_by (omega only (later, held.few)), ap (λ m. m / 2 ^ ({w} - {k})) held.first,"
+                    f" native.Nat.div-le_self (x c11 0 {W64}) (2 ^ ({w} - {k})), raised A {k} {w} (omega only held.few)) in",
+                    f"let high_is : x again 2 {W64} ≡ bit_xor (x cpu 2 {W64}) (A * 2 ^ {k} / 2 ^ {w}) ="
+                    f" omega only (ap (bit_xor (x cpu 2 {W64})) over, native.Bits.bit_xor-lt-two-pow 64 (x cpu 2 {W64}) (x c12 11 {W64}) omega omega) in",
+                ]
+            return facts, (f"next_set {w} A B n cpu.registers.x again.registers.x small held set_ place omega omega"
+                           " (omega only low_is) high_is")
+
+        def decide(i, c):
+            if i == 1:
+                return ["let more_ : cond_holds cs c1.registers.nzcv ≡ false = grind_qf only (held.place, held.few) in"], "more_", "stay"
+            return [], "split", f"at{i}"
+        out.append(piece(f"carryless_round_{t}", over + [below, ("n", "ℕ")], loops, f"Adding {w} A B (suc n) cpu.registers.x",
+                        f"Adding {w} A B n after.registers.x", value, decide, "is_scratch", True))
+        product = f"carryless_product {2 * w} A B"
+        out.append(piece(f"carryless_leaves_{t}", over, loops, f"Adding {w} A B 0 cpu.registers.x", f"Adding {w} A B 0 after.registers.x",
+                        lambda tags: ([], f"record {{ few = held.few; place = held.place; first = held.first; second = held.second; low = held.low; high = held.high }}"),
+                        lambda i, c: (["let over_ : cond_holds cs c1.registers.nzcv ≡ true = grind_qf only held.place in"], "over_"), "is_scratch"))
+        P = f"(carryless_product (2 * {w}) (to_bits {t} a) (to_bits {t} b % 2 ^ ({w} - 0)))"
+        whole = [
+            f"let whole : {P} ≡ carryless_product (2 * width {t}) (to_bits {t} a) (to_bits {t} b) = ap (carryless_product (2 * {w}) (to_bits {t} a)) (omega only (to_bits-lt {t} b)) in",
+            f"let results = half_results {t} (pos (carryless_product (2 * width {t}) (to_bits {t} a) (to_bits {t} b))) first second gives in",
+        ]
+        results = [("a", "ℤ"), ("b", "ℤ"), ("first", "Value"), ("second", "Value"),
+                   ("gives", f"int_wide S.widening_carryless_mul {t} a b [] ≡ some [ first, second ]")]
+        out.append(piece(f"carryless_end_{t}", results, rest, f"Adding {w} (to_bits {t} a) (to_bits {t} b) 0 cpu.registers.x", "TwoResults first second after",
+                        lambda tags: (whole, "(omega only (held.low, ap (λ p. p % 2 ^ " + str(w) + ") whole, results.0), omega only (held.high, ap (λ p. p / 2 ^ " + str(w) + ") whole, results.1))"),
+                        None, "is_scratch"))
+        n = f"widening_carryless_mul_{t}"
+        out.append(f"""pub {n} : CorrectCarryless {t} {words_list(ws)}
+{n} a b first second fit_a fit_b gives =
+    one_then {words_list(masks)} {words_list(loops + rest)} (carryless_start_{t} a b)
+      (one_then {words_list(loops)} {words_list(rest)}
+        (around {words_list(loops)} (Adding {w} (to_bits {t} a) (to_bits {t} b))
+          (carryless_round_{t} (to_bits {t} a) (to_bits {t} b) (to_bits-lt {t} a)) (carryless_leaves_{t} (to_bits {t} a) (to_bits {t} b)) {w})
+        (carryless_end_{t} a b first second gives))
+""")
+    write_module("CarrylessProducts", "Products without carries.", out, uses=["RattleLanguage.Syntax as S"])
+    return ["CarrylessProducts"]
+
+
 def write_division(W):
     """The loop of the 128-bit division, which is the same for each operation that divides."""
     ws = W["div:strict", "u128"]
@@ -683,13 +778,8 @@ def write_division(W):
         return facts + rest, ends
     out = []
 
-    def block(name, over, words, needs, gives, value, decide=None):
-        """A proof about a part of an operation's words, to be put together with the others."""
-        types = "".join(f"({n} : {t}) → " for n, t in over)
-        text = f"pub {name} : {types}Computes {words_list(words)} is_wide_scratch 0\n"
-        text += f"        (λ cpu. {needs}) (λ after. {gives})\n"
-        text += f"{name} {' '.join(n for n, _ in over)} image rights cpu start code held =\n"
-        out.append(text + proof(words, value, (), decide, done(0)) + "\n")
+    def block(*of):
+        out.append(piece(*of))
 
     split = lambda i, c: ([], "split", f"at{i}")
     numbers = [("N", "ℕ"), ("D", "ℕ"), ("signs", "ℕ"), ("small", "N < 2 ^ 128"), ("divides", "0 < D")]
@@ -816,4 +906,4 @@ divide N D signs small divides =
 
 
 def write_more(words):
-    return write_unary(words) + write_bools(words) + write_casts(words) + write_two_results(words) + write_division(words) + write_long(words)
+    return write_unary(words) + write_bools(words) + write_casts(words) + write_two_results(words) + write_carryless(words) + write_division(words) + write_long(words)

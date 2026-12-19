@@ -12,7 +12,7 @@ from RattleArm64.Words use trunc
 from RattleFunction.Processor use Cpu, Image, Rights
 from RattleIntegers.Integer use modulo, pos, ℤ
 from RattleLanguage.Operators use int_binary, int_wide, unary_value
-from RattleLanguage.Syntax use BinaryOp, IntTy, UnaryOp, WideOp, i128, u128, widening_mul
+from RattleLanguage.Syntax use BinaryOp, IntTy, UnaryOp, WideOp, i128, u128, widening_carryless_mul, widening_mul
 from RattleLanguage.Value use Value, bool, fits, int, to_bits
 from native.Bool use leb
 from native.List use length
@@ -186,3 +186,14 @@ CorrectLongShift op ty words =
     → Computes words is_wide_scratch 0
         (λ cpu. HoldsLong ty (x cpu 0) (x cpu 1) a × HoldsAmount right (x cpu 2) b)
         (LongResult v)
+
+-- The two halves of a product without carries.
+abbrev pub CorrectCarryless : IntTy → List ℕ → Type 0
+CorrectCarryless ty words =
+    (a b : ℤ) (first second : Value)
+    → fits ty a ≡ true
+    → fits ty b ≡ true
+    → int_wide widening_carryless_mul ty a b [] ≡ some [ first, second ]
+    → Computes words is_scratch 0
+        (λ cpu. Holds ty (x cpu 0) a × Holds ty (x cpu 1) b)
+        (TwoResults first second)

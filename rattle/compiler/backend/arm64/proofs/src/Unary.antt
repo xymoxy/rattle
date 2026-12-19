@@ -12,7 +12,7 @@ from Arm64Ops.Order use compared
 from Arm64Ops.Results use CorrectUnary
 from Arm64Ops.Run use jump, put, set_flags, skip, x
 from Arm64Ops.Spec use arrived, by_cases, fetch_at, step
-from Arm64Ops.Values use encoded-strict, encoded-wrapping, encoded_some, to_bits-lt
+from Arm64Ops.Values use to_bits-lt, encoded-strict, encoded-wrapping, encoded_some
 from Arm64Ops.Wide use clamp_fits
 from Prim.Native.Nat use bit_and, bit_or, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
 from RattleArm64.Words use cond_holds, ge, ls, ne, rev16_op, rev32_op, rev64_op, sign_extend, sub_with_borrow, trunc, ubfm_op

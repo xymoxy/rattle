@@ -1,0 +1,225 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A product without carries, as the loop makes it: for each bit of one number, the other one is put in
+-- by exclusive or.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.OneOperand use from_places-lt
+from Arm64Ops.Spec use by_cases
+from RattleLanguage.Bits use bit_at, carryless_product, count_places, from_places
+from native.Bits use digit_laws, eq_of_test_bit-eq, mul-two-pow-bit_or, test_bit, test_bit-mod-two-pow, test_bit_def, two-pow-pos, zero-test_bit
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, beq, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev is_odd : (count : ℕ) → (ℕ → Bool) → Bool
+is_odd count test = eqb (count_places count test % 2) 1
+
+same_count : (count : ℕ) (one two : ℕ → Bool) → ((i : ℕ) → i < count → one i ≡ two i)
+    → count_places count one ≡ count_places count two
+same_count zero one two same = refl
+same_count (suc count) one two same =
+    ap₂ (λ t n. cond t 1 0 + n) (same count omega) (same_count count one two λ i inside. same i (omega only inside))
+
+odd_of_both : (count : ℕ) (one two : ℕ → Bool)
+    → is_odd count (λ i. not (beq (one i) (two i))) ≡ not (beq (is_odd count one) (is_odd count two))
+odd_of_both zero one two = refl
+odd_of_both (suc count) one two = grind_qf only (odd_of_both count one two)
+
+only_one : (count at : ℕ) (c : Bool) → count_places count (λ i. eqb i at && c) ≡ cond (ltb at count && c) 1 0
+only_one zero at c = grind_qf
+only_one (suc count) at c = grind_qf only (only_one count at c)
+
+parity : (a b place : ℕ) → Bool
+parity a b place = is_odd (place + 1) (λ i. bit_at a i && bit_at b (place - i))
+
+one_more_bit : (a b k place : ℕ)
+    → parity a (b % 2 ^ suc k) place
+      ≡ not (beq (parity a (b % 2 ^ k) place) (leb k place && test_bit b k && test_bit a (place - k)))
+unfolding parity
+one_more_bit a b k place =
+    let c = test_bit b k && test_bit a (place - k) in
+    let one : ℕ → Bool = λ i. bit_at a i && bit_at (b % 2 ^ k) (place - i) in
+    let two : ℕ → Bool = λ i. eqb i (place - k) && (leb k place && c) in
+    ap (λ n. eqb (n % 2) 1) (same_count (place + 1) (λ i. bit_at a i && bit_at (b % 2 ^ suc k) (place - i)) (λ i. not (beq (one i) (two i)))
+      (λ i inside. at i inside))
+    ∙ odd_of_both (place + 1) one two
+    ∙ ap (λ n. not (beq (is_odd (place + 1) one) (eqb (n % 2) 1))) (only_one (place + 1) (place - k) (leb k place && c))
+    ∙ grind_qf
+  where
+    at : (i : ℕ) → i < place + 1
+        → (bit_at a i && bit_at (b % 2 ^ suc k) (place - i))
+          ≡ not (beq (bit_at a i && bit_at (b % 2 ^ k) (place - i))
+              (eqb i (place - k) && (leb k place && (test_bit b k && test_bit a (place - k)))))
+    at i inside = by_cases (eqb i (place - k) && leb k place)
+      (λ is.
+        let here : i ≡ place - k = grind_qf only is in
+        let there : place - i ≡ k = grind_qf only (is, inside) in
+        rw (← test_bit_def a i, ← test_bit_def (b % 2 ^ suc k) (place - i), ← test_bit_def (b % 2 ^ k) (place - i), there, ← here)
+          (grind_qf only (is, test_bit-mod-two-pow k b k, test_bit-mod-two-pow (suc k) b k)))
+      (λ is_not.
+        rw (← test_bit_def a i, ← test_bit_def (b % 2 ^ suc k) (place - i), ← test_bit_def (b % 2 ^ k) (place - i))
+          (grind_qf only (is_not, inside, test_bit-mod-two-pow k b (place - i), test_bit-mod-two-pow (suc k) b (place - i))))
+
+below_is : (count n : ℕ) → n < 2 ^ count → test_bit n count ≡ false
+below_is count n small = native.Bits.test_bit_of_lt-two-pow count n count small omega
+
+high_place : (c : Bool) (i : ℕ) → eqb i 0 ≡ false → test_bit (cond c 1 0) i ≡ false
+high_place true i some = native.Bits.test_bit_of_lt-two-pow 1 1 i omega (grind_qf only some)
+high_place false i some = zero-test_bit i
+
+top_bit : (count : ℕ) (c : Bool) → ((leb count count && cond c (eqb 0 0) false) || false) ≡ (ltb count (suc count) && c)
+top_bit count true = grind_qf
+top_bit count false = grind_qf
+
+bit_of_places : (count place : ℕ) (is_set : ℕ → Bool) → test_bit (from_places count is_set) place ≡ (ltb place count && is_set place)
+bit_of_places zero place is_set = grind_qf only (zero-test_bit place)
+bit_of_places (suc count) place is_set =
+    let rest = from_places count is_set in
+    let below = bit_of_places count place is_set in
+    let small = from_places-lt count is_set in
+    let joined : cond (is_set count) (2 ^ count) 0 + rest ≡ bit_or (cond (is_set count) 1 0 * 2 ^ count) rest =
+      ap (λ n. n + rest) (grind_qf) ∙ sym (mul-two-pow-bit_or count (cond (is_set count) 1 0) rest small) in
+    let one_bit = test_bit_def (cond (is_set count) 1 0) 0 in
+    ap (λ n. test_bit n place) joined
+    ∙ simp digit_laws (by_cases (eqb place count)
+        (λ is. let same : place ≡ count = grind_qf only is in
+          rw (same, below_is count rest small, native.Nat.sub_self count) (top_bit count (is_set count)))
+        (λ is_not. grind_qf only (is_not, below, high_place (is_set count) (place - count))))
+
+product_bit : (count a b place : ℕ) → test_bit (carryless_product count a b) place ≡ (ltb place count && parity a b place)
+unfolding parity
+product_bit count a b place = bit_of_places count place (λ p. is_odd (p + 1) (λ i. bit_at a i && bit_at b (p - i)))
+
+added : (a k place : ℕ) (c : Bool) → test_bit (cond c (a * 2 ^ k) 0) place ≡ (leb k place && (c && test_bit a (place - k)))
+added a k place true = native.Bits.test_bit-mul-two-pow k a place
+added a k place false = zero-test_bit place ∙ grind_qf
+
+-- What is added has no bit past the product's own.
+no_more : (count w a k place : ℕ) → a < 2 ^ w → w + k ≤ count → ltb place count ≡ false → k ≤ place
+    → test_bit a (place - k) ≡ false
+no_more count w a k place small room past above =
+    native.Bits.test_bit_of_lt-two-pow w a (place - k) small (omega only (room, past_is, above))
+  where
+    past_is : count ≤ place
+    past_is = grind_qf only past
+
+pub product_step : (count w a b k : ℕ) → a < 2 ^ w → w + k ≤ count
+    → carryless_product count a (b % 2 ^ suc k)
+      ≡ bit_xor (carryless_product count a (b % 2 ^ k)) (cond (test_bit b k) (a * 2 ^ k) 0)
+product_step count w a b k small room = eq_of_test_bit-eq _ _ λ place.
+    let left = product_bit count a (b % 2 ^ suc k) place in
+    let step = one_more_bit a b k place in
+    let before = product_bit count a (b % 2 ^ k) place in
+    let more = added a k place (test_bit b k) in
+    let both = native.Bits.test_bit-bit_xor (carryless_product count a (b % 2 ^ k)) (cond (test_bit b k) (a * 2 ^ k) 0) place in
+    by_cases (ltb place count)
+      (λ is. grind_qf only (left, step, before, more, both, is))
+      (λ is_not. by_cases (leb k place)
+        (λ above. grind_qf only (left, before, more, both, is_not, no_more count w a k place small room is_not (grind_qf only above)))
+        (λ under. grind_qf only (left, before, more, both, is_not, under)))
+
+nothing : (a place : ℕ) (n : ℕ) → n ≡ 0 → parity a n place ≡ false
+unfolding parity
+nothing a place n none_ =
+    ap (λ m. eqb (m % 2) 1)
+      (same_count (place + 1) (λ i. bit_at a i && bit_at n (place - i)) (λ i. eqb i 0 && false)
+        (λ i inside. rw (none_, ← test_bit_def 0 (place - i), zero-test_bit (place - i)) grind_qf)
+      ∙ only_one (place + 1) 0 false)
+    ∙ grind_qf
+
+pub product_start : (count a b : ℕ) → carryless_product count a (b % 2 ^ 0) ≡ 0
+product_start count a b = eq_of_test_bit-eq _ _ λ place.
+    product_bit count a (b % 2 ^ 0) place ∙ ap (λ c. ltb place count && c) (nothing a place (b % 2 ^ 0) omega)
+    ∙ grind_qf only (zero-test_bit place)
+
+-- ---- The loop, with `n` of the `w` places left
+
+pub record Adding (w A B n : ℕ) (registers : ℕ → ℕ) : Type 0 where
+  pub few : n ≤ w
+  pub place : registers 10 % 2 ^ 64 ≡ w - n
+  pub first : registers 0 % 2 ^ 64 ≡ A
+  pub second : registers 1 % 2 ^ 64 ≡ B
+  pub low : registers 9 % 2 ^ w ≡ carryless_product (2 * w) A (B % 2 ^ (w - n)) % 2 ^ w
+  pub high : registers 2 % 2 ^ 64 ≡ carryless_product (2 * w) A (B % 2 ^ (w - n)) / 2 ^ w
+
+-- What a round does to the product so far, as its two words.
+pub round_parts : (w A B n : ℕ) → A < 2 ^ w → suc n ≤ w
+    → let k = w - suc n in
+      let P = carryless_product (2 * w) A (B % 2 ^ k) in
+      let Q = carryless_product (2 * w) A (B % 2 ^ (w - n)) in
+      (test_bit B k ≡ false → Q ≡ P)
+      × (test_bit B k ≡ true → (Q % 2 ^ w ≡ bit_xor (P % 2 ^ w) (A * 2 ^ k % 2 ^ w)) × (Q / 2 ^ w ≡ bit_xor (P / 2 ^ w) (A * 2 ^ k / 2 ^ w)))
+round_parts w A B n small few =
+    let k = w - suc n in
+    let P = carryless_product (2 * w) A (B % 2 ^ k) in
+    let step = ap (λ j. carryless_product (2 * w) A (B % 2 ^ j)) {x = w - n} {y = suc k} (omega only few)
+      ∙ product_step (2 * w) w A B k small (omega only few) in
+    ( λ is. step ∙ ap (λ c. bit_xor P (cond c (A * 2 ^ k) 0)) is ∙ native.Bits.bit_xor-zero P,
+      λ is.
+        let whole = step ∙ ap (λ c. bit_xor P (cond c (A * 2 ^ k) 0)) is in
+        ( ap (λ q. q % 2 ^ w) whole ∙ native.Bits.bit_xor-mod-two-pow w P (A * 2 ^ k),
+          ap (λ q. q / 2 ^ w) whole ∙ native.Bits.bit_xor-div-two-pow w P (A * 2 ^ k) ) )
+
+pub bit_test : (B k t one : ℕ) → t ≡ B / 2 ^ k → one ≡ 1 → eqb (bit_and t one % 2 ^ 64 % 2 ^ 64) 0 ≡ not (test_bit B k)
+bit_test B k t one is is_one =
+    let low = native.Bits.bit_and-one (B / 2 ^ k) in
+    rw (is, is_one, low, test_bit_def B k, test_bit_def (B / 2 ^ k) 0)
+      (grind_qf only (ap (λ n. eqb (n % 2) 1) (native.Nat.div-one (B / 2 ^ k))))
+
+pub raised : (A k w : ℕ) → k ≤ w → A * 2 ^ k / 2 ^ w ≡ A / 2 ^ (w - k)
+raised A k w few =
+    ap (λ p. A * 2 ^ k / p) (ap (λ e. 2 ^ e) {x = w} {y = w - k + k} (omega only few) ∙ native.Nat.pow-add 2 (w - k) k)
+    ∙ native.Nat.mul-div-mul_right A (2 ^ (w - k)) (two-pow-pos k)
+
+pub next_clear : (w A B n : ℕ) (before after : ℕ → ℕ) → A < 2 ^ w → Adding w A B (suc n) before
+    → test_bit B (w - suc n) ≡ false
+    → after 10 % 2 ^ 64 ≡ w - n → after 0 % 2 ^ 64 ≡ before 0 % 2 ^ 64 → after 1 % 2 ^ 64 ≡ before 1 % 2 ^ 64
+    → after 9 % 2 ^ w ≡ before 9 % 2 ^ w → after 2 % 2 ^ 64 ≡ before 2 % 2 ^ 64
+    → Adding w A B n after
+next_clear w A B n before after small held is place one two low high =
+    let same = (round_parts w A B n small held.few).0 is in
+    record {
+      few = omega only held.few;
+      place = place;
+      first = one ∙ held.first;
+      second = two ∙ held.second;
+      low = low ∙ held.low ∙ ap (λ p. p % 2 ^ w) (sym same);
+      high = high ∙ held.high ∙ ap (λ p. p / 2 ^ w) (sym same);
+    }
+
+pub next_set : (w A B n : ℕ) (before after : ℕ → ℕ) → A < 2 ^ w → Adding w A B (suc n) before
+    → test_bit B (w - suc n) ≡ true
+    → after 10 % 2 ^ 64 ≡ w - n → after 0 % 2 ^ 64 ≡ before 0 % 2 ^ 64 → after 1 % 2 ^ 64 ≡ before 1 % 2 ^ 64
+    → after 9 % 2 ^ w ≡ bit_xor (before 9 % 2 ^ w) (A * 2 ^ (w - suc n) % 2 ^ w)
+    → after 2 % 2 ^ 64 ≡ bit_xor (before 2 % 2 ^ 64) (A * 2 ^ (w - suc n) / 2 ^ w)
+    → Adding w A B n after
+next_set w A B n before after small held is place one two low high =
+    let parts = (round_parts w A B n small held.few).1 is in
+    record {
+      few = omega only held.few;
+      place = place;
+      first = one ∙ held.first;
+      second = two ∙ held.second;
+      low = low ∙ ap (λ p. bit_xor p (A * 2 ^ (w - suc n) % 2 ^ w)) held.low ∙ sym parts.0;
+      high = high ∙ ap (λ p. bit_xor p (A * 2 ^ (w - suc n) / 2 ^ w)) held.high ∙ sym parts.1;
+    }
+
+pub adding_starts : (w A B : ℕ) (registers : ℕ → ℕ) → 0 < 2 ^ w
+    → registers 10 % 2 ^ 64 ≡ 0 → registers 0 % 2 ^ 64 ≡ A → registers 1 % 2 ^ 64 ≡ B
+    → registers 9 % 2 ^ w ≡ 0 → registers 2 % 2 ^ 64 ≡ 0
+    → Adding w A B w registers
+adding_starts w A B registers some place first second low high =
+    let none_ = ap (λ k. carryless_product (2 * w) A (B % 2 ^ k)) {x = w - w} {y = 0} omega ∙ product_start (2 * w) A B in
+    record {
+      few = omega;
+      place = place ∙ omega;
+      first = first;
+      second = second;
+      low = low ∙ sym (ap (λ p. p % 2 ^ w) none_ ∙ native.Nat.zero-mod (2 ^ w));
+      high = high ∙ sym (ap (λ p. p / 2 ^ w) none_ ∙ native.Nat.zero-div (2 ^ w));
+    }
+
+pub low_part : (w m n : ℕ) → bit_xor m n % 2 ^ w ≡ bit_xor (m % 2 ^ w) (n % 2 ^ w)
+low_part w m n = native.Bits.bit_xor-mod-two-pow w m n
