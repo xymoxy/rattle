@@ -60,9 +60,8 @@ UNFOLDS = {"clz": "unfolding leading\n", "rbit": "unfolding mirrored\n"}
 # What these compute is written as the model writes it.
 BY_MODEL = set("rbit clz rev64 fmov_to_v fmov_to_x scvtf ucvtf fcvtzs fcvtzu fcmp fabs fneg fsqrt fcvt frint".split())
 
-# The language gives `shl` and `shr` no saturating form, and the backend gets `div:saturating` wrong
-# at MIN / -1, which no source program can ask for.
-LEFT_OUT = {"shl:saturating", "shr:saturating", "div:saturating"}
+# The language gives `shl` and `shr` no saturating form.
+LEFT_OUT = {"shl:saturating", "shr:saturating"}
 
 
 def write_instructions(words):
@@ -93,6 +92,10 @@ def done(vectors):
         for k in "memory sp fpcr fpsr tpidrro exclusive".split(): s+=f"      same_{k} = refl;\n"
         return s+"    })"
     return tail
+class Tag(int):
+    """Whether a branch was taken, and what the proof calls that fact."""
+def tag(taken,name):
+    t=Tag(taken); t.name=name; return t
 def emit(ws,decide,final,i=0,tags=(),tail=leaves):
     """The rest of a proof, from the state before instruction i, which is called c<i>."""
     c=f"c{i}" if i else "cpu"
@@ -113,14 +116,14 @@ def emit(ws,decide,final,i=0,tags=(),tail=leaves):
         pre="".join(f"    {e}\n" for e in d[0])
         if d[1]=="split":
             n=d[2] if len(d)>2 else "taken"
-            return pre+f"    by_cases {test} (λ {n}.\n{arm(True,n,tags+(True,))}) (λ {n}.\n{arm(False,n,tags+(False,))})"
+            return pre+f"    by_cases {test} (λ {n}.\n{arm(True,n,tags+(tag(True,n),))}) (λ {n}.\n{arm(False,n,tags+(tag(False,n),))})"
         return pre+arm(True,d[1],tags)
     return go(i+1,re.sub(r"\bcpu\b",c,v),f"(does_{w:08x} rights {c})",tags)
 def proof(ws,value,extra=(),decide=None,tail=leaves):
     final=value if callable(value) else (tuple(extra),value)
     return "    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in\n"+emit(ws,decide,final,tail=tail)
 
-HAND = "Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Instructions".split()
+HAND = "Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long Instructions".split()
 
 
 def write_module(name, doc, bodies, pre="", uses=()):
@@ -151,7 +154,7 @@ NAMES = {
     "Prim.Native.Nat": "bit_and bit_or bit_xor ℕ ◌%◌ ◌*◌ ◌+◌ ◌-◌ ◌/◌ ◌<◌ ◌^◌",
     "Arm64Ops.Run": "jump put put_v set_flags skip x",
     "Arm64Ops.Spec": "Correct arrived by_cases encoded fetch_at step",
-    "Arm64Ops.Results": "CorrectBool CorrectFromBool CorrectOverflowing CorrectUnary CorrectWidening carry fourth third",
+    "Arm64Ops.Results": "CorrectBool CorrectFromBool CorrectLong CorrectLongShift CorrectLongTest CorrectLongUnary CorrectOverflowing CorrectUnary CorrectWidening carry fourth third",
     "Arm64Ops.Values": "encoded-strict encoded-wrapping encoded_some to_bits-from_bits to_bits-lt",
     "RattleArm64.Words": "add_with_carry al cc clz_op cond_holds cs eq ge gt hi le ls lt mi msub_op ne nv pl rbit_op rev16_op rev32_op rev64_op sbfm_op sdiv_op shift_asr shift_lsl shift_lsr shift_ror sign_extend smulh_op sub_with_borrow trunc ubfm_op udiv_op umulh_op vc vs",
     "RattleIntegers.Integer": "eqb_ℤ floor_div leb_ℤ ltb_ℤ magnitude modulo neg_ℤ negsuc pos ℤ ◌*ℤ◌ ◌+ℤ◌ ◌-ℤ◌ ◌/ℤ◌ ◌%ℤ◌",
@@ -261,6 +264,26 @@ def write_operations(W, others):
             if m!="saturating":
                 def dec(i,cn,t=t,m=m): return (opnds(t,c)+[f"let nonzero = divisor {m} {t} a b v gives in"],f"(ap (λ n. not (eqb n 0)) hn ∙ nonzero_{big} b {fb} nonzero)")
                 add("Division",mk(f"div:{m}",t,f"fold_{w} _ _ (ap₂ (λ m n. {fn} 64 m n % 2 ^ {w}) hm hn ∙ ap (λ n. n % 2 ^ {w}) ({lm} a b {fa} {fb} nonzero) ∙ low_word_{w} (a /ℤ b) ∙ sym (encoded-{m} {t} (a /ℤ b) v (quotient_result {m} {t} a b v gives)))",[],False,dec))
+            else:
+                def dec(i,cn,t=t,m=m): return (opnds(t,c)+[f"let nonzero = divisor {m} {t} a b v gives in"],f"(ap (λ n. not (eqb n 0)) hn ∙ nonzero_{big} b {fb} nonzero)")
+                ends=f"ap encoded_some (quotient_result {m} {t} a b v gives)"
+                quot=f"ap₂ ({fn} 64) hm hn ∙ {lm} a b {fa} {fb} nonzero"
+                if sg:
+                    ws=W[f"div:{m}",t]; at=[desc(q)[0] for q in ws].index("sdivv")+1; r=9 if w==64 else 0
+                    ex=[f"let quot : x c{at} {r} % 2 ^ 64 ≡ word_of (a /ℤ b) = reduced ({quot}) in"]
+                    law=f"saturated_quotient_{t}"
+                    if w==64:
+                        m_,n_,q_=f"(x {c} 0 % 2 ^ 64)",f"(x {c} 1 % 2 ^ 64)",f"(x c{at} 9 % 2 ^ 64)"
+                        ex+=[f"let both : x c{at+1} 10 % 2 ^ 64 ≡ bit_and {m_} {n_} = omega only (bit_and-le_left {m_} {n_}) in",
+                             f"let all = ap (λ k. bit_and k {q_}) both in",
+                             f"let top : x c{at+3} 10 % 2 ^ 64 ≡ bit_and (bit_and {m_} {n_}) {q_} / 2 ^ 63 = omega only (all, bit_and-le_left (bit_and {m_} {n_}) {q_}, bit_and-le_left {m_} {n_}) in"]
+                        value=f"omega only (top, {law} {m_} {n_} {q_} a b hm hn quot fit_a fit_b ∙ {ends})"
+                    else:
+                        ex.append(f"let limited = {law} (x c{at} 0 % 2 ^ 64) a b fit_a quot ∙ {ends} in")
+                        value="grind_qf only limited"
+                else:
+                    ex=[]; value=f"fold_{w} _ _ (ap (λ n. n % 2 ^ {w}) ({quot}) ∙ low_word_{w} (a /ℤ b) ∙ sym (clamp_fits {t} (a /ℤ b) (quotient_fits_{t} a b fit_a fit_b)) ∙ {ends})"
+                add("Division",mk(f"div:{m}",t,value,ex,False,dec))
             def dec(i,cn,t=t,m=m): return (opnds(t,c)+[f"let result = rem_result {m} {t} a b v gives in"],f"(ap (λ n. not (eqb n 0)) hn ∙ nonzero_{big} b {fb} result.0)")
             ex=[f"let quot : {fn} 64 (x {c} 0 % 2 ^ 64) (x {c} 1 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64 ≡ word_of (a /ℤ b) = reduced (ap₂ ({fn} 64) hm hn ∙ {lm} a b {fa} {fb} result.0) in",
                 f"let whole = ap₂ (λ q n. msub_op 64 q n (x {c} 0 % 2 ^ 64)) quot hn ∙ ap (λ m. msub_op 64 (word_of (a /ℤ b)) (word_of b) m) hm ∙ msub_word a b (a /ℤ b) ∙ ap word_of (sym (remainder a b)) in"]
@@ -341,18 +364,18 @@ def write_operations(W, others):
     PRE["Saturation"]=sat
     DOC={"Arithmetic":"Addition, subtraction and multiplication, strict and wrapping.","Logic":"The bitwise operations.","Comparison":"Comparisons, whose result is a `bool` or an `i8`.","Choose":"Minimum and maximum.","Shifts":"Shifts, by an amount of any integer type.","Saturation":"Saturating addition, subtraction and multiplication.","Rotation":"Rotations, by an amount of any integer type.","Division":"Division and remainder. A division by zero, which these rule out, jumps to the panic routine."}
     NAMES={
-    "Prim.Native.Nat":"bit_and bit_or bit_xor ℕ ◌%◌ ◌*◌ ◌+◌ ◌-◌ ◌<◌ ◌^◌",
+    "Prim.Native.Nat":"bit_and bit_or bit_xor ℕ ◌%◌ ◌*◌ ◌+◌ ◌-◌ ◌/◌ ◌<◌ ◌^◌",
     "Arm64Ops.Bitwise":"amount_8 amount_16 amount_32 amount_64 and_bits asr_word nand_bits or_bits shl_bits shr_bits xor_bits",
     "Arm64Ops.Choice":"greatest least",
     "Arm64Ops.Run":"jump put set_flags skip x","Arm64Ops.Spec":"Correct arrived by_cases encoded fetch_at step",
-    "Arm64Ops.Values":"difference_bits encoded-strict encoded-wrapping encoded_some product_bits sum_bits to_bits-lt","native.Bits":"bit_and-two-pow-sub-one bit_or_comm",
+    "Arm64Ops.Values":"difference_bits encoded-strict encoded-wrapping encoded_some product_bits sum_bits to_bits-lt","native.Bits":"bit_and-le_left bit_and-two-pow-sub-one bit_or_comm",
     "RattleArm64.Words":"add_with_carry al cc mi nv pl vc vs cond_holds cs eq ge gt hi le ls lt ne msub_op sdiv_op udiv_op umulh_op sbfm_op smulh_op ubfm_op shift_asr shift_lsl shift_lsr shift_ror sign_extend sub_with_borrow trunc",
     "RattleIntegers.Integer":"eqb_ℤ floor_div leb_ℤ ltb_ℤ modulo negsuc pos ℤ ◌*ℤ◌ ◌+ℤ◌ ◌-ℤ◌ ◌/ℤ◌ ◌%ℤ◌",
     "RattleIntegers.Proofs.Modulo":"modulo-lt","RattleLanguage.Syntax":"IntTy i16 i32 i64 i8 saturating strict u16 u32 u64 u8 wrapping",
     "RattleLanguage.Value":"fits to_bits","native.Nat":"mul-mod","std.Bool":"cond false not true","std.List":"[] ◌∷◌","std.Option":"some","native.Bool":"eqb","std.Path":"ap ap₂ refl sym ◌∙◌ ◌≡◌"}
     def names_in(body):
         toks=set(re.findall(r"[^\s(){}\[\],;]+",body)); out=[]
-        for f_,pre in (("src/Facts.antt","Arm64Ops.Facts"),("src/Wide.antt","Arm64Ops.Wide"),("src/High.antt","Arm64Ops.High"),("src/Rotate.antt","Arm64Ops.Rotate"),("src/Order.antt","Arm64Ops.Order"),("src/Instructions.antt","Arm64Ops.Instructions")):
+        for f_,pre in (("src/Facts.antt","Arm64Ops.Facts"),("src/Wide.antt","Arm64Ops.Wide"),("src/High.antt","Arm64Ops.High"),("src/Rotate.antt","Arm64Ops.Rotate"),("src/Order.antt","Arm64Ops.Order"),("src/Quotients.antt","Arm64Ops.Quotients"),("src/Instructions.antt","Arm64Ops.Instructions")):
             NAMES[pre]=" ".join(re.findall(r"^ *(?:abbrev |unfoldable )?pub ([^\s:]+) :",open(f_).read(),re.M))
         for mod_,ns in sorted(NAMES.items()):
             u=[n for n in ns.split() if (n in toks) or ("◌" in n and n.strip("◌") in toks and not(n=="◌∷◌"))]
@@ -362,6 +385,6 @@ def write_operations(W, others):
     for g,bs in G.items():
         body=PRE.get(g,"")+"\n".join(bs)
         open(f"src/{g}.antt","w").write(f"-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- {DOC[g]}\n-- Written by `extract/extract.py` from the words that the emitter gave.\n\n{names_in(body)}\n{body}")
-    lib="Run Counts Bytes Instructions Spec Results Values Order Bitwise Choice Facts Wide High Rotate OneOperand Narrowing TwoResults".split()+list(G)+others
+    lib="Run Counts Bytes Instructions Spec Results Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long".split()+list(G)+others
     open("src/Lib.antt","w").write("-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- The ARM64 backend's scalar operations, proved against the language's semantics.\n\n"+"".join(f"pub mod {m}\n" for m in lib))
 

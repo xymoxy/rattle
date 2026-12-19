@@ -1,0 +1,133 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Saturating division, which overflows only at the least number by -1.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Order use compared, word_of, word_of-lt
+from Arm64Ops.Spec use encoded
+from Arm64Ops.Values use encoded_some
+from Arm64Ops.Wide use quotient_result
+from RattleArm64.Words use cond_holds, gt
+from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, magnitude, negative, negsuc, pos, ℤ, ◌/ℤ◌
+from RattleLanguage.Operators use clamp, quotient
+from RattleLanguage.Syntax use i16, i32, i64, i8, saturating, u16, u32, u64, u8
+from RattleLanguage.Value use Value, fits, to_bits
+from native.Bits use bit_and-div-two-pow, bit_and-le_left
+from native.Bool use eqb
+from native.Nat use div-le_self
+from std.Bool use Bool, cond, false, not, true, xor, ◌&&◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- The sign bit of `bit_and`.
+two_bits : (m n : ℕ) → m < 2 → n < 2 → bit_and m n ≡ m * n
+two_bits zero zero _ _ = refl
+two_bits zero (suc zero) _ _ = refl
+two_bits (suc zero) zero _ _ = refl
+two_bits (suc zero) (suc zero) _ _ = refl
+two_bits (suc (suc _)) _ big _ = absurd (omega only big)
+two_bits _ (suc (suc _)) _ big = absurd (omega only big)
+
+pub top_and : (m n : ℕ) → m < 2 ^ 64 → n < 2 ^ 64 → bit_and m n / 2 ^ 63 ≡ m / 2 ^ 63 * (n / 2 ^ 63)
+top_and m n hm hn = bit_and-div-two-pow 63 m n ∙ two_bits (m / 2 ^ 63) (n / 2 ^ 63) (omega only hm) (omega only hn)
+
+pub quotient_fits_u8 : (a b : ℤ) → fits u8 a ≡ true → fits u8 b ≡ true → fits u8 (a /ℤ b) ≡ true
+quotient_fits_u8 (pos a) (pos b) fit_a fit_b = grind_qf only (fit_a, div-le_self a b)
+quotient_fits_u8 (pos a) (negsuc b) fit_a fit_b = absurd (std.Bool.false≢true (grind_qf only fit_b))
+quotient_fits_u8 (negsuc a) b fit_a fit_b = absurd (std.Bool.false≢true (grind_qf only fit_a))
+
+pub quotient_fits_u16 : (a b : ℤ) → fits u16 a ≡ true → fits u16 b ≡ true → fits u16 (a /ℤ b) ≡ true
+quotient_fits_u16 (pos a) (pos b) fit_a fit_b = grind_qf only (fit_a, div-le_self a b)
+quotient_fits_u16 (pos a) (negsuc b) fit_a fit_b = absurd (std.Bool.false≢true (grind_qf only fit_b))
+quotient_fits_u16 (negsuc a) b fit_a fit_b = absurd (std.Bool.false≢true (grind_qf only fit_a))
+
+pub quotient_fits_u32 : (a b : ℤ) → fits u32 a ≡ true → fits u32 b ≡ true → fits u32 (a /ℤ b) ≡ true
+quotient_fits_u32 (pos a) (pos b) fit_a fit_b = grind_qf only (fit_a, div-le_self a b)
+quotient_fits_u32 (pos a) (negsuc b) fit_a fit_b = absurd (std.Bool.false≢true (grind_qf only fit_b))
+quotient_fits_u32 (negsuc a) b fit_a fit_b = absurd (std.Bool.false≢true (grind_qf only fit_a))
+
+pub quotient_fits_u64 : (a b : ℤ) → fits u64 a ≡ true → fits u64 b ≡ true → fits u64 (a /ℤ b) ≡ true
+quotient_fits_u64 (pos a) (pos b) fit_a fit_b = grind_qf only (fit_a, div-le_self a b)
+quotient_fits_u64 (pos a) (negsuc b) fit_a fit_b = absurd (std.Bool.false≢true (grind_qf only fit_b))
+quotient_fits_u64 (negsuc a) b fit_a fit_b = absurd (std.Bool.false≢true (grind_qf only fit_a))
+
+limited_i8 : (a b : ℤ) → fits i8 a ≡ true → (leb_ℤ (negsuc 127) (a /ℤ b) && leb_ℤ (a /ℤ b) (pos 128)) ≡ true
+limited_i8 (pos a) (pos b) fit = grind_qf only (fit, div-le_self a b)
+limited_i8 (pos a) (negsuc b) fit = grind_qf only (fit, div-le_self a (suc b))
+limited_i8 (negsuc a) (pos b) fit = grind_qf only (fit, div-le_self (suc a) b)
+limited_i8 (negsuc a) (negsuc b) fit = grind_qf only (fit, div-le_self (suc a) (suc b))
+
+topped_i8 : (s : ℕ) (q : ℤ) → s ≡ word_of q → (leb_ℤ (negsuc 127) q && leb_ℤ q (pos 128)) ≡ true
+    → cond (cond_holds gt (compared s 127)) 127 s % 2 ^ 8 ≡ to_bits i8 (clamp i8 q)
+unfolding xor
+topped_i8 s (pos q) same few = grind_qf
+topped_i8 s (negsuc q) same few = grind_qf
+
+pub saturated_quotient_i8 : (s : ℕ) (a b : ℤ) → fits i8 a ≡ true → s ≡ word_of (a /ℤ b)
+    → cond (cond_holds gt (compared s 127)) 127 s % 2 ^ 8 ≡ to_bits i8 (clamp i8 (a /ℤ b))
+saturated_quotient_i8 s a b fit same = topped_i8 s (a /ℤ b) same (limited_i8 a b fit)
+
+limited_i16 : (a b : ℤ) → fits i16 a ≡ true → (leb_ℤ (negsuc 32767) (a /ℤ b) && leb_ℤ (a /ℤ b) (pos 32768)) ≡ true
+limited_i16 (pos a) (pos b) fit = grind_qf only (fit, div-le_self a b)
+limited_i16 (pos a) (negsuc b) fit = grind_qf only (fit, div-le_self a (suc b))
+limited_i16 (negsuc a) (pos b) fit = grind_qf only (fit, div-le_self (suc a) b)
+limited_i16 (negsuc a) (negsuc b) fit = grind_qf only (fit, div-le_self (suc a) (suc b))
+
+topped_i16 : (s : ℕ) (q : ℤ) → s ≡ word_of q → (leb_ℤ (negsuc 32767) q && leb_ℤ q (pos 32768)) ≡ true
+    → cond (cond_holds gt (compared s 32767)) 32767 s % 2 ^ 16 ≡ to_bits i16 (clamp i16 q)
+unfolding xor
+topped_i16 s (pos q) same few = grind_qf
+topped_i16 s (negsuc q) same few = grind_qf
+
+pub saturated_quotient_i16 : (s : ℕ) (a b : ℤ) → fits i16 a ≡ true → s ≡ word_of (a /ℤ b)
+    → cond (cond_holds gt (compared s 32767)) 32767 s % 2 ^ 16 ≡ to_bits i16 (clamp i16 (a /ℤ b))
+saturated_quotient_i16 s a b fit same = topped_i16 s (a /ℤ b) same (limited_i16 a b fit)
+
+limited_i32 : (a b : ℤ) → fits i32 a ≡ true → (leb_ℤ (negsuc 2147483647) (a /ℤ b) && leb_ℤ (a /ℤ b) (pos 2147483648)) ≡ true
+limited_i32 (pos a) (pos b) fit = grind_qf only (fit, div-le_self a b)
+limited_i32 (pos a) (negsuc b) fit = grind_qf only (fit, div-le_self a (suc b))
+limited_i32 (negsuc a) (pos b) fit = grind_qf only (fit, div-le_self (suc a) b)
+limited_i32 (negsuc a) (negsuc b) fit = grind_qf only (fit, div-le_self (suc a) (suc b))
+
+topped_i32 : (s : ℕ) (q : ℤ) → s ≡ word_of q → (leb_ℤ (negsuc 2147483647) q && leb_ℤ q (pos 2147483648)) ≡ true
+    → cond (cond_holds gt (compared s 2147483647)) 2147483647 s % 2 ^ 32 ≡ to_bits i32 (clamp i32 q)
+unfolding xor
+topped_i32 s (pos q) same few = grind_qf
+topped_i32 s (negsuc q) same few = grind_qf
+
+pub saturated_quotient_i32 : (s : ℕ) (a b : ℤ) → fits i32 a ≡ true → s ≡ word_of (a /ℤ b)
+    → cond (cond_holds gt (compared s 2147483647)) 2147483647 s % 2 ^ 32 ≡ to_bits i32 (clamp i32 (a /ℤ b))
+saturated_quotient_i32 s a b fit same = topped_i32 s (a /ℤ b) same (limited_i32 a b fit)
+
+-- `t` is whether the quotient's sign bit is set although both numbers are negative.
+signs : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true
+    → (word_of (a /ℤ b) + (2 ^ 64 - word_of a / 2 ^ 63 * (word_of b / 2 ^ 63) * (word_of (a /ℤ b) / 2 ^ 63))) % 2 ^ 64
+      ≡ to_bits i64 (clamp i64 (a /ℤ b))
+signs (pos a) b fit_a fit_b =
+    let top : word_of (pos a) / 2 ^ 63 ≡ 0 = grind_qf only fit_a in
+    rw top (below b)
+  where
+    below : (b : ℤ) → (word_of (pos a /ℤ b) + (2 ^ 64 - 0 * (word_of b / 2 ^ 63) * (word_of (pos a /ℤ b) / 2 ^ 63))) % 2 ^ 64
+        ≡ to_bits i64 (clamp i64 (pos a /ℤ b))
+    below (pos b) = grind_qf only (fit_a, div-le_self a b)
+    below (negsuc b) = grind_qf only (fit_a, div-le_self a (suc b))
+signs (negsuc a) (pos b) fit_a fit_b =
+    let top : word_of (pos b) / 2 ^ 63 ≡ 0 = grind_qf only fit_b in
+    rw top (grind_qf only (fit_a, div-le_self (suc a) b))
+signs (negsuc a) (negsuc b) fit_a fit_b =
+    let top_a : word_of (negsuc a) / 2 ^ 63 ≡ 1 = grind_qf only fit_a in
+    let top_b : word_of (negsuc b) / 2 ^ 63 ≡ 1 = grind_qf only fit_b in
+    rw (top_a, top_b) (grind_qf only (fit_a, div-le_self (suc a) (suc b)))
+
+-- The quotient wraps to the least number, and one less than that is the greatest.
+pub saturated_quotient_i64 : (m n q : ℕ) (a b : ℤ) → m ≡ word_of a → n ≡ word_of b → q ≡ word_of (a /ℤ b)
+    → fits i64 a ≡ true → fits i64 b ≡ true
+    → (q + (2 ^ 64 - bit_and (bit_and m n) q / 2 ^ 63)) % 2 ^ 64 ≡ to_bits i64 (clamp i64 (a /ℤ b))
+saturated_quotient_i64 m n q a b hm hn hq fit_a fit_b =
+    let both : bit_and (bit_and (word_of a) (word_of b)) (word_of (a /ℤ b)) / 2 ^ 63
+        ≡ word_of a / 2 ^ 63 * (word_of b / 2 ^ 63) * (word_of (a /ℤ b) / 2 ^ 63) =
+      top_and (bit_and (word_of a) (word_of b)) (word_of (a /ℤ b))
+        (omega only (bit_and-le_left (word_of a) (word_of b), word_of-lt a)) (word_of-lt (a /ℤ b))
+      ∙ ap (λ t. t * (word_of (a /ℤ b) / 2 ^ 63)) (top_and (word_of a) (word_of b) (word_of-lt a) (word_of-lt b)) in
+    rw (hm, hn, hq, both) (signs a b fit_a fit_b)

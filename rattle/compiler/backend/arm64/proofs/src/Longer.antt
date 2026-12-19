@@ -1,0 +1,2598 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Operations on 128 bits.
+-- Written by `extract/extract.py` from the words that the emitter gave.
+
+from Arm64Ops.Bytes use rev64_all
+from Arm64Ops.Counts use leading, mirrored, mirrored-lt, trailing, leading_mirrored
+from Arm64Ops.Facts use not_ltb
+from Arm64Ops.Instructions use does_9a030021, does_ba030025, does_8b0a0121, does_8b0b0021, does_91010000, does_ab020000, does_ab020004, does_8a020000, does_8a030021, does_14000003, does_14000004, does_14000006, does_54000060, does_54000062, does_54000063, does_54000069, does_5400006a, does_540000c0, does_540000c3, does_540000c8, does_540000cb, does_540000cc, does_540000e1, does_54000167, does_540001aa, does_b50000a1, does_b50000c0, does_b5000140, does_dac01000, does_dac01020, does_eb02001f, does_eb03003f, does_eb09003f, does_f100003f, does_f100007f, does_f100013f, does_9a8aa124, does_9a8aa125, does_9a9f07e0, does_9a9f17e0, does_9a9f27e0, does_9a9f27e5, does_9a9f37e0, does_9a9f87e0, does_9a9f97e0, does_9a9f97e4, does_9a9fa7e0, does_9a9fa7e5, does_9a9fd7e0, does_9a9fd7e4, does_ca020000, does_ca020009, does_ca030021, does_ca03002a, does_aa0203e0, does_aa0203e1, does_aa0303e1, does_aa0403e0, does_aa0503e1, does_f2bfffe1, does_f2bfffe9, does_f2bfffea, does_f2dfffe1, does_f2dfffe9, does_f2dfffea, does_f2efffe1, does_f2efffe9, does_f2efffea, does_92800000, does_92800004, does_92800005, does_92800009, does_9280000a, does_d2800001, does_d2800004, does_d2800005, does_d2800009, does_d280000a, does_d29fffe1, does_d29fffe9, does_d29fffea, does_d2f00009, does_d2f0000a, does_9b027c00, does_9b027c2b, does_9b037c0a, does_aa2003e0, does_aa2103e1, does_aa020000, does_aa030021, does_aa0a0129, does_dac00000, does_dac00002, does_dac00020, does_dac00c02, does_dac00c20, does_da0103e1, does_da030021, does_fa030025, does_cb050080, does_eb0003e0, does_eb020000, does_eb020004, does_9bc27c09, does_d3401c00
+from Arm64Ops.Long use equal_u128, high_u128, low_u128, equal_i128, high_i128, low_i128, no_long_carry_u128, no_long_borrow_u128, no_long_carry_i128, no_long_borrow_i128, long_end_add_u128, long_end_sub_u128, long_end_add_i128, long_end_sub_i128, long_add_u128, long_sub_u128, long_neg_u128, long_mul_u128, long_and_u128, long_or_u128, long_xor_u128, long_nand_u128, long_not_u128, long_swap_u128, long_mirror_u128, long_lead_u128, long_trail_u128, long_add_i128, long_sub_i128, long_neg_i128, long_mul_i128, long_and_i128, long_or_i128, long_xor_i128, long_nand_i128, long_not_i128, long_swap_i128, long_mirror_i128, long_lead_i128, long_trail_i128, not_negative, magnitude_is, least_long, negated_least, differ_bits
+from Arm64Ops.Results use CorrectLong, CorrectLongTest, CorrectLongUnary
+from Arm64Ops.Rotate use turned
+from Arm64Ops.Run use jump, put, set_flags, skip, x
+from Arm64Ops.Spec use arrived, by_cases, fetch_at, step
+from Arm64Ops.Values use encoded-strict, encoded-wrapping, encoded_some
+from Arm64Ops.Wide use clamp_fits
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleArm64.Words use add_with_carry, cc, cond_holds, cs, eq, ge, gt, hi, le, ls, lt, ne, rev64_op, sub_with_borrow, trunc, umulh_op, vc
+from RattleIntegers.Integer use magnitude, neg_ℤ, pos, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleLanguage.Bits use bytes_swapped
+from RattleLanguage.Operators use clamp
+from RattleLanguage.Syntax use i128, saturating, strict, u128, wrapping
+from RattleLanguage.Value use fits, to_bits
+from native.Bool use eqb
+from std.Bool use cond, false, not, true, xor
+from std.List use [], ◌∷◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+use RattleLanguage.Syntax as S
+
+pub add_strict_u128 : CorrectLong (S.add strict) u128 [ 0xab020000, 0x9a030021 ]
+add_strict_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 + x cpu 2) (set_flags (add_with_carry 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64) false).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xab020000 c1 (fetch_at code 0 0xab020000 refl p0) refl (does_ab020000 rights cpu) (
+    let c2 = put 1 ((x c1 1 % 2 ^ 64) + (x c1 3 % 2 ^ 64) + cond c1.registers.nzcv.c 1 0) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9a030021 c2 (fetch_at code 1 0x9a030021 refl p1) refl (does_9a030021 rights c1) (
+    let all = long_add_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, encoded-strict u128 (a +ℤ b) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub sub_strict_u128 : CorrectLong (S.sub strict) u128 [ 0xeb020000, 0xda030021 ]
+sub_strict_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 64 + (2 ^ 64 - x cpu 2 % 2 ^ 64)) (set_flags (sub_with_borrow 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb020000 c1 (fetch_at code 0 0xeb020000 refl p0) refl (does_eb020000 rights cpu) (
+    let c2 = put 1 ((x c1 1 % 2 ^ 64) + (2 ^ 64 - 1 - (x c1 3 % 2 ^ 64)) + cond c1.registers.nzcv.c 1 0) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xda030021 c2 (fetch_at code 1 0xda030021 refl p1) refl (does_da030021 rights c1) (
+    let all = long_sub_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, encoded-strict u128 (a -ℤ b) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub mul_strict_u128 : CorrectLong (S.mul strict) u128 [ 0x9bc27c09, 0x9b037c0a, 0x9b027c2b, 0x9b027c00, 0x8b0a0121, 0x8b0b0021 ]
+mul_strict_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (umulh_op (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9bc27c09 c1 (fetch_at code 0 0x9bc27c09 refl p0) refl (does_9bc27c09 rights cpu) (
+    let c2 = put 10 ((x c1 0 % 2 ^ 64) * (x c1 3 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9b037c0a c2 (fetch_at code 1 0x9b037c0a refl p1) refl (does_9b037c0a rights c1) (
+    let c3 = put 11 ((x c2 1 % 2 ^ 64) * (x c2 2 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9b027c2b c3 (fetch_at code 2 0x9b027c2b refl p2) refl (does_9b027c2b rights c2) (
+    let c4 = put 0 ((x c3 0 % 2 ^ 64) * (x c3 2 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9b027c00 c4 (fetch_at code 3 0x9b027c00 refl p3) refl (does_9b027c00 rights c3) (
+    let c5 = put 1 (x c4 9 + x c4 10) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x8b0a0121 c5 (fetch_at code 4 0x8b0a0121 refl p4) refl (does_8b0a0121 rights c4) (
+    let c6 = put 1 (x c5 1 + x c5 11) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x8b0b0021 c6 (fetch_at code 5 0x8b0b0021 refl p5) refl (does_8b0b0021 rights c5) (
+    let all = long_mul_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, encoded-strict u128 (a *ℤ b) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))
+
+pub add_wrapping_u128 : CorrectLong (S.add wrapping) u128 [ 0xab020000, 0x9a030021 ]
+add_wrapping_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 + x cpu 2) (set_flags (add_with_carry 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64) false).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xab020000 c1 (fetch_at code 0 0xab020000 refl p0) refl (does_ab020000 rights cpu) (
+    let c2 = put 1 ((x c1 1 % 2 ^ 64) + (x c1 3 % 2 ^ 64) + cond c1.registers.nzcv.c 1 0) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9a030021 c2 (fetch_at code 1 0x9a030021 refl p1) refl (does_9a030021 rights c1) (
+    let all = long_add_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, encoded-wrapping u128 (a +ℤ b) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub sub_wrapping_u128 : CorrectLong (S.sub wrapping) u128 [ 0xeb020000, 0xda030021 ]
+sub_wrapping_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 64 + (2 ^ 64 - x cpu 2 % 2 ^ 64)) (set_flags (sub_with_borrow 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb020000 c1 (fetch_at code 0 0xeb020000 refl p0) refl (does_eb020000 rights cpu) (
+    let c2 = put 1 ((x c1 1 % 2 ^ 64) + (2 ^ 64 - 1 - (x c1 3 % 2 ^ 64)) + cond c1.registers.nzcv.c 1 0) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xda030021 c2 (fetch_at code 1 0xda030021 refl p1) refl (does_da030021 rights c1) (
+    let all = long_sub_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, encoded-wrapping u128 (a -ℤ b) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub mul_wrapping_u128 : CorrectLong (S.mul wrapping) u128 [ 0x9bc27c09, 0x9b037c0a, 0x9b027c2b, 0x9b027c00, 0x8b0a0121, 0x8b0b0021 ]
+mul_wrapping_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (umulh_op (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9bc27c09 c1 (fetch_at code 0 0x9bc27c09 refl p0) refl (does_9bc27c09 rights cpu) (
+    let c2 = put 10 ((x c1 0 % 2 ^ 64) * (x c1 3 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9b037c0a c2 (fetch_at code 1 0x9b037c0a refl p1) refl (does_9b037c0a rights c1) (
+    let c3 = put 11 ((x c2 1 % 2 ^ 64) * (x c2 2 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9b027c2b c3 (fetch_at code 2 0x9b027c2b refl p2) refl (does_9b027c2b rights c2) (
+    let c4 = put 0 ((x c3 0 % 2 ^ 64) * (x c3 2 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9b027c00 c4 (fetch_at code 3 0x9b027c00 refl p3) refl (does_9b027c00 rights c3) (
+    let c5 = put 1 (x c4 9 + x c4 10) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x8b0a0121 c5 (fetch_at code 4 0x8b0a0121 refl p4) refl (does_8b0a0121 rights c4) (
+    let c6 = put 1 (x c5 1 + x c5 11) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x8b0b0021 c6 (fetch_at code 5 0x8b0b0021 refl p5) refl (does_8b0b0021 rights c5) (
+    let all = long_mul_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, encoded-wrapping u128 (a *ℤ b) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))
+
+pub add_saturating_u128 : CorrectLong (S.add saturating) u128 [ 0xab020004, 0xba030025, 0x54000063, 0x92800004, 0x92800005, 0xaa0403e0, 0xaa0503e1 ]
+add_saturating_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 4 (x cpu 0 + x cpu 2) (set_flags (add_with_carry 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64) false).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xab020004 c1 (fetch_at code 0 0xab020004 refl p0) refl (does_ab020004 rights cpu) (
+    let c2 = put 5 ((x c1 1 % 2 ^ 64) + (x c1 3 % 2 ^ 64) + cond c1.registers.nzcv.c 1 0) (set_flags (add_with_carry 64 (x c1 1 % 2 ^ 64) (x c1 3 % 2 ^ 64) c1.registers.nzcv.c).1 c1) in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xba030025 c2 (fetch_at code 1 0xba030025 refl p1) refl (does_ba030025 rights c1) (
+    by_cases (cond_holds cc c2.registers.nzcv) (λ at2.
+    let c5 = jump true 3 c2 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p2 in
+    step 0x54000063 c5 (fetch_at code 2 0x54000063 refl p2) refl (does_54000063 rights c2 ∙ ap (λ t. some (jump t 3 c2)) at2) (
+    let c6 = put 0 (x c5 4) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xaa0403e0 c6 (fetch_at code 5 0xaa0403e0 refl p5) refl (does_aa0403e0 rights c5) (
+    let c7 = put 1 (x c6 5) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xaa0503e1 c7 (fetch_at code 6 0xaa0503e1 refl p6) refl (does_aa0503e1 rights c6) (
+    let sure = sym (no_long_carry_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1) ∙ at2 in
+    let all = long_add_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, clamp_fits u128 (a +ℤ b) sure, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p7;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at2.
+    let c3 = jump false 3 c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x54000063 c3 (fetch_at code 2 0x54000063 refl p2) refl (does_54000063 rights c2 ∙ ap (λ t. some (jump t 3 c2)) at2) (
+    let c4 = put 4 (18446744073709551615) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x92800004 c4 (fetch_at code 3 0x92800004 refl p3) refl (does_92800004 rights c3) (
+    let c5 = put 5 (18446744073709551615) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x92800005 c5 (fetch_at code 4 0x92800005 refl p4) refl (does_92800005 rights c4) (
+    let c6 = put 0 (x c5 4) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xaa0403e0 c6 (fetch_at code 5 0xaa0403e0 refl p5) refl (does_aa0403e0 rights c5) (
+    let c7 = put 1 (x c6 5) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xaa0503e1 c7 (fetch_at code 6 0xaa0503e1 refl p6) refl (does_aa0503e1 rights c6) (
+    let sure = sym (no_long_carry_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1) ∙ at2 in
+    arrived (record {
+      result = grind_qf only (long_end_add_u128 a b fit_a fit_b sure, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p7;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))
+
+pub sub_saturating_u128 : CorrectLong (S.sub saturating) u128 [ 0xeb020004, 0xfa030025, 0x54000062, 0xd2800004, 0xd2800005, 0xaa0403e0, 0xaa0503e1 ]
+sub_saturating_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 4 (x cpu 0 % 2 ^ 64 + (2 ^ 64 - x cpu 2 % 2 ^ 64)) (set_flags (sub_with_borrow 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb020004 c1 (fetch_at code 0 0xeb020004 refl p0) refl (does_eb020004 rights cpu) (
+    let c2 = put 5 ((x c1 1 % 2 ^ 64) + (2 ^ 64 - 1 - (x c1 3 % 2 ^ 64)) + cond c1.registers.nzcv.c 1 0) (set_flags (sub_with_borrow 64 (x c1 1 % 2 ^ 64) (x c1 3 % 2 ^ 64) c1.registers.nzcv.c).1 c1) in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xfa030025 c2 (fetch_at code 1 0xfa030025 refl p1) refl (does_fa030025 rights c1) (
+    by_cases (cond_holds cs c2.registers.nzcv) (λ at2.
+    let c5 = jump true 3 c2 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p2 in
+    step 0x54000062 c5 (fetch_at code 2 0x54000062 refl p2) refl (does_54000062 rights c2 ∙ ap (λ t. some (jump t 3 c2)) at2) (
+    let c6 = put 0 (x c5 4) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xaa0403e0 c6 (fetch_at code 5 0xaa0403e0 refl p5) refl (does_aa0403e0 rights c5) (
+    let c7 = put 1 (x c6 5) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xaa0503e1 c7 (fetch_at code 6 0xaa0503e1 refl p6) refl (does_aa0503e1 rights c6) (
+    let sure = sym (no_long_borrow_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1) ∙ at2 in
+    let all = long_sub_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, clamp_fits u128 (a -ℤ b) sure, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p7;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at2.
+    let c3 = jump false 3 c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x54000062 c3 (fetch_at code 2 0x54000062 refl p2) refl (does_54000062 rights c2 ∙ ap (λ t. some (jump t 3 c2)) at2) (
+    let c4 = put 4 (0) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xd2800004 c4 (fetch_at code 3 0xd2800004 refl p3) refl (does_d2800004 rights c3) (
+    let c5 = put 5 (0) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd2800005 c5 (fetch_at code 4 0xd2800005 refl p4) refl (does_d2800005 rights c4) (
+    let c6 = put 0 (x c5 4) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xaa0403e0 c6 (fetch_at code 5 0xaa0403e0 refl p5) refl (does_aa0403e0 rights c5) (
+    let c7 = put 1 (x c6 5) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xaa0503e1 c7 (fetch_at code 6 0xaa0503e1 refl p6) refl (does_aa0503e1 rights c6) (
+    let sure = sym (no_long_borrow_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1) ∙ at2 in
+    arrived (record {
+      result = grind_qf only (long_end_sub_u128 a b fit_a fit_b sure, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p7;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))
+
+pub bit_and_u128 : CorrectLong S.bit_and u128 [ 0x8a020000, 0x8a030021 ]
+bit_and_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (bit_and (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x8a020000 c1 (fetch_at code 0 0x8a020000 refl p0) refl (does_8a020000 rights cpu) (
+    let c2 = put 1 (bit_and (x c1 1 % 2 ^ 64) (x c1 3 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x8a030021 c2 (fetch_at code 1 0x8a030021 refl p1) refl (does_8a030021 rights c1) (
+    arrived (record {
+      result = omega only (long_and_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b v held.0 held.1 gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub bit_or_u128 : CorrectLong S.bit_or u128 [ 0xaa020000, 0xaa030021 ]
+bit_or_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (bit_or (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xaa020000 c1 (fetch_at code 0 0xaa020000 refl p0) refl (does_aa020000 rights cpu) (
+    let c2 = put 1 (bit_or (x c1 1 % 2 ^ 64) (x c1 3 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xaa030021 c2 (fetch_at code 1 0xaa030021 refl p1) refl (does_aa030021 rights c1) (
+    arrived (record {
+      result = omega only (long_or_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b v held.0 held.1 gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub bit_xor_u128 : CorrectLong S.bit_xor u128 [ 0xca020000, 0xca030021 ]
+bit_xor_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (bit_xor (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xca020000 c1 (fetch_at code 0 0xca020000 refl p0) refl (does_ca020000 rights cpu) (
+    let c2 = put 1 (bit_xor (x c1 1 % 2 ^ 64) (x c1 3 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xca030021 c2 (fetch_at code 1 0xca030021 refl p1) refl (does_ca030021 rights c1) (
+    arrived (record {
+      result = omega only (long_xor_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b v held.0 held.1 gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub bit_nand_u128 : CorrectLong S.bit_nand u128 [ 0x8a020000, 0xaa2003e0, 0x8a030021, 0xaa2103e1 ]
+bit_nand_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (bit_and (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x8a020000 c1 (fetch_at code 0 0x8a020000 refl p0) refl (does_8a020000 rights cpu) (
+    let c2 = put 0 (2 ^ 64 - 1 - x c1 0 % 2 ^ 64) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xaa2003e0 c2 (fetch_at code 1 0xaa2003e0 refl p1) refl (does_aa2003e0 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 3 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a030021 c3 (fetch_at code 2 0x8a030021 refl p2) refl (does_8a030021 rights c2) (
+    let c4 = put 1 (2 ^ 64 - 1 - x c3 1 % 2 ^ 64) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xaa2103e1 c4 (fetch_at code 3 0xaa2103e1 refl p3) refl (does_aa2103e1 rights c3) (
+    arrived (record {
+      result = omega only (long_nand_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b v held.0 held.1 gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p4;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))
+
+pub neg_u128 : CorrectLongUnary S.neg u128 [ 0xeb0003e0, 0xda0103e1 ]
+neg_u128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (0 % 2 ^ 64 + (2 ^ 64 - x cpu 0 % 2 ^ 64)) (set_flags (sub_with_borrow 64 0 (x cpu 0 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb0003e0 c1 (fetch_at code 0 0xeb0003e0 refl p0) refl (does_eb0003e0 rights cpu) (
+    let c2 = put 1 (0 + (2 ^ 64 - 1 - (x c1 1 % 2 ^ 64)) + cond c1.registers.nzcv.c 1 0) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xda0103e1 c2 (fetch_at code 1 0xda0103e1 refl p1) refl (does_da0103e1 rights c1) (
+    arrived (record {
+      result = grind_qf only (long_neg_u128 (x cpu 0) (x cpu 1) a held, encoded-strict u128 (neg_ℤ a) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub not_u128 : CorrectLongUnary S.UnaryOp.not u128 [ 0xaa2003e0, 0xaa2103e1 ]
+not_u128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (2 ^ 64 - 1 - x cpu 0 % 2 ^ 64) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xaa2003e0 c1 (fetch_at code 0 0xaa2003e0 refl p0) refl (does_aa2003e0 rights cpu) (
+    let c2 = put 1 (2 ^ 64 - 1 - x c1 1 % 2 ^ 64) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xaa2103e1 c2 (fetch_at code 1 0xaa2103e1 refl p1) refl (does_aa2103e1 rights c1) (
+    arrived (record {
+      result = omega only (long_not_u128 (x cpu 0) (x cpu 1) a v held gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub swap_bytes_u128 : CorrectLongUnary S.swap_bytes u128 [ 0xdac00c02, 0xdac00c20, 0xaa0203e1 ]
+swap_bytes_u128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 2 (rev64_op (x cpu 0 % 2 ^ 64 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xdac00c02 c1 (fetch_at code 0 0xdac00c02 refl p0) refl (does_dac00c02 rights cpu) (
+    let c2 = put 0 (rev64_op (x c1 1 % 2 ^ 64 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xdac00c20 c2 (fetch_at code 1 0xdac00c20 refl p1) refl (does_dac00c20 rights c1) (
+    let c3 = put 1 (x c2 2) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xaa0203e1 c3 (fetch_at code 2 0xaa0203e1 refl p2) refl (does_aa0203e1 rights c2) (
+    let swapped0 : rev64_op (x cpu 0 % 2 ^ 64 % 2 ^ 64) ≡ bytes_swapped 64 (x cpu 0 % 2 ^ 64) = rev64_all (x cpu 0 % 2 ^ 64 % 2 ^ 64) ∙ ap (bytes_swapped 64) omega in
+    let swapped1 : rev64_op (x cpu 1 % 2 ^ 64 % 2 ^ 64) ≡ bytes_swapped 64 (x cpu 1 % 2 ^ 64) = rev64_all (x cpu 1 % 2 ^ 64 % 2 ^ 64) ∙ ap (bytes_swapped 64) omega in
+    arrived (record {
+      result = omega only (swapped0, swapped1, long_swap_u128 (x cpu 0) (x cpu 1) a v held gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub reverse_bits_u128 : CorrectLongUnary S.reverse_bits u128 [ 0xdac00002, 0xdac00020, 0xaa0203e1 ]
+reverse_bits_u128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 2 (mirrored 64 ((x cpu 0 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64) 0) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xdac00002 c1 (fetch_at code 0 0xdac00002 refl p0) refl (does_dac00002 rights cpu) (
+    let c2 = put 0 (mirrored 64 ((x c1 1 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64) 0) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xdac00020 c2 (fetch_at code 1 0xdac00020 refl p1) refl (does_dac00020 rights c1) (
+    let c3 = put 1 (x c2 2) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xaa0203e1 c3 (fetch_at code 2 0xaa0203e1 refl p2) refl (does_aa0203e1 rights c2) (
+    let turned0 : mirrored 64 (x cpu 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0 ≡ mirrored 64 (x cpu 0 % 2 ^ 64) 0 = ap (λ n. mirrored 64 n 0) omega in
+    let turned1 : mirrored 64 (x cpu 1 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0 ≡ mirrored 64 (x cpu 1 % 2 ^ 64) 0 = ap (λ n. mirrored 64 n 0) omega in
+    arrived (record {
+      result = omega only (turned0, turned1, long_mirror_u128 (x cpu 0) (x cpu 1) a v held gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub leading_zeros_u128 : CorrectLongUnary S.leading_zeros u128 [ 0xb50000a1, 0xdac01000, 0x91010000, 0xd2800001, 0x14000003, 0xdac01020, 0xd2800001 ]
+leading_zeros_u128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    by_cases (not (eqb (x cpu 1 % 2 ^ 64) 0)) (λ at0.
+    let c5 = jump true 5 cpu in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p0 in
+    step 0xb50000a1 c5 (fetch_at code 0 0xb50000a1 refl p0) refl (does_b50000a1 rights cpu ∙ ap (λ t. some (jump t 5 cpu)) at0) (
+    let c6 = put 0 (leading 64 ((x c5 1 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xdac01020 c6 (fetch_at code 5 0xdac01020 refl p5) refl (does_dac01020 rights c5) (
+    let c7 = put 1 (0) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xd2800001 c7 (fetch_at code 6 0xd2800001 refl p6) refl (does_d2800001 rights c6) (
+    let found : leading 64 (x cpu 1 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ≡ leading 64 (x cpu 1 % 2 ^ 64) = ap (leading 64) omega in
+    let some_ : 0 < x cpu 1 % 2 ^ 64 = grind_qf only at0 in
+    let all = long_lead_u128 (x cpu 0) (x cpu 1) a v held gives in
+    arrived (record {
+      result = omega only (found, all.1 some_, all.2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p7;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at0.
+    let c1 = jump false 5 cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xb50000a1 c1 (fetch_at code 0 0xb50000a1 refl p0) refl (does_b50000a1 rights cpu ∙ ap (λ t. some (jump t 5 cpu)) at0) (
+    let c2 = put 0 (leading 64 ((x c1 0 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xdac01000 c2 (fetch_at code 1 0xdac01000 refl p1) refl (does_dac01000 rights c1) (
+    let c3 = put 0 (x c2 0 + 64) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x91010000 c3 (fetch_at code 2 0x91010000 refl p2) refl (does_91010000 rights c2) (
+    let c4 = put 1 (0) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xd2800001 c4 (fetch_at code 3 0xd2800001 refl p3) refl (does_d2800001 rights c3) (
+    let c7 = jump true 3 c4 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p4 in
+    step 0x14000003 c7 (fetch_at code 4 0x14000003 refl p4) refl (does_14000003 rights c4) (
+    let found : leading 64 (x cpu 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ≡ leading 64 (x cpu 0 % 2 ^ 64) = ap (leading 64) omega in
+    let none_ : x cpu 1 % 2 ^ 64 ≡ 0 = grind_qf only at0 in
+    let all = long_lead_u128 (x cpu 0) (x cpu 1) a v held gives in
+    arrived (record {
+      result = omega only (found, all.0 none_, all.2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p7;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))
+
+pub trailing_zeros_u128 : CorrectLongUnary S.trailing_zeros u128 [ 0xb50000c0, 0xdac00020, 0xdac01000, 0x91010000, 0xd2800001, 0x14000004, 0xdac00000, 0xdac01000, 0xd2800001 ]
+trailing_zeros_u128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    by_cases (not (eqb (x cpu 0 % 2 ^ 64) 0)) (λ at0.
+    let c6 = jump true 6 cpu in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p0 in
+    step 0xb50000c0 c6 (fetch_at code 0 0xb50000c0 refl p0) refl (does_b50000c0 rights cpu ∙ ap (λ t. some (jump t 6 cpu)) at0) (
+    let c7 = put 0 (mirrored 64 ((x c6 0 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64) 0) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xdac00000 c7 (fetch_at code 6 0xdac00000 refl p6) refl (does_dac00000 rights c6) (
+    let c8 = put 0 (leading 64 ((x c7 0 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64)) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xdac01000 c8 (fetch_at code 7 0xdac01000 refl p7) refl (does_dac01000 rights c7) (
+    let c9 = put 1 (0) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0xd2800001 c9 (fetch_at code 8 0xd2800001 refl p8) refl (does_d2800001 rights c8) (
+    let found : leading 64 (mirrored 64 (x cpu 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ≡ trailing 64 (x cpu 0 % 2 ^ 64) = ap (leading 64) {y = mirrored 64 (x cpu 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0} (omega only (mirrored-lt 64 (x cpu 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64))) ∙ leading_mirrored 64 (x cpu 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ∙ ap (trailing 64) omega in
+    let some_ : 0 < x cpu 0 % 2 ^ 64 = grind_qf only at0 in
+    let all = long_trail_u128 (x cpu 0) (x cpu 1) a v held gives in
+    arrived (record {
+      result = omega only (found, all.1 some_, all.2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p9;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))) (λ at0.
+    let c1 = jump false 6 cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xb50000c0 c1 (fetch_at code 0 0xb50000c0 refl p0) refl (does_b50000c0 rights cpu ∙ ap (λ t. some (jump t 6 cpu)) at0) (
+    let c2 = put 0 (mirrored 64 ((x c1 1 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64) 0) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xdac00020 c2 (fetch_at code 1 0xdac00020 refl p1) refl (does_dac00020 rights c1) (
+    let c3 = put 0 (leading 64 ((x c2 0 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xdac01000 c3 (fetch_at code 2 0xdac01000 refl p2) refl (does_dac01000 rights c2) (
+    let c4 = put 0 (x c3 0 + 64) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x91010000 c4 (fetch_at code 3 0x91010000 refl p3) refl (does_91010000 rights c3) (
+    let c5 = put 1 (0) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd2800001 c5 (fetch_at code 4 0xd2800001 refl p4) refl (does_d2800001 rights c4) (
+    let c9 = jump true 4 c5 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p5 in
+    step 0x14000004 c9 (fetch_at code 5 0x14000004 refl p5) refl (does_14000004 rights c5) (
+    let found : leading 64 (mirrored 64 (x cpu 1 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ≡ trailing 64 (x cpu 1 % 2 ^ 64) = ap (leading 64) {y = mirrored 64 (x cpu 1 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0} (omega only (mirrored-lt 64 (x cpu 1 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64))) ∙ leading_mirrored 64 (x cpu 1 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ∙ ap (trailing 64) omega in
+    let none_ : x cpu 0 % 2 ^ 64 ≡ 0 = grind_qf only at0 in
+    let all = long_trail_u128 (x cpu 0) (x cpu 1) a v held gives in
+    arrived (record {
+      result = omega only (found, all.0 none_, all.2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p9;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))))
+
+pub eq_u128 : CorrectLongTest S.eq u128 [ 0xca020009, 0xca03002a, 0xaa0a0129, 0xf100013f, 0x9a9f17e0 ]
+eq_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (bit_xor (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xca020009 c1 (fetch_at code 0 0xca020009 refl p0) refl (does_ca020009 rights cpu) (
+    let c2 = put 10 (bit_xor (x c1 1 % 2 ^ 64) (x c1 3 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xca03002a c2 (fetch_at code 1 0xca03002a refl p1) refl (does_ca03002a rights c1) (
+    let c3 = put 9 (bit_or (x c2 9 % 2 ^ 64) (x c2 10 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xaa0a0129 c3 (fetch_at code 2 0xaa0a0129 refl p2) refl (does_aa0a0129 rights c2) (
+    let c4 = skip (set_flags (sub_with_borrow 64 (x c3 9 % 2 ^ 64) 0 true).1 c3) in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xf100013f c4 (fetch_at code 3 0xf100013f refl p3) refl (does_f100013f rights c3) (
+    let c5 = put 0 (cond (cond_holds ne c4.registers.nzcv) 0 1) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x9a9f17e0 c5 (fetch_at code 4 0x9a9f17e0 refl p4) refl (does_9a9f17e0 rights c4) (
+    let same = differ_bits (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) ∙ ap₂ eqb held.0 held.1 ∙ equal_u128 a b fit_a fit_b in
+    arrived (record {
+      result = grind_qf only (same, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub ne_u128 : CorrectLongTest S.ne u128 [ 0xca020009, 0xca03002a, 0xaa0a0129, 0xf100013f, 0x9a9f07e0 ]
+ne_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (bit_xor (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xca020009 c1 (fetch_at code 0 0xca020009 refl p0) refl (does_ca020009 rights cpu) (
+    let c2 = put 10 (bit_xor (x c1 1 % 2 ^ 64) (x c1 3 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xca03002a c2 (fetch_at code 1 0xca03002a refl p1) refl (does_ca03002a rights c1) (
+    let c3 = put 9 (bit_or (x c2 9 % 2 ^ 64) (x c2 10 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xaa0a0129 c3 (fetch_at code 2 0xaa0a0129 refl p2) refl (does_aa0a0129 rights c2) (
+    let c4 = skip (set_flags (sub_with_borrow 64 (x c3 9 % 2 ^ 64) 0 true).1 c3) in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xf100013f c4 (fetch_at code 3 0xf100013f refl p3) refl (does_f100013f rights c3) (
+    let c5 = put 0 (cond (cond_holds eq c4.registers.nzcv) 0 1) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x9a9f07e0 c5 (fetch_at code 4 0x9a9f07e0 refl p4) refl (does_9a9f07e0 rights c4) (
+    let same = differ_bits (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) ∙ ap₂ eqb held.0 held.1 ∙ equal_u128 a b fit_a fit_b in
+    arrived (record {
+      result = grind_qf only (same, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub lt_u128 : CorrectLongTest S.lt u128 [ 0xeb03003f, 0x54000060, 0x9a9f27e0, 0x14000003, 0xeb02001f, 0x9a9f27e0 ]
+unfolding xor
+lt_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) (x cpu 3 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb03003f c1 (fetch_at code 0 0xeb03003f refl p0) refl (does_eb03003f rights cpu) (
+    by_cases (cond_holds eq c1.registers.nzcv) (λ at1.
+    let c4 = jump true 3 c1 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p1 in
+    step 0x54000060 c4 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c5 = skip (set_flags (sub_with_borrow 64 (x c4 0 % 2 ^ 64) (x c4 2 % 2 ^ 64) true).1 c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xeb02001f c5 (fetch_at code 4 0xeb02001f refl p4) refl (does_eb02001f rights c4) (
+    let c6 = put 0 (cond (cond_holds cs c5.registers.nzcv) 0 1) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x9a9f27e0 c6 (fetch_at code 5 0x9a9f27e0 refl p5) refl (does_9a9f27e0 rights c5) (
+    let all = low_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at1.
+    let c2 = jump false 3 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x54000060 c2 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c3 = put 0 (cond (cond_holds cs c2.registers.nzcv) 0 1) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9a9f27e0 c3 (fetch_at code 2 0x9a9f27e0 refl p2) refl (does_9a9f27e0 rights c2) (
+    let c6 = jump true 3 c3 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p3 in
+    step 0x14000003 c6 (fetch_at code 3 0x14000003 refl p3) refl (does_14000003 rights c3) (
+    let all = high_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub le_u128 : CorrectLongTest S.le u128 [ 0xeb03003f, 0x54000060, 0x9a9f27e0, 0x14000003, 0xeb02001f, 0x9a9f87e0 ]
+unfolding xor
+le_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) (x cpu 3 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb03003f c1 (fetch_at code 0 0xeb03003f refl p0) refl (does_eb03003f rights cpu) (
+    by_cases (cond_holds eq c1.registers.nzcv) (λ at1.
+    let c4 = jump true 3 c1 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p1 in
+    step 0x54000060 c4 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c5 = skip (set_flags (sub_with_borrow 64 (x c4 0 % 2 ^ 64) (x c4 2 % 2 ^ 64) true).1 c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xeb02001f c5 (fetch_at code 4 0xeb02001f refl p4) refl (does_eb02001f rights c4) (
+    let c6 = put 0 (cond (cond_holds hi c5.registers.nzcv) 0 1) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x9a9f87e0 c6 (fetch_at code 5 0x9a9f87e0 refl p5) refl (does_9a9f87e0 rights c5) (
+    let all = low_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at1.
+    let c2 = jump false 3 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x54000060 c2 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c3 = put 0 (cond (cond_holds cs c2.registers.nzcv) 0 1) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9a9f27e0 c3 (fetch_at code 2 0x9a9f27e0 refl p2) refl (does_9a9f27e0 rights c2) (
+    let c6 = jump true 3 c3 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p3 in
+    step 0x14000003 c6 (fetch_at code 3 0x14000003 refl p3) refl (does_14000003 rights c3) (
+    let all = high_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub gt_u128 : CorrectLongTest S.gt u128 [ 0xeb03003f, 0x54000060, 0x9a9f97e0, 0x14000003, 0xeb02001f, 0x9a9f97e0 ]
+unfolding xor
+gt_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) (x cpu 3 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb03003f c1 (fetch_at code 0 0xeb03003f refl p0) refl (does_eb03003f rights cpu) (
+    by_cases (cond_holds eq c1.registers.nzcv) (λ at1.
+    let c4 = jump true 3 c1 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p1 in
+    step 0x54000060 c4 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c5 = skip (set_flags (sub_with_borrow 64 (x c4 0 % 2 ^ 64) (x c4 2 % 2 ^ 64) true).1 c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xeb02001f c5 (fetch_at code 4 0xeb02001f refl p4) refl (does_eb02001f rights c4) (
+    let c6 = put 0 (cond (cond_holds ls c5.registers.nzcv) 0 1) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x9a9f97e0 c6 (fetch_at code 5 0x9a9f97e0 refl p5) refl (does_9a9f97e0 rights c5) (
+    let all = low_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at1.
+    let c2 = jump false 3 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x54000060 c2 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c3 = put 0 (cond (cond_holds ls c2.registers.nzcv) 0 1) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9a9f97e0 c3 (fetch_at code 2 0x9a9f97e0 refl p2) refl (does_9a9f97e0 rights c2) (
+    let c6 = jump true 3 c3 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p3 in
+    step 0x14000003 c6 (fetch_at code 3 0x14000003 refl p3) refl (does_14000003 rights c3) (
+    let all = high_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub ge_u128 : CorrectLongTest S.ge u128 [ 0xeb03003f, 0x54000060, 0x9a9f97e0, 0x14000003, 0xeb02001f, 0x9a9f37e0 ]
+unfolding xor
+ge_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) (x cpu 3 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb03003f c1 (fetch_at code 0 0xeb03003f refl p0) refl (does_eb03003f rights cpu) (
+    by_cases (cond_holds eq c1.registers.nzcv) (λ at1.
+    let c4 = jump true 3 c1 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p1 in
+    step 0x54000060 c4 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c5 = skip (set_flags (sub_with_borrow 64 (x c4 0 % 2 ^ 64) (x c4 2 % 2 ^ 64) true).1 c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xeb02001f c5 (fetch_at code 4 0xeb02001f refl p4) refl (does_eb02001f rights c4) (
+    let c6 = put 0 (cond (cond_holds cc c5.registers.nzcv) 0 1) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x9a9f37e0 c6 (fetch_at code 5 0x9a9f37e0 refl p5) refl (does_9a9f37e0 rights c5) (
+    let all = low_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at1.
+    let c2 = jump false 3 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x54000060 c2 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c3 = put 0 (cond (cond_holds ls c2.registers.nzcv) 0 1) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9a9f97e0 c3 (fetch_at code 2 0x9a9f97e0 refl p2) refl (does_9a9f97e0 rights c2) (
+    let c6 = jump true 3 c3 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p3 in
+    step 0x14000003 c6 (fetch_at code 3 0x14000003 refl p3) refl (does_14000003 rights c3) (
+    let all = high_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub three_way_u128 : CorrectLongTest S.three_way u128 [ 0xeb03003f, 0x540000c0, 0x9a9f97e4, 0x9a9f27e5, 0xcb050080, 0xd3401c00, 0x14000006, 0xeb02001f, 0x9a9f97e4, 0x9a9f27e5, 0xcb050080, 0xd3401c00 ]
+unfolding xor
+three_way_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) (x cpu 3 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb03003f c1 (fetch_at code 0 0xeb03003f refl p0) refl (does_eb03003f rights cpu) (
+    by_cases (cond_holds eq c1.registers.nzcv) (λ at1.
+    let c7 = jump true 6 c1 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p1 in
+    step 0x540000c0 c7 (fetch_at code 1 0x540000c0 refl p1) refl (does_540000c0 rights c1 ∙ ap (λ t. some (jump t 6 c1)) at1) (
+    let c8 = skip (set_flags (sub_with_borrow 64 (x c7 0 % 2 ^ 64) (x c7 2 % 2 ^ 64) true).1 c7) in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xeb02001f c8 (fetch_at code 7 0xeb02001f refl p7) refl (does_eb02001f rights c7) (
+    let c9 = put 4 (cond (cond_holds ls c8.registers.nzcv) 0 1) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0x9a9f97e4 c9 (fetch_at code 8 0x9a9f97e4 refl p8) refl (does_9a9f97e4 rights c8) (
+    let c10 = put 5 (cond (cond_holds cs c9.registers.nzcv) 0 1) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0x9a9f27e5 c10 (fetch_at code 9 0x9a9f27e5 refl p9) refl (does_9a9f27e5 rights c9) (
+    let c11 = put 0 (x c10 4 % 2 ^ 64 + (2 ^ 64 - x c10 5 % 2 ^ 64)) c10 in
+    let p11 : c11.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 11) = omega only p10 in
+    step 0xcb050080 c11 (fetch_at code 10 0xcb050080 refl p10) refl (does_cb050080 rights c10) (
+    let c12 = put 0 (x c11 0 % 2 ^ 8) c11 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p11 in
+    step 0xd3401c00 c12 (fetch_at code 11 0xd3401c00 refl p11) refl (does_d3401c00 rights c11) (
+    let all = low_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p12;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))) (λ at1.
+    let c2 = jump false 6 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x540000c0 c2 (fetch_at code 1 0x540000c0 refl p1) refl (does_540000c0 rights c1 ∙ ap (λ t. some (jump t 6 c1)) at1) (
+    let c3 = put 4 (cond (cond_holds ls c2.registers.nzcv) 0 1) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9a9f97e4 c3 (fetch_at code 2 0x9a9f97e4 refl p2) refl (does_9a9f97e4 rights c2) (
+    let c4 = put 5 (cond (cond_holds cs c3.registers.nzcv) 0 1) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9a9f27e5 c4 (fetch_at code 3 0x9a9f27e5 refl p3) refl (does_9a9f27e5 rights c3) (
+    let c5 = put 0 (x c4 4 % 2 ^ 64 + (2 ^ 64 - x c4 5 % 2 ^ 64)) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xcb050080 c5 (fetch_at code 4 0xcb050080 refl p4) refl (does_cb050080 rights c4) (
+    let c6 = put 0 (x c5 0 % 2 ^ 8) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xd3401c00 c6 (fetch_at code 5 0xd3401c00 refl p5) refl (does_d3401c00 rights c5) (
+    let c12 = jump true 6 c6 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p6 in
+    step 0x14000006 c12 (fetch_at code 6 0x14000006 refl p6) refl (does_14000006 rights c6) (
+    let all = high_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p12;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))
+
+pub min_strict_u128 : CorrectLong (S.min strict) u128 [ 0xeb03003f, 0x54000060, 0x540000c3, 0x14000003, 0xeb02001f, 0x54000069, 0xaa0203e0, 0xaa0303e1 ]
+unfolding xor
+min_strict_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) (x cpu 3 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb03003f c1 (fetch_at code 0 0xeb03003f refl p0) refl (does_eb03003f rights cpu) (
+    by_cases (cond_holds eq c1.registers.nzcv) (λ at1.
+    let c4 = jump true 3 c1 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p1 in
+    step 0x54000060 c4 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c5 = skip (set_flags (sub_with_borrow 64 (x c4 0 % 2 ^ 64) (x c4 2 % 2 ^ 64) true).1 c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xeb02001f c5 (fetch_at code 4 0xeb02001f refl p4) refl (does_eb02001f rights c4) (
+    by_cases (cond_holds ls c5.registers.nzcv) (λ at5.
+    let c8 = jump true 3 c5 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p5 in
+    step 0x54000069 c8 (fetch_at code 5 0x54000069 refl p5) refl (does_54000069 rights c5 ∙ ap (λ t. some (jump t 3 c5)) at5) (
+    let all = low_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at5);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))) (λ at5.
+    let c6 = jump false 3 c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x54000069 c6 (fetch_at code 5 0x54000069 refl p5) refl (does_54000069 rights c5 ∙ ap (λ t. some (jump t 3 c5)) at5) (
+    let c7 = put 0 (x c6 2) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xaa0203e0 c7 (fetch_at code 6 0xaa0203e0 refl p6) refl (does_aa0203e0 rights c6) (
+    let c8 = put 1 (x c7 3) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xaa0303e1 c8 (fetch_at code 7 0xaa0303e1 refl p7) refl (does_aa0303e1 rights c7) (
+    let all = low_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at5);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))) (λ at1.
+    let c2 = jump false 3 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x54000060 c2 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    by_cases (cond_holds cc c2.registers.nzcv) (λ at2.
+    let c8 = jump true 6 c2 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p2 in
+    step 0x540000c3 c8 (fetch_at code 2 0x540000c3 refl p2) refl (does_540000c3 rights c2 ∙ ap (λ t. some (jump t 6 c2)) at2) (
+    let all = high_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))) (λ at2.
+    let c3 = jump false 6 c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x540000c3 c3 (fetch_at code 2 0x540000c3 refl p2) refl (does_540000c3 rights c2 ∙ ap (λ t. some (jump t 6 c2)) at2) (
+    let c6 = jump true 3 c3 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p3 in
+    step 0x14000003 c6 (fetch_at code 3 0x14000003 refl p3) refl (does_14000003 rights c3) (
+    let c7 = put 0 (x c6 2) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xaa0203e0 c7 (fetch_at code 6 0xaa0203e0 refl p6) refl (does_aa0203e0 rights c6) (
+    let c8 = put 1 (x c7 3) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xaa0303e1 c8 (fetch_at code 7 0xaa0303e1 refl p7) refl (does_aa0303e1 rights c7) (
+    let all = high_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))
+
+pub max_strict_u128 : CorrectLong (S.max strict) u128 [ 0xeb03003f, 0x54000060, 0x540000c8, 0x14000003, 0xeb02001f, 0x54000062, 0xaa0203e0, 0xaa0303e1 ]
+unfolding xor
+max_strict_u128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) (x cpu 3 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb03003f c1 (fetch_at code 0 0xeb03003f refl p0) refl (does_eb03003f rights cpu) (
+    by_cases (cond_holds eq c1.registers.nzcv) (λ at1.
+    let c4 = jump true 3 c1 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p1 in
+    step 0x54000060 c4 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c5 = skip (set_flags (sub_with_borrow 64 (x c4 0 % 2 ^ 64) (x c4 2 % 2 ^ 64) true).1 c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xeb02001f c5 (fetch_at code 4 0xeb02001f refl p4) refl (does_eb02001f rights c4) (
+    by_cases (cond_holds cs c5.registers.nzcv) (λ at5.
+    let c8 = jump true 3 c5 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p5 in
+    step 0x54000062 c8 (fetch_at code 5 0x54000062 refl p5) refl (does_54000062 rights c5 ∙ ap (λ t. some (jump t 3 c5)) at5) (
+    let all = low_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at5);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))) (λ at5.
+    let c6 = jump false 3 c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x54000062 c6 (fetch_at code 5 0x54000062 refl p5) refl (does_54000062 rights c5 ∙ ap (λ t. some (jump t 3 c5)) at5) (
+    let c7 = put 0 (x c6 2) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xaa0203e0 c7 (fetch_at code 6 0xaa0203e0 refl p6) refl (does_aa0203e0 rights c6) (
+    let c8 = put 1 (x c7 3) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xaa0303e1 c8 (fetch_at code 7 0xaa0303e1 refl p7) refl (does_aa0303e1 rights c7) (
+    let all = low_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at5);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))) (λ at1.
+    let c2 = jump false 3 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x54000060 c2 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    by_cases (cond_holds hi c2.registers.nzcv) (λ at2.
+    let c8 = jump true 6 c2 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p2 in
+    step 0x540000c8 c8 (fetch_at code 2 0x540000c8 refl p2) refl (does_540000c8 rights c2 ∙ ap (λ t. some (jump t 6 c2)) at2) (
+    let all = high_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))) (λ at2.
+    let c3 = jump false 6 c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x540000c8 c3 (fetch_at code 2 0x540000c8 refl p2) refl (does_540000c8 rights c2 ∙ ap (λ t. some (jump t 6 c2)) at2) (
+    let c6 = jump true 3 c3 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p3 in
+    step 0x14000003 c6 (fetch_at code 3 0x14000003 refl p3) refl (does_14000003 rights c3) (
+    let c7 = put 0 (x c6 2) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xaa0203e0 c7 (fetch_at code 6 0xaa0203e0 refl p6) refl (does_aa0203e0 rights c6) (
+    let c8 = put 1 (x c7 3) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xaa0303e1 c8 (fetch_at code 7 0xaa0303e1 refl p7) refl (does_aa0303e1 rights c7) (
+    let all = high_u128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))
+
+pub add_strict_i128 : CorrectLong (S.add strict) i128 [ 0xab020000, 0x9a030021 ]
+add_strict_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 + x cpu 2) (set_flags (add_with_carry 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64) false).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xab020000 c1 (fetch_at code 0 0xab020000 refl p0) refl (does_ab020000 rights cpu) (
+    let c2 = put 1 ((x c1 1 % 2 ^ 64) + (x c1 3 % 2 ^ 64) + cond c1.registers.nzcv.c 1 0) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9a030021 c2 (fetch_at code 1 0x9a030021 refl p1) refl (does_9a030021 rights c1) (
+    let all = long_add_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, encoded-strict i128 (a +ℤ b) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub sub_strict_i128 : CorrectLong (S.sub strict) i128 [ 0xeb020000, 0xda030021 ]
+sub_strict_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 64 + (2 ^ 64 - x cpu 2 % 2 ^ 64)) (set_flags (sub_with_borrow 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb020000 c1 (fetch_at code 0 0xeb020000 refl p0) refl (does_eb020000 rights cpu) (
+    let c2 = put 1 ((x c1 1 % 2 ^ 64) + (2 ^ 64 - 1 - (x c1 3 % 2 ^ 64)) + cond c1.registers.nzcv.c 1 0) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xda030021 c2 (fetch_at code 1 0xda030021 refl p1) refl (does_da030021 rights c1) (
+    let all = long_sub_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, encoded-strict i128 (a -ℤ b) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub mul_strict_i128 : CorrectLong (S.mul strict) i128 [ 0x9bc27c09, 0x9b037c0a, 0x9b027c2b, 0x9b027c00, 0x8b0a0121, 0x8b0b0021 ]
+mul_strict_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (umulh_op (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9bc27c09 c1 (fetch_at code 0 0x9bc27c09 refl p0) refl (does_9bc27c09 rights cpu) (
+    let c2 = put 10 ((x c1 0 % 2 ^ 64) * (x c1 3 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9b037c0a c2 (fetch_at code 1 0x9b037c0a refl p1) refl (does_9b037c0a rights c1) (
+    let c3 = put 11 ((x c2 1 % 2 ^ 64) * (x c2 2 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9b027c2b c3 (fetch_at code 2 0x9b027c2b refl p2) refl (does_9b027c2b rights c2) (
+    let c4 = put 0 ((x c3 0 % 2 ^ 64) * (x c3 2 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9b027c00 c4 (fetch_at code 3 0x9b027c00 refl p3) refl (does_9b027c00 rights c3) (
+    let c5 = put 1 (x c4 9 + x c4 10) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x8b0a0121 c5 (fetch_at code 4 0x8b0a0121 refl p4) refl (does_8b0a0121 rights c4) (
+    let c6 = put 1 (x c5 1 + x c5 11) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x8b0b0021 c6 (fetch_at code 5 0x8b0b0021 refl p5) refl (does_8b0b0021 rights c5) (
+    let all = long_mul_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, encoded-strict i128 (a *ℤ b) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))
+
+pub add_wrapping_i128 : CorrectLong (S.add wrapping) i128 [ 0xab020000, 0x9a030021 ]
+add_wrapping_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 + x cpu 2) (set_flags (add_with_carry 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64) false).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xab020000 c1 (fetch_at code 0 0xab020000 refl p0) refl (does_ab020000 rights cpu) (
+    let c2 = put 1 ((x c1 1 % 2 ^ 64) + (x c1 3 % 2 ^ 64) + cond c1.registers.nzcv.c 1 0) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9a030021 c2 (fetch_at code 1 0x9a030021 refl p1) refl (does_9a030021 rights c1) (
+    let all = long_add_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, encoded-wrapping i128 (a +ℤ b) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub sub_wrapping_i128 : CorrectLong (S.sub wrapping) i128 [ 0xeb020000, 0xda030021 ]
+sub_wrapping_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 64 + (2 ^ 64 - x cpu 2 % 2 ^ 64)) (set_flags (sub_with_borrow 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb020000 c1 (fetch_at code 0 0xeb020000 refl p0) refl (does_eb020000 rights cpu) (
+    let c2 = put 1 ((x c1 1 % 2 ^ 64) + (2 ^ 64 - 1 - (x c1 3 % 2 ^ 64)) + cond c1.registers.nzcv.c 1 0) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xda030021 c2 (fetch_at code 1 0xda030021 refl p1) refl (does_da030021 rights c1) (
+    let all = long_sub_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, encoded-wrapping i128 (a -ℤ b) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub mul_wrapping_i128 : CorrectLong (S.mul wrapping) i128 [ 0x9bc27c09, 0x9b037c0a, 0x9b027c2b, 0x9b027c00, 0x8b0a0121, 0x8b0b0021 ]
+mul_wrapping_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (umulh_op (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9bc27c09 c1 (fetch_at code 0 0x9bc27c09 refl p0) refl (does_9bc27c09 rights cpu) (
+    let c2 = put 10 ((x c1 0 % 2 ^ 64) * (x c1 3 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9b037c0a c2 (fetch_at code 1 0x9b037c0a refl p1) refl (does_9b037c0a rights c1) (
+    let c3 = put 11 ((x c2 1 % 2 ^ 64) * (x c2 2 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9b027c2b c3 (fetch_at code 2 0x9b027c2b refl p2) refl (does_9b027c2b rights c2) (
+    let c4 = put 0 ((x c3 0 % 2 ^ 64) * (x c3 2 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9b027c00 c4 (fetch_at code 3 0x9b027c00 refl p3) refl (does_9b027c00 rights c3) (
+    let c5 = put 1 (x c4 9 + x c4 10) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x8b0a0121 c5 (fetch_at code 4 0x8b0a0121 refl p4) refl (does_8b0a0121 rights c4) (
+    let c6 = put 1 (x c5 1 + x c5 11) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x8b0b0021 c6 (fetch_at code 5 0x8b0b0021 refl p5) refl (does_8b0b0021 rights c5) (
+    let all = long_mul_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, encoded-wrapping i128 (a *ℤ b) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))
+
+pub add_saturating_i128 : CorrectLong (S.add saturating) i128 [ 0xab020004, 0xba030025, 0x54000167, 0xf100007f, 0x92800009, 0xd280000a, 0x9a8aa124, 0xd29fffe9, 0xf2bfffe9, 0xf2dfffe9, 0xf2efffe9, 0xd2f0000a, 0x9a8aa125, 0xaa0403e0, 0xaa0503e1 ]
+add_saturating_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 4 (x cpu 0 + x cpu 2) (set_flags (add_with_carry 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64) false).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xab020004 c1 (fetch_at code 0 0xab020004 refl p0) refl (does_ab020004 rights cpu) (
+    let c2 = put 5 ((x c1 1 % 2 ^ 64) + (x c1 3 % 2 ^ 64) + cond c1.registers.nzcv.c 1 0) (set_flags (add_with_carry 64 (x c1 1 % 2 ^ 64) (x c1 3 % 2 ^ 64) c1.registers.nzcv.c).1 c1) in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xba030025 c2 (fetch_at code 1 0xba030025 refl p1) refl (does_ba030025 rights c1) (
+    by_cases (cond_holds vc c2.registers.nzcv) (λ at2.
+    let c13 = jump true 11 c2 in
+    let p13 : c13.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 13) = omega only p2 in
+    step 0x54000167 c13 (fetch_at code 2 0x54000167 refl p2) refl (does_54000167 rights c2 ∙ ap (λ t. some (jump t 11 c2)) at2) (
+    let c14 = put 0 (x c13 4) c13 in
+    let p14 : c14.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 14) = omega only p13 in
+    step 0xaa0403e0 c14 (fetch_at code 13 0xaa0403e0 refl p13) refl (does_aa0403e0 rights c13) (
+    let c15 = put 1 (x c14 5) c14 in
+    let p15 : c15.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 15) = omega only p14 in
+    step 0xaa0503e1 c15 (fetch_at code 14 0xaa0503e1 refl p14) refl (does_aa0503e1 rights c14) (
+    let sure = sym (no_long_carry_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1) ∙ at2 in
+    let all = long_add_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, clamp_fits i128 (a +ℤ b) sure, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p15;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at2.
+    let c3 = jump false 11 c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x54000167 c3 (fetch_at code 2 0x54000167 refl p2) refl (does_54000167 rights c2 ∙ ap (λ t. some (jump t 11 c2)) at2) (
+    let c4 = skip (set_flags (sub_with_borrow 64 (x c3 3 % 2 ^ 64) 0 true).1 c3) in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xf100007f c4 (fetch_at code 3 0xf100007f refl p3) refl (does_f100007f rights c3) (
+    let c5 = put 9 (18446744073709551615) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x92800009 c5 (fetch_at code 4 0x92800009 refl p4) refl (does_92800009 rights c4) (
+    let c6 = put 10 (0) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xd280000a c6 (fetch_at code 5 0xd280000a refl p5) refl (does_d280000a rights c5) (
+    let c7 = put 4 (cond (cond_holds ge c6.registers.nzcv) (x c6 9) (x c6 10)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x9a8aa124 c7 (fetch_at code 6 0x9a8aa124 refl p6) refl (does_9a8aa124 rights c6) (
+    let c8 = put 9 (65535) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xd29fffe9 c8 (fetch_at code 7 0xd29fffe9 refl p7) refl (does_d29fffe9 rights c7) (
+    let c9 = put 9 (bit_or (bit_and (x c8 9 % 2 ^ 64) 18446744069414649855) 4294901760) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0xf2bfffe9 c9 (fetch_at code 8 0xf2bfffe9 refl p8) refl (does_f2bfffe9 rights c8) (
+    let c10 = put 9 (bit_or (bit_and (x c9 9 % 2 ^ 64) 18446462603027808255) 281470681743360) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0xf2dfffe9 c10 (fetch_at code 9 0xf2dfffe9 refl p9) refl (does_f2dfffe9 rights c9) (
+    let c11 = put 9 (bit_or (bit_and (x c10 9 % 2 ^ 64) 281474976710655) 9223090561878065152) c10 in
+    let p11 : c11.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 11) = omega only p10 in
+    step 0xf2efffe9 c11 (fetch_at code 10 0xf2efffe9 refl p10) refl (does_f2efffe9 rights c10) (
+    let c12 = put 10 (9223372036854775808) c11 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p11 in
+    step 0xd2f0000a c12 (fetch_at code 11 0xd2f0000a refl p11) refl (does_d2f0000a rights c11) (
+    let c13 = put 5 (cond (cond_holds ge c12.registers.nzcv) (x c12 9) (x c12 10)) c12 in
+    let p13 : c13.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 13) = omega only p12 in
+    step 0x9a8aa125 c13 (fetch_at code 12 0x9a8aa125 refl p12) refl (does_9a8aa125 rights c12) (
+    let c14 = put 0 (x c13 4) c13 in
+    let p14 : c14.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 14) = omega only p13 in
+    step 0xaa0403e0 c14 (fetch_at code 13 0xaa0403e0 refl p13) refl (does_aa0403e0 rights c13) (
+    let c15 = put 1 (x c14 5) c14 in
+    let p15 : c15.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 15) = omega only p14 in
+    step 0xaa0503e1 c15 (fetch_at code 14 0xaa0503e1 refl p14) refl (does_aa0503e1 rights c14) (
+    let sure = sym (no_long_carry_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1) ∙ at2 in
+    arrived (record {
+      result = grind_qf only (long_end_add_i128 (x cpu 2) (x cpu 3) a b fit_a fit_b sure held.1, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p15;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))))))))))
+
+pub sub_saturating_i128 : CorrectLong (S.sub saturating) i128 [ 0xeb020004, 0xfa030025, 0x54000167, 0xf100007f, 0xd2800009, 0x9280000a, 0x9a8aa124, 0xd2f00009, 0xd29fffea, 0xf2bfffea, 0xf2dfffea, 0xf2efffea, 0x9a8aa125, 0xaa0403e0, 0xaa0503e1 ]
+sub_saturating_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 4 (x cpu 0 % 2 ^ 64 + (2 ^ 64 - x cpu 2 % 2 ^ 64)) (set_flags (sub_with_borrow 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb020004 c1 (fetch_at code 0 0xeb020004 refl p0) refl (does_eb020004 rights cpu) (
+    let c2 = put 5 ((x c1 1 % 2 ^ 64) + (2 ^ 64 - 1 - (x c1 3 % 2 ^ 64)) + cond c1.registers.nzcv.c 1 0) (set_flags (sub_with_borrow 64 (x c1 1 % 2 ^ 64) (x c1 3 % 2 ^ 64) c1.registers.nzcv.c).1 c1) in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xfa030025 c2 (fetch_at code 1 0xfa030025 refl p1) refl (does_fa030025 rights c1) (
+    by_cases (cond_holds vc c2.registers.nzcv) (λ at2.
+    let c13 = jump true 11 c2 in
+    let p13 : c13.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 13) = omega only p2 in
+    step 0x54000167 c13 (fetch_at code 2 0x54000167 refl p2) refl (does_54000167 rights c2 ∙ ap (λ t. some (jump t 11 c2)) at2) (
+    let c14 = put 0 (x c13 4) c13 in
+    let p14 : c14.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 14) = omega only p13 in
+    step 0xaa0403e0 c14 (fetch_at code 13 0xaa0403e0 refl p13) refl (does_aa0403e0 rights c13) (
+    let c15 = put 1 (x c14 5) c14 in
+    let p15 : c15.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 15) = omega only p14 in
+    step 0xaa0503e1 c15 (fetch_at code 14 0xaa0503e1 refl p14) refl (does_aa0503e1 rights c14) (
+    let sure = sym (no_long_borrow_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1) ∙ at2 in
+    let all = long_sub_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b held.0 held.1 in
+    arrived (record {
+      result = grind_qf only (all, clamp_fits i128 (a -ℤ b) sure, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p15;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at2.
+    let c3 = jump false 11 c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x54000167 c3 (fetch_at code 2 0x54000167 refl p2) refl (does_54000167 rights c2 ∙ ap (λ t. some (jump t 11 c2)) at2) (
+    let c4 = skip (set_flags (sub_with_borrow 64 (x c3 3 % 2 ^ 64) 0 true).1 c3) in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xf100007f c4 (fetch_at code 3 0xf100007f refl p3) refl (does_f100007f rights c3) (
+    let c5 = put 9 (0) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd2800009 c5 (fetch_at code 4 0xd2800009 refl p4) refl (does_d2800009 rights c4) (
+    let c6 = put 10 (18446744073709551615) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x9280000a c6 (fetch_at code 5 0x9280000a refl p5) refl (does_9280000a rights c5) (
+    let c7 = put 4 (cond (cond_holds ge c6.registers.nzcv) (x c6 9) (x c6 10)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x9a8aa124 c7 (fetch_at code 6 0x9a8aa124 refl p6) refl (does_9a8aa124 rights c6) (
+    let c8 = put 9 (9223372036854775808) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xd2f00009 c8 (fetch_at code 7 0xd2f00009 refl p7) refl (does_d2f00009 rights c7) (
+    let c9 = put 10 (65535) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0xd29fffea c9 (fetch_at code 8 0xd29fffea refl p8) refl (does_d29fffea rights c8) (
+    let c10 = put 10 (bit_or (bit_and (x c9 10 % 2 ^ 64) 18446744069414649855) 4294901760) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0xf2bfffea c10 (fetch_at code 9 0xf2bfffea refl p9) refl (does_f2bfffea rights c9) (
+    let c11 = put 10 (bit_or (bit_and (x c10 10 % 2 ^ 64) 18446462603027808255) 281470681743360) c10 in
+    let p11 : c11.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 11) = omega only p10 in
+    step 0xf2dfffea c11 (fetch_at code 10 0xf2dfffea refl p10) refl (does_f2dfffea rights c10) (
+    let c12 = put 10 (bit_or (bit_and (x c11 10 % 2 ^ 64) 281474976710655) 9223090561878065152) c11 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p11 in
+    step 0xf2efffea c12 (fetch_at code 11 0xf2efffea refl p11) refl (does_f2efffea rights c11) (
+    let c13 = put 5 (cond (cond_holds ge c12.registers.nzcv) (x c12 9) (x c12 10)) c12 in
+    let p13 : c13.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 13) = omega only p12 in
+    step 0x9a8aa125 c13 (fetch_at code 12 0x9a8aa125 refl p12) refl (does_9a8aa125 rights c12) (
+    let c14 = put 0 (x c13 4) c13 in
+    let p14 : c14.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 14) = omega only p13 in
+    step 0xaa0403e0 c14 (fetch_at code 13 0xaa0403e0 refl p13) refl (does_aa0403e0 rights c13) (
+    let c15 = put 1 (x c14 5) c14 in
+    let p15 : c15.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 15) = omega only p14 in
+    step 0xaa0503e1 c15 (fetch_at code 14 0xaa0503e1 refl p14) refl (does_aa0503e1 rights c14) (
+    let sure = sym (no_long_borrow_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1) ∙ at2 in
+    arrived (record {
+      result = grind_qf only (long_end_sub_i128 (x cpu 2) (x cpu 3) a b fit_a fit_b sure held.1, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p15;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))))))))))
+
+pub bit_and_i128 : CorrectLong S.bit_and i128 [ 0x8a020000, 0x8a030021 ]
+bit_and_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (bit_and (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x8a020000 c1 (fetch_at code 0 0x8a020000 refl p0) refl (does_8a020000 rights cpu) (
+    let c2 = put 1 (bit_and (x c1 1 % 2 ^ 64) (x c1 3 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x8a030021 c2 (fetch_at code 1 0x8a030021 refl p1) refl (does_8a030021 rights c1) (
+    arrived (record {
+      result = omega only (long_and_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b v held.0 held.1 gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub bit_or_i128 : CorrectLong S.bit_or i128 [ 0xaa020000, 0xaa030021 ]
+bit_or_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (bit_or (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xaa020000 c1 (fetch_at code 0 0xaa020000 refl p0) refl (does_aa020000 rights cpu) (
+    let c2 = put 1 (bit_or (x c1 1 % 2 ^ 64) (x c1 3 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xaa030021 c2 (fetch_at code 1 0xaa030021 refl p1) refl (does_aa030021 rights c1) (
+    arrived (record {
+      result = omega only (long_or_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b v held.0 held.1 gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub bit_xor_i128 : CorrectLong S.bit_xor i128 [ 0xca020000, 0xca030021 ]
+bit_xor_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (bit_xor (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xca020000 c1 (fetch_at code 0 0xca020000 refl p0) refl (does_ca020000 rights cpu) (
+    let c2 = put 1 (bit_xor (x c1 1 % 2 ^ 64) (x c1 3 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xca030021 c2 (fetch_at code 1 0xca030021 refl p1) refl (does_ca030021 rights c1) (
+    arrived (record {
+      result = omega only (long_xor_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b v held.0 held.1 gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub bit_nand_i128 : CorrectLong S.bit_nand i128 [ 0x8a020000, 0xaa2003e0, 0x8a030021, 0xaa2103e1 ]
+bit_nand_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (bit_and (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x8a020000 c1 (fetch_at code 0 0x8a020000 refl p0) refl (does_8a020000 rights cpu) (
+    let c2 = put 0 (2 ^ 64 - 1 - x c1 0 % 2 ^ 64) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xaa2003e0 c2 (fetch_at code 1 0xaa2003e0 refl p1) refl (does_aa2003e0 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 3 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a030021 c3 (fetch_at code 2 0x8a030021 refl p2) refl (does_8a030021 rights c2) (
+    let c4 = put 1 (2 ^ 64 - 1 - x c3 1 % 2 ^ 64) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xaa2103e1 c4 (fetch_at code 3 0xaa2103e1 refl p3) refl (does_aa2103e1 rights c3) (
+    arrived (record {
+      result = omega only (long_nand_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b v held.0 held.1 gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p4;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))
+
+pub neg_i128 : CorrectLongUnary S.neg i128 [ 0xeb0003e0, 0xda0103e1 ]
+neg_i128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (0 % 2 ^ 64 + (2 ^ 64 - x cpu 0 % 2 ^ 64)) (set_flags (sub_with_borrow 64 0 (x cpu 0 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb0003e0 c1 (fetch_at code 0 0xeb0003e0 refl p0) refl (does_eb0003e0 rights cpu) (
+    let c2 = put 1 (0 + (2 ^ 64 - 1 - (x c1 1 % 2 ^ 64)) + cond c1.registers.nzcv.c 1 0) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xda0103e1 c2 (fetch_at code 1 0xda0103e1 refl p1) refl (does_da0103e1 rights c1) (
+    arrived (record {
+      result = grind_qf only (long_neg_i128 (x cpu 0) (x cpu 1) a held, encoded-strict i128 (neg_ℤ a) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub not_i128 : CorrectLongUnary S.UnaryOp.not i128 [ 0xaa2003e0, 0xaa2103e1 ]
+not_i128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (2 ^ 64 - 1 - x cpu 0 % 2 ^ 64) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xaa2003e0 c1 (fetch_at code 0 0xaa2003e0 refl p0) refl (does_aa2003e0 rights cpu) (
+    let c2 = put 1 (2 ^ 64 - 1 - x c1 1 % 2 ^ 64) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xaa2103e1 c2 (fetch_at code 1 0xaa2103e1 refl p1) refl (does_aa2103e1 rights c1) (
+    arrived (record {
+      result = omega only (long_not_i128 (x cpu 0) (x cpu 1) a v held gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub swap_bytes_i128 : CorrectLongUnary S.swap_bytes i128 [ 0xdac00c02, 0xdac00c20, 0xaa0203e1 ]
+swap_bytes_i128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 2 (rev64_op (x cpu 0 % 2 ^ 64 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xdac00c02 c1 (fetch_at code 0 0xdac00c02 refl p0) refl (does_dac00c02 rights cpu) (
+    let c2 = put 0 (rev64_op (x c1 1 % 2 ^ 64 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xdac00c20 c2 (fetch_at code 1 0xdac00c20 refl p1) refl (does_dac00c20 rights c1) (
+    let c3 = put 1 (x c2 2) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xaa0203e1 c3 (fetch_at code 2 0xaa0203e1 refl p2) refl (does_aa0203e1 rights c2) (
+    let swapped0 : rev64_op (x cpu 0 % 2 ^ 64 % 2 ^ 64) ≡ bytes_swapped 64 (x cpu 0 % 2 ^ 64) = rev64_all (x cpu 0 % 2 ^ 64 % 2 ^ 64) ∙ ap (bytes_swapped 64) omega in
+    let swapped1 : rev64_op (x cpu 1 % 2 ^ 64 % 2 ^ 64) ≡ bytes_swapped 64 (x cpu 1 % 2 ^ 64) = rev64_all (x cpu 1 % 2 ^ 64 % 2 ^ 64) ∙ ap (bytes_swapped 64) omega in
+    arrived (record {
+      result = omega only (swapped0, swapped1, long_swap_i128 (x cpu 0) (x cpu 1) a v held gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub reverse_bits_i128 : CorrectLongUnary S.reverse_bits i128 [ 0xdac00002, 0xdac00020, 0xaa0203e1 ]
+reverse_bits_i128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 2 (mirrored 64 ((x cpu 0 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64) 0) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xdac00002 c1 (fetch_at code 0 0xdac00002 refl p0) refl (does_dac00002 rights cpu) (
+    let c2 = put 0 (mirrored 64 ((x c1 1 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64) 0) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xdac00020 c2 (fetch_at code 1 0xdac00020 refl p1) refl (does_dac00020 rights c1) (
+    let c3 = put 1 (x c2 2) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xaa0203e1 c3 (fetch_at code 2 0xaa0203e1 refl p2) refl (does_aa0203e1 rights c2) (
+    let turned0 : mirrored 64 (x cpu 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0 ≡ mirrored 64 (x cpu 0 % 2 ^ 64) 0 = ap (λ n. mirrored 64 n 0) omega in
+    let turned1 : mirrored 64 (x cpu 1 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0 ≡ mirrored 64 (x cpu 1 % 2 ^ 64) 0 = ap (λ n. mirrored 64 n 0) omega in
+    arrived (record {
+      result = omega only (turned0, turned1, long_mirror_i128 (x cpu 0) (x cpu 1) a v held gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub leading_zeros_i128 : CorrectLongUnary S.leading_zeros i128 [ 0xb50000a1, 0xdac01000, 0x91010000, 0xd2800001, 0x14000003, 0xdac01020, 0xd2800001 ]
+leading_zeros_i128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    by_cases (not (eqb (x cpu 1 % 2 ^ 64) 0)) (λ at0.
+    let c5 = jump true 5 cpu in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p0 in
+    step 0xb50000a1 c5 (fetch_at code 0 0xb50000a1 refl p0) refl (does_b50000a1 rights cpu ∙ ap (λ t. some (jump t 5 cpu)) at0) (
+    let c6 = put 0 (leading 64 ((x c5 1 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xdac01020 c6 (fetch_at code 5 0xdac01020 refl p5) refl (does_dac01020 rights c5) (
+    let c7 = put 1 (0) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xd2800001 c7 (fetch_at code 6 0xd2800001 refl p6) refl (does_d2800001 rights c6) (
+    let found : leading 64 (x cpu 1 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ≡ leading 64 (x cpu 1 % 2 ^ 64) = ap (leading 64) omega in
+    let some_ : 0 < x cpu 1 % 2 ^ 64 = grind_qf only at0 in
+    let all = long_lead_i128 (x cpu 0) (x cpu 1) a v held gives in
+    arrived (record {
+      result = omega only (found, all.1 some_, all.2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p7;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at0.
+    let c1 = jump false 5 cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xb50000a1 c1 (fetch_at code 0 0xb50000a1 refl p0) refl (does_b50000a1 rights cpu ∙ ap (λ t. some (jump t 5 cpu)) at0) (
+    let c2 = put 0 (leading 64 ((x c1 0 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xdac01000 c2 (fetch_at code 1 0xdac01000 refl p1) refl (does_dac01000 rights c1) (
+    let c3 = put 0 (x c2 0 + 64) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x91010000 c3 (fetch_at code 2 0x91010000 refl p2) refl (does_91010000 rights c2) (
+    let c4 = put 1 (0) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xd2800001 c4 (fetch_at code 3 0xd2800001 refl p3) refl (does_d2800001 rights c3) (
+    let c7 = jump true 3 c4 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p4 in
+    step 0x14000003 c7 (fetch_at code 4 0x14000003 refl p4) refl (does_14000003 rights c4) (
+    let found : leading 64 (x cpu 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ≡ leading 64 (x cpu 0 % 2 ^ 64) = ap (leading 64) omega in
+    let none_ : x cpu 1 % 2 ^ 64 ≡ 0 = grind_qf only at0 in
+    let all = long_lead_i128 (x cpu 0) (x cpu 1) a v held gives in
+    arrived (record {
+      result = omega only (found, all.0 none_, all.2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p7;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))
+
+pub trailing_zeros_i128 : CorrectLongUnary S.trailing_zeros i128 [ 0xb50000c0, 0xdac00020, 0xdac01000, 0x91010000, 0xd2800001, 0x14000004, 0xdac00000, 0xdac01000, 0xd2800001 ]
+trailing_zeros_i128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    by_cases (not (eqb (x cpu 0 % 2 ^ 64) 0)) (λ at0.
+    let c6 = jump true 6 cpu in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p0 in
+    step 0xb50000c0 c6 (fetch_at code 0 0xb50000c0 refl p0) refl (does_b50000c0 rights cpu ∙ ap (λ t. some (jump t 6 cpu)) at0) (
+    let c7 = put 0 (mirrored 64 ((x c6 0 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64) 0) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xdac00000 c7 (fetch_at code 6 0xdac00000 refl p6) refl (does_dac00000 rights c6) (
+    let c8 = put 0 (leading 64 ((x c7 0 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64)) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xdac01000 c8 (fetch_at code 7 0xdac01000 refl p7) refl (does_dac01000 rights c7) (
+    let c9 = put 1 (0) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0xd2800001 c9 (fetch_at code 8 0xd2800001 refl p8) refl (does_d2800001 rights c8) (
+    let found : leading 64 (mirrored 64 (x cpu 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ≡ trailing 64 (x cpu 0 % 2 ^ 64) = ap (leading 64) {y = mirrored 64 (x cpu 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0} (omega only (mirrored-lt 64 (x cpu 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64))) ∙ leading_mirrored 64 (x cpu 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ∙ ap (trailing 64) omega in
+    let some_ : 0 < x cpu 0 % 2 ^ 64 = grind_qf only at0 in
+    let all = long_trail_i128 (x cpu 0) (x cpu 1) a v held gives in
+    arrived (record {
+      result = omega only (found, all.1 some_, all.2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p9;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))) (λ at0.
+    let c1 = jump false 6 cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xb50000c0 c1 (fetch_at code 0 0xb50000c0 refl p0) refl (does_b50000c0 rights cpu ∙ ap (λ t. some (jump t 6 cpu)) at0) (
+    let c2 = put 0 (mirrored 64 ((x c1 1 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64) 0) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xdac00020 c2 (fetch_at code 1 0xdac00020 refl p1) refl (does_dac00020 rights c1) (
+    let c3 = put 0 (leading 64 ((x c2 0 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xdac01000 c3 (fetch_at code 2 0xdac01000 refl p2) refl (does_dac01000 rights c2) (
+    let c4 = put 0 (x c3 0 + 64) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x91010000 c4 (fetch_at code 3 0x91010000 refl p3) refl (does_91010000 rights c3) (
+    let c5 = put 1 (0) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd2800001 c5 (fetch_at code 4 0xd2800001 refl p4) refl (does_d2800001 rights c4) (
+    let c9 = jump true 4 c5 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p5 in
+    step 0x14000004 c9 (fetch_at code 5 0x14000004 refl p5) refl (does_14000004 rights c5) (
+    let found : leading 64 (mirrored 64 (x cpu 1 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ≡ trailing 64 (x cpu 1 % 2 ^ 64) = ap (leading 64) {y = mirrored 64 (x cpu 1 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0} (omega only (mirrored-lt 64 (x cpu 1 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64))) ∙ leading_mirrored 64 (x cpu 1 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ∙ ap (trailing 64) omega in
+    let none_ : x cpu 0 % 2 ^ 64 ≡ 0 = grind_qf only at0 in
+    let all = long_trail_i128 (x cpu 0) (x cpu 1) a v held gives in
+    arrived (record {
+      result = omega only (found, all.0 none_, all.2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p9;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))))
+
+pub abs_strict_i128 : CorrectLongUnary (S.abs strict) i128 [ 0xf100003f, 0x5400006a, 0xeb0003e0, 0xda0103e1 ]
+abs_strict_i128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) 0 true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xf100003f c1 (fetch_at code 0 0xf100003f refl p0) refl (does_f100003f rights cpu) (
+    by_cases (cond_holds ge c1.registers.nzcv) (λ at1.
+    let c4 = jump true 3 c1 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p1 in
+    step 0x5400006a c4 (fetch_at code 1 0x5400006a refl p1) refl (does_5400006a rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let sign = sym (not_negative (x cpu 0) (x cpu 1) a fit held) ∙ at1 in
+    let same = ap (to_bits i128) ((magnitude_is a).0 sign) in
+    arrived (record {
+      result = omega only (same, held, encoded-strict i128 (pos (magnitude a)) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p4;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))) (λ at1.
+    let c2 = jump false 3 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x5400006a c2 (fetch_at code 1 0x5400006a refl p1) refl (does_5400006a rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c3 = put 0 (0 % 2 ^ 64 + (2 ^ 64 - x c2 0 % 2 ^ 64)) (set_flags (sub_with_borrow 64 0 (x c2 0 % 2 ^ 64) true).1 c2) in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xeb0003e0 c3 (fetch_at code 2 0xeb0003e0 refl p2) refl (does_eb0003e0 rights c2) (
+    let c4 = put 1 (0 + (2 ^ 64 - 1 - (x c3 1 % 2 ^ 64)) + cond c3.registers.nzcv.c 1 0) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xda0103e1 c4 (fetch_at code 3 0xda0103e1 refl p3) refl (does_da0103e1 rights c3) (
+    let sign = sym (not_negative (x cpu 0) (x cpu 1) a fit held) ∙ at1 in
+    let same = ap (to_bits i128) ((magnitude_is a).1 sign) in
+    let turned = long_neg_i128 (x cpu 0) (x cpu 1) a held in
+    arrived (record {
+      result = grind_qf only (same, turned, encoded-strict i128 (pos (magnitude a)) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p4;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub abs_wrapping_i128 : CorrectLongUnary (S.abs wrapping) i128 [ 0xf100003f, 0x5400006a, 0xeb0003e0, 0xda0103e1 ]
+abs_wrapping_i128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) 0 true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xf100003f c1 (fetch_at code 0 0xf100003f refl p0) refl (does_f100003f rights cpu) (
+    by_cases (cond_holds ge c1.registers.nzcv) (λ at1.
+    let c4 = jump true 3 c1 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p1 in
+    step 0x5400006a c4 (fetch_at code 1 0x5400006a refl p1) refl (does_5400006a rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let sign = sym (not_negative (x cpu 0) (x cpu 1) a fit held) ∙ at1 in
+    let same = ap (to_bits i128) ((magnitude_is a).0 sign) in
+    arrived (record {
+      result = omega only (same, held, encoded-wrapping i128 (pos (magnitude a)) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p4;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))) (λ at1.
+    let c2 = jump false 3 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x5400006a c2 (fetch_at code 1 0x5400006a refl p1) refl (does_5400006a rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c3 = put 0 (0 % 2 ^ 64 + (2 ^ 64 - x c2 0 % 2 ^ 64)) (set_flags (sub_with_borrow 64 0 (x c2 0 % 2 ^ 64) true).1 c2) in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xeb0003e0 c3 (fetch_at code 2 0xeb0003e0 refl p2) refl (does_eb0003e0 rights c2) (
+    let c4 = put 1 (0 + (2 ^ 64 - 1 - (x c3 1 % 2 ^ 64)) + cond c3.registers.nzcv.c 1 0) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xda0103e1 c4 (fetch_at code 3 0xda0103e1 refl p3) refl (does_da0103e1 rights c3) (
+    let sign = sym (not_negative (x cpu 0) (x cpu 1) a fit held) ∙ at1 in
+    let same = ap (to_bits i128) ((magnitude_is a).1 sign) in
+    let turned = long_neg_i128 (x cpu 0) (x cpu 1) a held in
+    arrived (record {
+      result = grind_qf only (same, turned, encoded-wrapping i128 (pos (magnitude a)) v gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p4;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub abs_saturating_i128 : CorrectLongUnary (S.abs saturating) i128 [ 0xf100003f, 0x540001aa, 0xb5000140, 0xd2f00009, 0xeb09003f, 0x540000e1, 0x92800000, 0xd29fffe1, 0xf2bfffe1, 0xf2dfffe1, 0xf2efffe1, 0x14000003, 0xeb0003e0, 0xda0103e1 ]
+abs_saturating_i128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) 0 true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xf100003f c1 (fetch_at code 0 0xf100003f refl p0) refl (does_f100003f rights cpu) (
+    by_cases (cond_holds ge c1.registers.nzcv) (λ at1.
+    let c14 = jump true 13 c1 in
+    let p14 : c14.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 14) = omega only p1 in
+    step 0x540001aa c14 (fetch_at code 1 0x540001aa refl p1) refl (does_540001aa rights c1 ∙ ap (λ t. some (jump t 13 c1)) at1) (
+    let sign = sym (not_negative (x cpu 0) (x cpu 1) a fit held) ∙ at1 in
+    let same = ap (λ n. to_bits i128 (clamp i128 n)) ((magnitude_is a).0 sign) ∙ clamp_fits i128 a fit in
+    arrived (record {
+      result = omega only (same, held, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p14;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))) (λ at1.
+    let c2 = jump false 13 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x540001aa c2 (fetch_at code 1 0x540001aa refl p1) refl (does_540001aa rights c1 ∙ ap (λ t. some (jump t 13 c1)) at1) (
+    by_cases (not (eqb (x c2 0 % 2 ^ 64) 0)) (λ at2.
+    let c12 = jump true 10 c2 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p2 in
+    step 0xb5000140 c12 (fetch_at code 2 0xb5000140 refl p2) refl (does_b5000140 rights c2 ∙ ap (λ t. some (jump t 10 c2)) at2) (
+    let c13 = put 0 (0 % 2 ^ 64 + (2 ^ 64 - x c12 0 % 2 ^ 64)) (set_flags (sub_with_borrow 64 0 (x c12 0 % 2 ^ 64) true).1 c12) in
+    let p13 : c13.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 13) = omega only p12 in
+    step 0xeb0003e0 c13 (fetch_at code 12 0xeb0003e0 refl p12) refl (does_eb0003e0 rights c12) (
+    let c14 = put 1 (0 + (2 ^ 64 - 1 - (x c13 1 % 2 ^ 64)) + cond c13.registers.nzcv.c 1 0) c13 in
+    let p14 : c14.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 14) = omega only p13 in
+    step 0xda0103e1 c14 (fetch_at code 13 0xda0103e1 refl p13) refl (does_da0103e1 rights c13) (
+    let sign = sym (not_negative (x cpu 0) (x cpu 1) a fit held) ∙ at1 in
+    let same = ap (λ n. to_bits i128 (clamp i128 n)) ((magnitude_is a).1 sign) in
+    let least = least_long (x cpu 0) (x cpu 1) a fit held sign in
+    let sure : fits i128 (neg_ℤ a) ≡ true = grind_qf only (least, at2) in
+    let turned = long_neg_i128 (x cpu 0) (x cpu 1) a held in
+    arrived (record {
+      result = grind_qf only (same, turned, clamp_fits i128 (neg_ℤ a) sure, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p14;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at2.
+    let c3 = jump false 10 c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xb5000140 c3 (fetch_at code 2 0xb5000140 refl p2) refl (does_b5000140 rights c2 ∙ ap (λ t. some (jump t 10 c2)) at2) (
+    let c4 = put 9 (9223372036854775808) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xd2f00009 c4 (fetch_at code 3 0xd2f00009 refl p3) refl (does_d2f00009 rights c3) (
+    let c5 = skip (set_flags (sub_with_borrow 64 (x c4 1 % 2 ^ 64) (x c4 9 % 2 ^ 64) true).1 c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xeb09003f c5 (fetch_at code 4 0xeb09003f refl p4) refl (does_eb09003f rights c4) (
+    by_cases (cond_holds ne c5.registers.nzcv) (λ at5.
+    let c12 = jump true 7 c5 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p5 in
+    step 0x540000e1 c12 (fetch_at code 5 0x540000e1 refl p5) refl (does_540000e1 rights c5 ∙ ap (λ t. some (jump t 7 c5)) at5) (
+    let c13 = put 0 (0 % 2 ^ 64 + (2 ^ 64 - x c12 0 % 2 ^ 64)) (set_flags (sub_with_borrow 64 0 (x c12 0 % 2 ^ 64) true).1 c12) in
+    let p13 : c13.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 13) = omega only p12 in
+    step 0xeb0003e0 c13 (fetch_at code 12 0xeb0003e0 refl p12) refl (does_eb0003e0 rights c12) (
+    let c14 = put 1 (0 + (2 ^ 64 - 1 - (x c13 1 % 2 ^ 64)) + cond c13.registers.nzcv.c 1 0) c13 in
+    let p14 : c14.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 14) = omega only p13 in
+    step 0xda0103e1 c14 (fetch_at code 13 0xda0103e1 refl p13) refl (does_da0103e1 rights c13) (
+    let sign = sym (not_negative (x cpu 0) (x cpu 1) a fit held) ∙ at1 in
+    let same = ap (λ n. to_bits i128 (clamp i128 n)) ((magnitude_is a).1 sign) in
+    let least = least_long (x cpu 0) (x cpu 1) a fit held sign in
+    let sure : fits i128 (neg_ℤ a) ≡ true = grind_qf only (least, at2, at5) in
+    let turned = long_neg_i128 (x cpu 0) (x cpu 1) a held in
+    arrived (record {
+      result = grind_qf only (same, turned, clamp_fits i128 (neg_ℤ a) sure, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p14;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at5.
+    let c6 = jump false 7 c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x540000e1 c6 (fetch_at code 5 0x540000e1 refl p5) refl (does_540000e1 rights c5 ∙ ap (λ t. some (jump t 7 c5)) at5) (
+    let c7 = put 0 (18446744073709551615) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x92800000 c7 (fetch_at code 6 0x92800000 refl p6) refl (does_92800000 rights c6) (
+    let c8 = put 1 (65535) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xd29fffe1 c8 (fetch_at code 7 0xd29fffe1 refl p7) refl (does_d29fffe1 rights c7) (
+    let c9 = put 1 (bit_or (bit_and (x c8 1 % 2 ^ 64) 18446744069414649855) 4294901760) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0xf2bfffe1 c9 (fetch_at code 8 0xf2bfffe1 refl p8) refl (does_f2bfffe1 rights c8) (
+    let c10 = put 1 (bit_or (bit_and (x c9 1 % 2 ^ 64) 18446462603027808255) 281470681743360) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0xf2dfffe1 c10 (fetch_at code 9 0xf2dfffe1 refl p9) refl (does_f2dfffe1 rights c9) (
+    let c11 = put 1 (bit_or (bit_and (x c10 1 % 2 ^ 64) 281474976710655) 9223090561878065152) c10 in
+    let p11 : c11.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 11) = omega only p10 in
+    step 0xf2efffe1 c11 (fetch_at code 10 0xf2efffe1 refl p10) refl (does_f2efffe1 rights c10) (
+    let c14 = jump true 3 c11 in
+    let p14 : c14.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 14) = omega only p11 in
+    step 0x14000003 c14 (fetch_at code 11 0x14000003 refl p11) refl (does_14000003 rights c11) (
+    let sign = sym (not_negative (x cpu 0) (x cpu 1) a fit held) ∙ at1 in
+    let same = ap (λ n. to_bits i128 (clamp i128 n)) ((magnitude_is a).1 sign) in
+    let least = least_long (x cpu 0) (x cpu 1) a fit held sign in
+    let over : fits i128 (neg_ℤ a) ≡ false = grind_qf only (least, at2, at5) in
+    arrived (record {
+      result = omega only (same, negated_least a fit over, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p14;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))))))))))))
+
+pub eq_i128 : CorrectLongTest S.eq i128 [ 0xca020009, 0xca03002a, 0xaa0a0129, 0xf100013f, 0x9a9f17e0 ]
+eq_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (bit_xor (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xca020009 c1 (fetch_at code 0 0xca020009 refl p0) refl (does_ca020009 rights cpu) (
+    let c2 = put 10 (bit_xor (x c1 1 % 2 ^ 64) (x c1 3 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xca03002a c2 (fetch_at code 1 0xca03002a refl p1) refl (does_ca03002a rights c1) (
+    let c3 = put 9 (bit_or (x c2 9 % 2 ^ 64) (x c2 10 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xaa0a0129 c3 (fetch_at code 2 0xaa0a0129 refl p2) refl (does_aa0a0129 rights c2) (
+    let c4 = skip (set_flags (sub_with_borrow 64 (x c3 9 % 2 ^ 64) 0 true).1 c3) in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xf100013f c4 (fetch_at code 3 0xf100013f refl p3) refl (does_f100013f rights c3) (
+    let c5 = put 0 (cond (cond_holds ne c4.registers.nzcv) 0 1) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x9a9f17e0 c5 (fetch_at code 4 0x9a9f17e0 refl p4) refl (does_9a9f17e0 rights c4) (
+    let same = differ_bits (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) ∙ ap₂ eqb held.0 held.1 ∙ equal_i128 a b fit_a fit_b in
+    arrived (record {
+      result = grind_qf only (same, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub ne_i128 : CorrectLongTest S.ne i128 [ 0xca020009, 0xca03002a, 0xaa0a0129, 0xf100013f, 0x9a9f07e0 ]
+ne_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (bit_xor (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xca020009 c1 (fetch_at code 0 0xca020009 refl p0) refl (does_ca020009 rights cpu) (
+    let c2 = put 10 (bit_xor (x c1 1 % 2 ^ 64) (x c1 3 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xca03002a c2 (fetch_at code 1 0xca03002a refl p1) refl (does_ca03002a rights c1) (
+    let c3 = put 9 (bit_or (x c2 9 % 2 ^ 64) (x c2 10 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xaa0a0129 c3 (fetch_at code 2 0xaa0a0129 refl p2) refl (does_aa0a0129 rights c2) (
+    let c4 = skip (set_flags (sub_with_borrow 64 (x c3 9 % 2 ^ 64) 0 true).1 c3) in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xf100013f c4 (fetch_at code 3 0xf100013f refl p3) refl (does_f100013f rights c3) (
+    let c5 = put 0 (cond (cond_holds eq c4.registers.nzcv) 0 1) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x9a9f07e0 c5 (fetch_at code 4 0x9a9f07e0 refl p4) refl (does_9a9f07e0 rights c4) (
+    let same = differ_bits (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) ∙ ap₂ eqb held.0 held.1 ∙ equal_i128 a b fit_a fit_b in
+    arrived (record {
+      result = grind_qf only (same, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub lt_i128 : CorrectLongTest S.lt i128 [ 0xeb03003f, 0x54000060, 0x9a9fa7e0, 0x14000003, 0xeb02001f, 0x9a9f27e0 ]
+unfolding xor
+lt_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) (x cpu 3 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb03003f c1 (fetch_at code 0 0xeb03003f refl p0) refl (does_eb03003f rights cpu) (
+    by_cases (cond_holds eq c1.registers.nzcv) (λ at1.
+    let c4 = jump true 3 c1 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p1 in
+    step 0x54000060 c4 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c5 = skip (set_flags (sub_with_borrow 64 (x c4 0 % 2 ^ 64) (x c4 2 % 2 ^ 64) true).1 c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xeb02001f c5 (fetch_at code 4 0xeb02001f refl p4) refl (does_eb02001f rights c4) (
+    let c6 = put 0 (cond (cond_holds cs c5.registers.nzcv) 0 1) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x9a9f27e0 c6 (fetch_at code 5 0x9a9f27e0 refl p5) refl (does_9a9f27e0 rights c5) (
+    let all = low_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at1.
+    let c2 = jump false 3 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x54000060 c2 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c3 = put 0 (cond (cond_holds ge c2.registers.nzcv) 0 1) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9a9fa7e0 c3 (fetch_at code 2 0x9a9fa7e0 refl p2) refl (does_9a9fa7e0 rights c2) (
+    let c6 = jump true 3 c3 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p3 in
+    step 0x14000003 c6 (fetch_at code 3 0x14000003 refl p3) refl (does_14000003 rights c3) (
+    let all = high_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub le_i128 : CorrectLongTest S.le i128 [ 0xeb03003f, 0x54000060, 0x9a9fa7e0, 0x14000003, 0xeb02001f, 0x9a9f87e0 ]
+unfolding xor
+le_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) (x cpu 3 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb03003f c1 (fetch_at code 0 0xeb03003f refl p0) refl (does_eb03003f rights cpu) (
+    by_cases (cond_holds eq c1.registers.nzcv) (λ at1.
+    let c4 = jump true 3 c1 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p1 in
+    step 0x54000060 c4 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c5 = skip (set_flags (sub_with_borrow 64 (x c4 0 % 2 ^ 64) (x c4 2 % 2 ^ 64) true).1 c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xeb02001f c5 (fetch_at code 4 0xeb02001f refl p4) refl (does_eb02001f rights c4) (
+    let c6 = put 0 (cond (cond_holds hi c5.registers.nzcv) 0 1) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x9a9f87e0 c6 (fetch_at code 5 0x9a9f87e0 refl p5) refl (does_9a9f87e0 rights c5) (
+    let all = low_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at1.
+    let c2 = jump false 3 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x54000060 c2 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c3 = put 0 (cond (cond_holds ge c2.registers.nzcv) 0 1) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9a9fa7e0 c3 (fetch_at code 2 0x9a9fa7e0 refl p2) refl (does_9a9fa7e0 rights c2) (
+    let c6 = jump true 3 c3 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p3 in
+    step 0x14000003 c6 (fetch_at code 3 0x14000003 refl p3) refl (does_14000003 rights c3) (
+    let all = high_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub gt_i128 : CorrectLongTest S.gt i128 [ 0xeb03003f, 0x54000060, 0x9a9fd7e0, 0x14000003, 0xeb02001f, 0x9a9f97e0 ]
+unfolding xor
+gt_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) (x cpu 3 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb03003f c1 (fetch_at code 0 0xeb03003f refl p0) refl (does_eb03003f rights cpu) (
+    by_cases (cond_holds eq c1.registers.nzcv) (λ at1.
+    let c4 = jump true 3 c1 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p1 in
+    step 0x54000060 c4 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c5 = skip (set_flags (sub_with_borrow 64 (x c4 0 % 2 ^ 64) (x c4 2 % 2 ^ 64) true).1 c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xeb02001f c5 (fetch_at code 4 0xeb02001f refl p4) refl (does_eb02001f rights c4) (
+    let c6 = put 0 (cond (cond_holds ls c5.registers.nzcv) 0 1) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x9a9f97e0 c6 (fetch_at code 5 0x9a9f97e0 refl p5) refl (does_9a9f97e0 rights c5) (
+    let all = low_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at1.
+    let c2 = jump false 3 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x54000060 c2 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c3 = put 0 (cond (cond_holds le c2.registers.nzcv) 0 1) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9a9fd7e0 c3 (fetch_at code 2 0x9a9fd7e0 refl p2) refl (does_9a9fd7e0 rights c2) (
+    let c6 = jump true 3 c3 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p3 in
+    step 0x14000003 c6 (fetch_at code 3 0x14000003 refl p3) refl (does_14000003 rights c3) (
+    let all = high_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub ge_i128 : CorrectLongTest S.ge i128 [ 0xeb03003f, 0x54000060, 0x9a9fd7e0, 0x14000003, 0xeb02001f, 0x9a9f37e0 ]
+unfolding xor
+ge_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) (x cpu 3 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb03003f c1 (fetch_at code 0 0xeb03003f refl p0) refl (does_eb03003f rights cpu) (
+    by_cases (cond_holds eq c1.registers.nzcv) (λ at1.
+    let c4 = jump true 3 c1 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p1 in
+    step 0x54000060 c4 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c5 = skip (set_flags (sub_with_borrow 64 (x c4 0 % 2 ^ 64) (x c4 2 % 2 ^ 64) true).1 c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xeb02001f c5 (fetch_at code 4 0xeb02001f refl p4) refl (does_eb02001f rights c4) (
+    let c6 = put 0 (cond (cond_holds cc c5.registers.nzcv) 0 1) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x9a9f37e0 c6 (fetch_at code 5 0x9a9f37e0 refl p5) refl (does_9a9f37e0 rights c5) (
+    let all = low_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))) (λ at1.
+    let c2 = jump false 3 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x54000060 c2 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c3 = put 0 (cond (cond_holds le c2.registers.nzcv) 0 1) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9a9fd7e0 c3 (fetch_at code 2 0x9a9fd7e0 refl p2) refl (does_9a9fd7e0 rights c2) (
+    let c6 = jump true 3 c3 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p3 in
+    step 0x14000003 c6 (fetch_at code 3 0x14000003 refl p3) refl (does_14000003 rights c3) (
+    let all = high_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub three_way_i128 : CorrectLongTest S.three_way i128 [ 0xeb03003f, 0x540000c0, 0x9a9fd7e4, 0x9a9fa7e5, 0xcb050080, 0xd3401c00, 0x14000006, 0xeb02001f, 0x9a9f97e4, 0x9a9f27e5, 0xcb050080, 0xd3401c00 ]
+unfolding xor
+three_way_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) (x cpu 3 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb03003f c1 (fetch_at code 0 0xeb03003f refl p0) refl (does_eb03003f rights cpu) (
+    by_cases (cond_holds eq c1.registers.nzcv) (λ at1.
+    let c7 = jump true 6 c1 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p1 in
+    step 0x540000c0 c7 (fetch_at code 1 0x540000c0 refl p1) refl (does_540000c0 rights c1 ∙ ap (λ t. some (jump t 6 c1)) at1) (
+    let c8 = skip (set_flags (sub_with_borrow 64 (x c7 0 % 2 ^ 64) (x c7 2 % 2 ^ 64) true).1 c7) in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xeb02001f c8 (fetch_at code 7 0xeb02001f refl p7) refl (does_eb02001f rights c7) (
+    let c9 = put 4 (cond (cond_holds ls c8.registers.nzcv) 0 1) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0x9a9f97e4 c9 (fetch_at code 8 0x9a9f97e4 refl p8) refl (does_9a9f97e4 rights c8) (
+    let c10 = put 5 (cond (cond_holds cs c9.registers.nzcv) 0 1) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0x9a9f27e5 c10 (fetch_at code 9 0x9a9f27e5 refl p9) refl (does_9a9f27e5 rights c9) (
+    let c11 = put 0 (x c10 4 % 2 ^ 64 + (2 ^ 64 - x c10 5 % 2 ^ 64)) c10 in
+    let p11 : c11.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 11) = omega only p10 in
+    step 0xcb050080 c11 (fetch_at code 10 0xcb050080 refl p10) refl (does_cb050080 rights c10) (
+    let c12 = put 0 (x c11 0 % 2 ^ 8) c11 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p11 in
+    step 0xd3401c00 c12 (fetch_at code 11 0xd3401c00 refl p11) refl (does_d3401c00 rights c11) (
+    let all = low_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p12;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))) (λ at1.
+    let c2 = jump false 6 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x540000c0 c2 (fetch_at code 1 0x540000c0 refl p1) refl (does_540000c0 rights c1 ∙ ap (λ t. some (jump t 6 c1)) at1) (
+    let c3 = put 4 (cond (cond_holds le c2.registers.nzcv) 0 1) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9a9fd7e4 c3 (fetch_at code 2 0x9a9fd7e4 refl p2) refl (does_9a9fd7e4 rights c2) (
+    let c4 = put 5 (cond (cond_holds ge c3.registers.nzcv) 0 1) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9a9fa7e5 c4 (fetch_at code 3 0x9a9fa7e5 refl p3) refl (does_9a9fa7e5 rights c3) (
+    let c5 = put 0 (x c4 4 % 2 ^ 64 + (2 ^ 64 - x c4 5 % 2 ^ 64)) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xcb050080 c5 (fetch_at code 4 0xcb050080 refl p4) refl (does_cb050080 rights c4) (
+    let c6 = put 0 (x c5 0 % 2 ^ 8) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xd3401c00 c6 (fetch_at code 5 0xd3401c00 refl p5) refl (does_d3401c00 rights c5) (
+    let c12 = jump true 6 c6 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p6 in
+    step 0x14000006 c12 (fetch_at code 6 0x14000006 refl p6) refl (does_14000006 rights c6) (
+    let all = high_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, not_ltb a b, not_ltb b a, ap encoded_some gives);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p12;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))
+
+pub min_strict_i128 : CorrectLong (S.min strict) i128 [ 0xeb03003f, 0x54000060, 0x540000cb, 0x14000003, 0xeb02001f, 0x54000069, 0xaa0203e0, 0xaa0303e1 ]
+unfolding xor
+min_strict_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) (x cpu 3 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb03003f c1 (fetch_at code 0 0xeb03003f refl p0) refl (does_eb03003f rights cpu) (
+    by_cases (cond_holds eq c1.registers.nzcv) (λ at1.
+    let c4 = jump true 3 c1 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p1 in
+    step 0x54000060 c4 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c5 = skip (set_flags (sub_with_borrow 64 (x c4 0 % 2 ^ 64) (x c4 2 % 2 ^ 64) true).1 c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xeb02001f c5 (fetch_at code 4 0xeb02001f refl p4) refl (does_eb02001f rights c4) (
+    by_cases (cond_holds ls c5.registers.nzcv) (λ at5.
+    let c8 = jump true 3 c5 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p5 in
+    step 0x54000069 c8 (fetch_at code 5 0x54000069 refl p5) refl (does_54000069 rights c5 ∙ ap (λ t. some (jump t 3 c5)) at5) (
+    let all = low_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at5);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))) (λ at5.
+    let c6 = jump false 3 c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x54000069 c6 (fetch_at code 5 0x54000069 refl p5) refl (does_54000069 rights c5 ∙ ap (λ t. some (jump t 3 c5)) at5) (
+    let c7 = put 0 (x c6 2) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xaa0203e0 c7 (fetch_at code 6 0xaa0203e0 refl p6) refl (does_aa0203e0 rights c6) (
+    let c8 = put 1 (x c7 3) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xaa0303e1 c8 (fetch_at code 7 0xaa0303e1 refl p7) refl (does_aa0303e1 rights c7) (
+    let all = low_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at5);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))) (λ at1.
+    let c2 = jump false 3 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x54000060 c2 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    by_cases (cond_holds lt c2.registers.nzcv) (λ at2.
+    let c8 = jump true 6 c2 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p2 in
+    step 0x540000cb c8 (fetch_at code 2 0x540000cb refl p2) refl (does_540000cb rights c2 ∙ ap (λ t. some (jump t 6 c2)) at2) (
+    let all = high_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))) (λ at2.
+    let c3 = jump false 6 c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x540000cb c3 (fetch_at code 2 0x540000cb refl p2) refl (does_540000cb rights c2 ∙ ap (λ t. some (jump t 6 c2)) at2) (
+    let c6 = jump true 3 c3 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p3 in
+    step 0x14000003 c6 (fetch_at code 3 0x14000003 refl p3) refl (does_14000003 rights c3) (
+    let c7 = put 0 (x c6 2) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xaa0203e0 c7 (fetch_at code 6 0xaa0203e0 refl p6) refl (does_aa0203e0 rights c6) (
+    let c8 = put 1 (x c7 3) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xaa0303e1 c8 (fetch_at code 7 0xaa0303e1 refl p7) refl (does_aa0303e1 rights c7) (
+    let all = high_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))
+
+pub max_strict_i128 : CorrectLong (S.max strict) i128 [ 0xeb03003f, 0x54000060, 0x540000cc, 0x14000003, 0xeb02001f, 0x54000062, 0xaa0203e0, 0xaa0303e1 ]
+unfolding xor
+max_strict_i128 a b v fit_a fit_b gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) (x cpu 3 % 2 ^ 64) true).1 cpu) in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xeb03003f c1 (fetch_at code 0 0xeb03003f refl p0) refl (does_eb03003f rights cpu) (
+    by_cases (cond_holds eq c1.registers.nzcv) (λ at1.
+    let c4 = jump true 3 c1 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p1 in
+    step 0x54000060 c4 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    let c5 = skip (set_flags (sub_with_borrow 64 (x c4 0 % 2 ^ 64) (x c4 2 % 2 ^ 64) true).1 c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xeb02001f c5 (fetch_at code 4 0xeb02001f refl p4) refl (does_eb02001f rights c4) (
+    by_cases (cond_holds cs c5.registers.nzcv) (λ at5.
+    let c8 = jump true 3 c5 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p5 in
+    step 0x54000062 c8 (fetch_at code 5 0x54000062 refl p5) refl (does_54000062 rights c5 ∙ ap (λ t. some (jump t 3 c5)) at5) (
+    let all = low_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at5);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))) (λ at5.
+    let c6 = jump false 3 c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x54000062 c6 (fetch_at code 5 0x54000062 refl p5) refl (does_54000062 rights c5 ∙ ap (λ t. some (jump t 3 c5)) at5) (
+    let c7 = put 0 (x c6 2) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xaa0203e0 c7 (fetch_at code 6 0xaa0203e0 refl p6) refl (does_aa0203e0 rights c6) (
+    let c8 = put 1 (x c7 3) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xaa0303e1 c8 (fetch_at code 7 0xaa0303e1 refl p7) refl (does_aa0303e1 rights c7) (
+    let all = low_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at5);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))) (λ at1.
+    let c2 = jump false 3 c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x54000060 c2 (fetch_at code 1 0x54000060 refl p1) refl (does_54000060 rights c1 ∙ ap (λ t. some (jump t 3 c1)) at1) (
+    by_cases (cond_holds gt c2.registers.nzcv) (λ at2.
+    let c8 = jump true 6 c2 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p2 in
+    step 0x540000cc c8 (fetch_at code 2 0x540000cc refl p2) refl (does_540000cc rights c2 ∙ ap (λ t. some (jump t 6 c2)) at2) (
+    let all = high_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))) (λ at2.
+    let c3 = jump false 6 c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x540000cc c3 (fetch_at code 2 0x540000cc refl p2) refl (does_540000cc rights c2 ∙ ap (λ t. some (jump t 6 c2)) at2) (
+    let c6 = jump true 3 c3 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p3 in
+    step 0x14000003 c6 (fetch_at code 3 0x14000003 refl p3) refl (does_14000003 rights c3) (
+    let c7 = put 0 (x c6 2) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xaa0203e0 c7 (fetch_at code 6 0xaa0203e0 refl p6) refl (does_aa0203e0 rights c6) (
+    let c8 = put 1 (x c7 3) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xaa0303e1 c8 (fetch_at code 7 0xaa0303e1 refl p7) refl (does_aa0303e1 rights c7) (
+    let all = high_i128 (x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3) a b fit_a fit_b held.0 held.1 at1 in
+    arrived (record {
+      result = grind_qf only (all, held.0, held.1, ap encoded_some gives, at1, at2);
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))

@@ -4,20 +4,29 @@
 -- The last steps of the proofs about 128-bit operations. A number is its low word and its high one.
 
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Bytes use swapped_pair
+from Arm64Ops.Counts use
+    is_above, is_under, leading, leading_above, leading_over, leading_places, mirrored, mirrored-lt, mirrored_pair,
+    mirrored_places, trailing, trailing_pair, trailing_places
+from Arm64Ops.Bitwise use and_bits, nand_bits, or_bits, xor_bits
+from Arm64Ops.OneOperand use few_places, reversed-lt, swapped-lt
 from Arm64Ops.Order use compared
 from Arm64Ops.Results use long
 from Arm64Ops.Spec use encoded
 from Arm64Ops.Values use encoded_some, to_bits-from_bits, to_bits-lt
 from RattleArm64.Words use
-    Condition, Flags, add_with_carry, cond_holds, cc, cs, eq, ge, gt, hi, le, ls, lt, ne, vc, sub_with_borrow
+    add_with_carry, cond_holds, cc, cs, eq, ge, gt, hi, le, ls, lt, ne, vc, sub_with_borrow
 from RattleIntegers.Integer use
     eqb_ℤ, leb_ℤ, ltb_ℤ, magnitude, modulo, neg_ℤ, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
 from RattleIntegers.Proofs.Modulo use modulo-add, modulo-mul, modulo-neg, modulo-sub
-from RattleLanguage.Operators use clamp, int_binary, int_result
+from RattleLanguage.Bits use bits_reversed, bytes_swapped, count_places
+from RattleLanguage.Operators use clamp, int_binary, int_result, unary_value
 from RattleLanguage.Syntax use IntTy, i128, u128
 use RattleLanguage.Syntax as S
 from RattleLanguage.Value use Value, fits, int, to_bits
-from native.Bits use bit_or-eq-zero_iff, bit_xor-eq-zero_iff, digit_laws, eq_of_test_bit-eq, mul-two-pow-bit_or, test_bit, two-pow-pos
+from native.Bits use
+    bit_or-lt-two-pow, bit_xor-lt-two-pow, bit_and-div-two-pow, bit_and-mod-two-pow, bit_or-div-two-pow, bit_or-mod-two-pow, bit_xor-div-two-pow, bit_xor-mod-two-pow,
+    bit_or-eq-zero_iff, bit_xor-eq-zero_iff, digit_laws, eq_of_test_bit-eq, mul-two-pow-bit_or, test_bit, two-pow-pos
 from native.Bool use eqb, leb
 from std.Bool use Bool, cond, false, not, true, xor, ◌&&◌
 from std.Option use some
@@ -114,3 +123,385 @@ low_i128 l0 h0 l1 h1 (pos a) (pos b) fit_a fit_b ha hb same = (grind_qf, grind_q
 low_i128 l0 h0 l1 h1 (pos a) (negsuc b) fit_a fit_b ha hb same = (grind_qf, grind_qf)
 low_i128 l0 h0 l1 h1 (negsuc a) (pos b) fit_a fit_b ha hb same = (grind_qf, grind_qf)
 low_i128 l0 h0 l1 h1 (negsuc a) (negsuc b) fit_a fit_b ha hb same = (grind_qf, grind_qf)
+
+-- ---- Saturation
+
+pub no_long_carry_u128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) → fits u128 a ≡ true → fits u128 b ≡ true
+    → long l0 h0 ≡ to_bits u128 a → long l1 h1 ≡ to_bits u128 b
+    → cond_holds cc (add_with_carry 64 (h0 % 2 ^ 64) (h1 % 2 ^ 64) (add_with_carry 64 (l0 % 2 ^ 64) (l1 % 2 ^ 64) false).1.c).1
+      ≡ fits u128 (a +ℤ b)
+no_long_carry_u128 l0 h0 l1 h1 (pos a) (pos b) fit_a fit_b ha hb = grind_qf
+no_long_carry_u128 l0 h0 l1 h1 (pos a) (negsuc b) fit_a fit_b ha hb = grind_qf
+no_long_carry_u128 l0 h0 l1 h1 (negsuc a) (pos b) fit_a fit_b ha hb = grind_qf
+no_long_carry_u128 l0 h0 l1 h1 (negsuc a) (negsuc b) fit_a fit_b ha hb = grind_qf
+
+pub no_long_borrow_u128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) → fits u128 a ≡ true → fits u128 b ≡ true
+    → long l0 h0 ≡ to_bits u128 a → long l1 h1 ≡ to_bits u128 b
+    → cond_holds cs (sub_with_borrow 64 (h0 % 2 ^ 64) (h1 % 2 ^ 64) (compared (l0 % 2 ^ 64) (l1 % 2 ^ 64)).c).1
+      ≡ fits u128 (a -ℤ b)
+no_long_borrow_u128 l0 h0 l1 h1 (pos a) (pos b) fit_a fit_b ha hb = grind_qf
+no_long_borrow_u128 l0 h0 l1 h1 (pos a) (negsuc b) fit_a fit_b ha hb = grind_qf
+no_long_borrow_u128 l0 h0 l1 h1 (negsuc a) (pos b) fit_a fit_b ha hb = grind_qf
+no_long_borrow_u128 l0 h0 l1 h1 (negsuc a) (negsuc b) fit_a fit_b ha hb = grind_qf
+
+pub no_long_carry_i128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) → fits i128 a ≡ true → fits i128 b ≡ true
+    → long l0 h0 ≡ to_bits i128 a → long l1 h1 ≡ to_bits i128 b
+    → cond_holds vc (add_with_carry 64 (h0 % 2 ^ 64) (h1 % 2 ^ 64) (add_with_carry 64 (l0 % 2 ^ 64) (l1 % 2 ^ 64) false).1.c).1
+      ≡ fits i128 (a +ℤ b)
+no_long_carry_i128 l0 h0 l1 h1 (pos a) (pos b) fit_a fit_b ha hb = grind_qf
+no_long_carry_i128 l0 h0 l1 h1 (pos a) (negsuc b) fit_a fit_b ha hb = grind_qf
+no_long_carry_i128 l0 h0 l1 h1 (negsuc a) (pos b) fit_a fit_b ha hb = grind_qf
+no_long_carry_i128 l0 h0 l1 h1 (negsuc a) (negsuc b) fit_a fit_b ha hb = grind_qf
+
+pub no_long_borrow_i128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) → fits i128 a ≡ true → fits i128 b ≡ true
+    → long l0 h0 ≡ to_bits i128 a → long l1 h1 ≡ to_bits i128 b
+    → cond_holds vc (sub_with_borrow 64 (h0 % 2 ^ 64) (h1 % 2 ^ 64) (compared (l0 % 2 ^ 64) (l1 % 2 ^ 64)).c).1
+      ≡ fits i128 (a -ℤ b)
+no_long_borrow_i128 l0 h0 l1 h1 (pos a) (pos b) fit_a fit_b ha hb = grind_qf
+no_long_borrow_i128 l0 h0 l1 h1 (pos a) (negsuc b) fit_a fit_b ha hb = grind_qf
+no_long_borrow_i128 l0 h0 l1 h1 (negsuc a) (pos b) fit_a fit_b ha hb = grind_qf
+no_long_borrow_i128 l0 h0 l1 h1 (negsuc a) (negsuc b) fit_a fit_b ha hb = grind_qf
+
+-- Which end an overflow passes is the sign of the second operand.
+pub long_end_add_u128 : (a b : ℤ) → fits u128 a ≡ true → fits u128 b ≡ true → fits u128 (a +ℤ b) ≡ false
+    → to_bits u128 (clamp u128 (a +ℤ b)) ≡ 2 ^ 128 - 1
+long_end_add_u128 (pos a) (pos b) fit_a fit_b over = grind_qf
+long_end_add_u128 (pos a) (negsuc b) fit_a fit_b over = grind_qf
+long_end_add_u128 (negsuc a) (pos b) fit_a fit_b over = grind_qf
+long_end_add_u128 (negsuc a) (negsuc b) fit_a fit_b over = grind_qf
+
+pub long_end_sub_u128 : (a b : ℤ) → fits u128 a ≡ true → fits u128 b ≡ true → fits u128 (a -ℤ b) ≡ false
+    → to_bits u128 (clamp u128 (a -ℤ b)) ≡ 0
+long_end_sub_u128 (pos a) (pos b) fit_a fit_b over = grind_qf
+long_end_sub_u128 (pos a) (negsuc b) fit_a fit_b over = grind_qf
+long_end_sub_u128 (negsuc a) (pos b) fit_a fit_b over = grind_qf
+long_end_sub_u128 (negsuc a) (negsuc b) fit_a fit_b over = grind_qf
+
+pub long_end_add_i128 : (l1 h1 : ℕ) (a b : ℤ) → fits i128 a ≡ true → fits i128 b ≡ true → fits i128 (a +ℤ b) ≡ false
+    → long l1 h1 ≡ to_bits i128 b
+    → to_bits i128 (clamp i128 (a +ℤ b)) ≡ cond (cond_holds ge (compared (h1 % 2 ^ 64) 0)) (2 ^ 127 - 1) (2 ^ 127)
+long_end_add_i128 l1 h1 (pos a) (pos b) fit_a fit_b over hb = grind_qf
+long_end_add_i128 l1 h1 (pos a) (negsuc b) fit_a fit_b over hb = grind_qf
+long_end_add_i128 l1 h1 (negsuc a) (pos b) fit_a fit_b over hb = grind_qf
+long_end_add_i128 l1 h1 (negsuc a) (negsuc b) fit_a fit_b over hb = grind_qf
+
+pub long_end_sub_i128 : (l1 h1 : ℕ) (a b : ℤ) → fits i128 a ≡ true → fits i128 b ≡ true → fits i128 (a -ℤ b) ≡ false
+    → long l1 h1 ≡ to_bits i128 b
+    → to_bits i128 (clamp i128 (a -ℤ b)) ≡ cond (cond_holds ge (compared (h1 % 2 ^ 64) 0)) (2 ^ 127) (2 ^ 127 - 1)
+long_end_sub_i128 l1 h1 (pos a) (pos b) fit_a fit_b over hb = grind_qf
+long_end_sub_i128 l1 h1 (pos a) (negsuc b) fit_a fit_b over hb = grind_qf
+long_end_sub_i128 l1 h1 (negsuc a) (pos b) fit_a fit_b over hb = grind_qf
+long_end_sub_i128 l1 h1 (negsuc a) (negsuc b) fit_a fit_b over hb = grind_qf
+
+-- ---- Bit by bit
+
+halves_of : (l h : ℕ) → (long l h % 2 ^ 64 ≡ l % 2 ^ 64) × (long l h / 2 ^ 64 ≡ h % 2 ^ 64)
+halves_of l h = (omega, omega)
+
+-- A number is its two words.
+in_words : (n : ℕ) → n % 2 ^ 128 ≡ long n (n / 2 ^ 64)
+in_words n = omega
+
+long_and : (l0 h0 l1 h1 : ℕ)
+    → long (bit_and (l0 % 2 ^ 64) (l1 % 2 ^ 64)) (bit_and (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ bit_and (long l0 h0) (long l1 h1) % 2 ^ 128
+long_and l0 h0 l1 h1 =
+    let a = long l0 h0 in
+    let b = long l1 h1 in
+    let (a0, a1) = halves_of l0 h0 in
+    let (b0, b1) = halves_of l1 h1 in
+    let low : bit_and a b % 2 ^ 64 ≡ bit_and (l0 % 2 ^ 64) (l1 % 2 ^ 64) = bit_and-mod-two-pow 64 a b ∙ ap₂ bit_and a0 b0 in
+    let high : bit_and a b / 2 ^ 64 ≡ bit_and (h0 % 2 ^ 64) (h1 % 2 ^ 64) = bit_and-div-two-pow 64 a b ∙ ap₂ bit_and a1 b1 in
+    sym (in_words (bit_and a b) ∙ rw high (omega only low))
+
+long_or : (l0 h0 l1 h1 : ℕ)
+    → long (bit_or (l0 % 2 ^ 64) (l1 % 2 ^ 64)) (bit_or (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ bit_or (long l0 h0) (long l1 h1) % 2 ^ 128
+long_or l0 h0 l1 h1 =
+    let a = long l0 h0 in
+    let b = long l1 h1 in
+    let (a0, a1) = halves_of l0 h0 in
+    let (b0, b1) = halves_of l1 h1 in
+    let low : bit_or a b % 2 ^ 64 ≡ bit_or (l0 % 2 ^ 64) (l1 % 2 ^ 64) = bit_or-mod-two-pow 64 a b ∙ ap₂ bit_or a0 b0 in
+    let high : bit_or a b / 2 ^ 64 ≡ bit_or (h0 % 2 ^ 64) (h1 % 2 ^ 64) = bit_or-div-two-pow 64 a b ∙ ap₂ bit_or a1 b1 in
+    sym (in_words (bit_or a b) ∙ rw high (omega only low))
+
+long_xor : (l0 h0 l1 h1 : ℕ)
+    → long (bit_xor (l0 % 2 ^ 64) (l1 % 2 ^ 64)) (bit_xor (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ bit_xor (long l0 h0) (long l1 h1) % 2 ^ 128
+long_xor l0 h0 l1 h1 =
+    let a = long l0 h0 in
+    let b = long l1 h1 in
+    let (a0, a1) = halves_of l0 h0 in
+    let (b0, b1) = halves_of l1 h1 in
+    let low : bit_xor a b % 2 ^ 64 ≡ bit_xor (l0 % 2 ^ 64) (l1 % 2 ^ 64) = bit_xor-mod-two-pow 64 a b ∙ ap₂ bit_xor a0 b0 in
+    let high : bit_xor a b / 2 ^ 64 ≡ bit_xor (h0 % 2 ^ 64) (h1 % 2 ^ 64) = bit_xor-div-two-pow 64 a b ∙ ap₂ bit_xor a1 b1 in
+    sym (in_words (bit_xor a b) ∙ rw high (omega only low))
+
+-- ---- u128
+
+pub long_add_u128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) → long l0 h0 ≡ to_bits u128 a → long l1 h1 ≡ to_bits u128 b
+    → long (l0 % 2 ^ 64 + l1 % 2 ^ 64)
+        (h0 % 2 ^ 64 + h1 % 2 ^ 64 + cond (add_with_carry 64 (l0 % 2 ^ 64) (l1 % 2 ^ 64) false).1.c 1 0)
+      ≡ to_bits u128 (a +ℤ b)
+long_add_u128 l0 h0 l1 h1 a b ha hb =
+    long_plus (l0 % 2 ^ 64) (h0 % 2 ^ 64) (l1 % 2 ^ 64) (h1 % 2 ^ 64) omega omega omega omega ∙ omega only (ha, hb, modulo-add (2 ^ 128) omega a b)
+
+pub long_sub_u128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) → long l0 h0 ≡ to_bits u128 a → long l1 h1 ≡ to_bits u128 b
+    → long (l0 % 2 ^ 64 + (2 ^ 64 - l1 % 2 ^ 64))
+        (h0 % 2 ^ 64 + (2 ^ 64 - 1 - h1 % 2 ^ 64) + cond (compared (l0 % 2 ^ 64) (l1 % 2 ^ 64)).c 1 0)
+      ≡ to_bits u128 (a -ℤ b)
+long_sub_u128 l0 h0 l1 h1 a b ha hb =
+    long_minus (l0 % 2 ^ 64) (h0 % 2 ^ 64) (l1 % 2 ^ 64) (h1 % 2 ^ 64) omega omega omega omega ∙ omega only (ha, hb, modulo-sub (2 ^ 128) omega a b)
+
+pub long_neg_u128 : (l1 h1 : ℕ) (b : ℤ) → long l1 h1 ≡ to_bits u128 b
+    → long (0 + (2 ^ 64 - l1 % 2 ^ 64)) (0 + (2 ^ 64 - 1 - h1 % 2 ^ 64) + cond (compared 0 (l1 % 2 ^ 64)).c 1 0)
+      ≡ to_bits u128 (neg_ℤ b)
+long_neg_u128 l1 h1 b hb =
+    long_minus 0 0 (l1 % 2 ^ 64) (h1 % 2 ^ 64) omega omega omega omega ∙ omega only (hb, modulo-neg (2 ^ 128) omega b)
+
+pub long_mul_u128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) → long l0 h0 ≡ to_bits u128 a → long l1 h1 ≡ to_bits u128 b
+    → long (l0 % 2 ^ 64 * (l1 % 2 ^ 64))
+        (l0 % 2 ^ 64 * (l1 % 2 ^ 64) / 2 ^ 64 + l0 % 2 ^ 64 * (h1 % 2 ^ 64) + h0 % 2 ^ 64 * (l1 % 2 ^ 64))
+      ≡ to_bits u128 (a *ℤ b)
+long_mul_u128 l0 h0 l1 h1 a b ha hb =
+    long_times (l0 % 2 ^ 64) (h0 % 2 ^ 64) (l1 % 2 ^ 64) (h1 % 2 ^ 64) omega omega
+    ∙ ap₂ (λ m n. m * n % 2 ^ 128) ha hb
+    ∙ sym (modulo-mul (2 ^ 128) omega a b)
+
+pub long_and_u128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) (v : Value) → long l0 h0 ≡ to_bits u128 a → long l1 h1 ≡ to_bits u128 b → int_binary S.bit_and u128 a b ≡ some v
+    → long (bit_and (l0 % 2 ^ 64) (l1 % 2 ^ 64)) (bit_and (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ encoded v
+long_and_u128 l0 h0 l1 h1 a b v ha hb gives =
+    long_and l0 h0 l1 h1
+    ∙ sym (and_bits u128 (long l0 h0) (long l1 h1) a b v (omega only (ha, long-lt l0 h0)) (omega only (hb, long-lt l1 h1)) gives)
+
+pub long_or_u128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) (v : Value) → long l0 h0 ≡ to_bits u128 a → long l1 h1 ≡ to_bits u128 b → int_binary S.bit_or u128 a b ≡ some v
+    → long (bit_or (l0 % 2 ^ 64) (l1 % 2 ^ 64)) (bit_or (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ encoded v
+long_or_u128 l0 h0 l1 h1 a b v ha hb gives =
+    long_or l0 h0 l1 h1
+    ∙ sym (or_bits u128 (long l0 h0) (long l1 h1) a b v (omega only (ha, long-lt l0 h0)) (omega only (hb, long-lt l1 h1)) gives)
+
+pub long_xor_u128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) (v : Value) → long l0 h0 ≡ to_bits u128 a → long l1 h1 ≡ to_bits u128 b → int_binary S.bit_xor u128 a b ≡ some v
+    → long (bit_xor (l0 % 2 ^ 64) (l1 % 2 ^ 64)) (bit_xor (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ encoded v
+long_xor_u128 l0 h0 l1 h1 a b v ha hb gives =
+    long_xor l0 h0 l1 h1
+    ∙ sym (xor_bits u128 (long l0 h0) (long l1 h1) a b v (omega only (ha, long-lt l0 h0)) (omega only (hb, long-lt l1 h1)) gives)
+
+pub long_nand_u128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) (v : Value) → long l0 h0 ≡ to_bits u128 a → long l1 h1 ≡ to_bits u128 b → int_binary S.bit_nand u128 a b ≡ some v
+    → long (2 ^ 64 - 1 - bit_and (l0 % 2 ^ 64) (l1 % 2 ^ 64) % 2 ^ 64) (2 ^ 64 - 1 - bit_and (h0 % 2 ^ 64) (h1 % 2 ^ 64) % 2 ^ 64)
+      ≡ encoded v
+long_nand_u128 l0 h0 l1 h1 a b v ha hb gives =
+    omega only (long_and l0 h0 l1 h1,
+      nand_bits u128 (long l0 h0) (long l1 h1) a b v (omega only (ha, long-lt l0 h0)) (omega only (hb, long-lt l1 h1)) gives)
+
+pub long_not_u128 : (l h : ℕ) (a : ℤ) (v : Value) → long l h ≡ to_bits u128 a → unary_value S.UnaryOp.not (int u128 a) ≡ some v
+    → long (2 ^ 64 - 1 - l % 2 ^ 64) (2 ^ 64 - 1 - h % 2 ^ 64) ≡ encoded v
+long_not_u128 l h a v held gives =
+    omega only (held, sym (ap encoded_some gives) ∙ to_bits-from_bits u128 (2 ^ 128 - 1 - to_bits u128 a) omega)
+
+pub long_swap_u128 : (l h : ℕ) (a : ℤ) (v : Value) → long l h ≡ to_bits u128 a → unary_value S.swap_bytes (int u128 a) ≡ some v
+    → long (bytes_swapped 64 (h % 2 ^ 64)) (bytes_swapped 64 (l % 2 ^ 64)) ≡ encoded v
+long_swap_u128 l h a v held gives =
+    omega only (swapped-lt 64 (h % 2 ^ 64), swapped-lt 64 (l % 2 ^ 64),
+      sym (swapped_pair (l % 2 ^ 64) (h % 2 ^ 64) omega) ∙ ap (bytes_swapped 128) held
+      ∙ sym (to_bits-from_bits u128 (bytes_swapped 128 (to_bits u128 a)) (swapped-lt 128 (to_bits u128 a)))
+      ∙ ap encoded_some gives)
+
+-- The number with its high word first, as the pair lemmas of `Counts` have it.
+turned_u128 : (l h : ℕ) (a : ℤ) → long l h ≡ to_bits u128 a → h % 2 ^ 64 * 2 ^ 64 + l % 2 ^ 64 ≡ to_bits u128 a
+turned_u128 l h a held = omega only held
+
+pub long_mirror_u128 : (l h : ℕ) (a : ℤ) (v : Value) → long l h ≡ to_bits u128 a → unary_value S.reverse_bits (int u128 a) ≡ some v
+    → long (mirrored 64 (h % 2 ^ 64) 0) (mirrored 64 (l % 2 ^ 64) 0) ≡ encoded v
+long_mirror_u128 l h a v held gives =
+    omega only (mirrored-lt 64 (h % 2 ^ 64), mirrored-lt 64 (l % 2 ^ 64),
+      sym (mirrored_pair 64 64 (h % 2 ^ 64) (l % 2 ^ 64) omega)
+      ∙ ap (λ n. mirrored 128 n 0) (turned_u128 l h a held)
+      ∙ mirrored_places 128 (to_bits u128 a)
+      ∙ sym (to_bits-from_bits u128 (bits_reversed 128 (to_bits u128 a)) (reversed-lt 128 (to_bits u128 a)))
+      ∙ ap encoded_some gives)
+
+pub long_lead_u128 : (l h : ℕ) (a : ℤ) (v : Value) → long l h ≡ to_bits u128 a → unary_value S.leading_zeros (int u128 a) ≡ some v
+    → (h % 2 ^ 64 ≡ 0 → 64 + leading 64 (l % 2 ^ 64) ≡ encoded v)
+      × (0 < h % 2 ^ 64 → leading 64 (h % 2 ^ 64) ≡ encoded v) × (encoded v ≤ 128)
+long_lead_u128 l h a v held gives =
+    let n = h % 2 ^ 64 * 2 ^ 64 + l % 2 ^ 64 in
+    let few : count_places 128 (is_above (to_bits u128 a)) ≤ 128 = few_places 128 (is_above (to_bits u128 a)) in
+    let count_is : leading 128 n ≡ encoded v =
+      leading_places 128 n omega ∙ ap (λ m. count_places 128 (is_above m)) (turned_u128 l h a held)
+      ∙ omega only few ∙ ap encoded_some gives in
+    let given : encoded v ≡ count_places 128 (is_above (to_bits u128 a)) = sym (ap encoded_some gives) ∙ omega only few in
+    (
+      λ none. sym (leading_above 64 64 (l % 2 ^ 64) omega) ∙ ap (leading 128) (omega only none) ∙ count_is,
+      λ some_. sym (leading_over 64 64 (h % 2 ^ 64) (l % 2 ^ 64) some_ omega omega) ∙ count_is,
+      omega only (given, few),
+    )
+
+pub long_trail_u128 : (l h : ℕ) (a : ℤ) (v : Value) → long l h ≡ to_bits u128 a → unary_value S.trailing_zeros (int u128 a) ≡ some v
+    → (l % 2 ^ 64 ≡ 0 → 64 + trailing 64 (h % 2 ^ 64) ≡ encoded v)
+      × (0 < l % 2 ^ 64 → trailing 64 (l % 2 ^ 64) ≡ encoded v) × (encoded v ≤ 128)
+long_trail_u128 l h a v held gives =
+    let n = h % 2 ^ 64 * 2 ^ 64 + l % 2 ^ 64 in
+    let few : count_places 128 (is_under (to_bits u128 a)) ≤ 128 = few_places 128 (is_under (to_bits u128 a)) in
+    let count_is : trailing 128 n ≡ encoded v =
+      trailing_places 128 n ∙ ap (λ m. count_places 128 (is_under m)) (turned_u128 l h a held)
+      ∙ omega only few ∙ ap encoded_some gives in
+    let split = trailing_pair 64 64 (h % 2 ^ 64) (l % 2 ^ 64) omega in
+    let given : encoded v ≡ count_places 128 (is_under (to_bits u128 a)) = sym (ap encoded_some gives) ∙ omega only few in
+    (
+      λ none. grind_qf only (split, none, count_is),
+      λ some_. grind_qf only (split, some_, count_is),
+      omega only (given, few),
+    )
+
+-- ---- i128
+
+pub long_add_i128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) → long l0 h0 ≡ to_bits i128 a → long l1 h1 ≡ to_bits i128 b
+    → long (l0 % 2 ^ 64 + l1 % 2 ^ 64)
+        (h0 % 2 ^ 64 + h1 % 2 ^ 64 + cond (add_with_carry 64 (l0 % 2 ^ 64) (l1 % 2 ^ 64) false).1.c 1 0)
+      ≡ to_bits i128 (a +ℤ b)
+long_add_i128 l0 h0 l1 h1 a b ha hb =
+    long_plus (l0 % 2 ^ 64) (h0 % 2 ^ 64) (l1 % 2 ^ 64) (h1 % 2 ^ 64) omega omega omega omega ∙ omega only (ha, hb, modulo-add (2 ^ 128) omega a b)
+
+pub long_sub_i128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) → long l0 h0 ≡ to_bits i128 a → long l1 h1 ≡ to_bits i128 b
+    → long (l0 % 2 ^ 64 + (2 ^ 64 - l1 % 2 ^ 64))
+        (h0 % 2 ^ 64 + (2 ^ 64 - 1 - h1 % 2 ^ 64) + cond (compared (l0 % 2 ^ 64) (l1 % 2 ^ 64)).c 1 0)
+      ≡ to_bits i128 (a -ℤ b)
+long_sub_i128 l0 h0 l1 h1 a b ha hb =
+    long_minus (l0 % 2 ^ 64) (h0 % 2 ^ 64) (l1 % 2 ^ 64) (h1 % 2 ^ 64) omega omega omega omega ∙ omega only (ha, hb, modulo-sub (2 ^ 128) omega a b)
+
+pub long_neg_i128 : (l1 h1 : ℕ) (b : ℤ) → long l1 h1 ≡ to_bits i128 b
+    → long (0 + (2 ^ 64 - l1 % 2 ^ 64)) (0 + (2 ^ 64 - 1 - h1 % 2 ^ 64) + cond (compared 0 (l1 % 2 ^ 64)).c 1 0)
+      ≡ to_bits i128 (neg_ℤ b)
+long_neg_i128 l1 h1 b hb =
+    long_minus 0 0 (l1 % 2 ^ 64) (h1 % 2 ^ 64) omega omega omega omega ∙ omega only (hb, modulo-neg (2 ^ 128) omega b)
+
+pub long_mul_i128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) → long l0 h0 ≡ to_bits i128 a → long l1 h1 ≡ to_bits i128 b
+    → long (l0 % 2 ^ 64 * (l1 % 2 ^ 64))
+        (l0 % 2 ^ 64 * (l1 % 2 ^ 64) / 2 ^ 64 + l0 % 2 ^ 64 * (h1 % 2 ^ 64) + h0 % 2 ^ 64 * (l1 % 2 ^ 64))
+      ≡ to_bits i128 (a *ℤ b)
+long_mul_i128 l0 h0 l1 h1 a b ha hb =
+    long_times (l0 % 2 ^ 64) (h0 % 2 ^ 64) (l1 % 2 ^ 64) (h1 % 2 ^ 64) omega omega
+    ∙ ap₂ (λ m n. m * n % 2 ^ 128) ha hb
+    ∙ sym (modulo-mul (2 ^ 128) omega a b)
+
+pub long_and_i128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) (v : Value) → long l0 h0 ≡ to_bits i128 a → long l1 h1 ≡ to_bits i128 b → int_binary S.bit_and i128 a b ≡ some v
+    → long (bit_and (l0 % 2 ^ 64) (l1 % 2 ^ 64)) (bit_and (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ encoded v
+long_and_i128 l0 h0 l1 h1 a b v ha hb gives =
+    long_and l0 h0 l1 h1
+    ∙ sym (and_bits i128 (long l0 h0) (long l1 h1) a b v (omega only (ha, long-lt l0 h0)) (omega only (hb, long-lt l1 h1)) gives)
+
+pub long_or_i128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) (v : Value) → long l0 h0 ≡ to_bits i128 a → long l1 h1 ≡ to_bits i128 b → int_binary S.bit_or i128 a b ≡ some v
+    → long (bit_or (l0 % 2 ^ 64) (l1 % 2 ^ 64)) (bit_or (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ encoded v
+long_or_i128 l0 h0 l1 h1 a b v ha hb gives =
+    long_or l0 h0 l1 h1
+    ∙ sym (or_bits i128 (long l0 h0) (long l1 h1) a b v (omega only (ha, long-lt l0 h0)) (omega only (hb, long-lt l1 h1)) gives)
+
+pub long_xor_i128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) (v : Value) → long l0 h0 ≡ to_bits i128 a → long l1 h1 ≡ to_bits i128 b → int_binary S.bit_xor i128 a b ≡ some v
+    → long (bit_xor (l0 % 2 ^ 64) (l1 % 2 ^ 64)) (bit_xor (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ encoded v
+long_xor_i128 l0 h0 l1 h1 a b v ha hb gives =
+    long_xor l0 h0 l1 h1
+    ∙ sym (xor_bits i128 (long l0 h0) (long l1 h1) a b v (omega only (ha, long-lt l0 h0)) (omega only (hb, long-lt l1 h1)) gives)
+
+pub long_nand_i128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) (v : Value) → long l0 h0 ≡ to_bits i128 a → long l1 h1 ≡ to_bits i128 b → int_binary S.bit_nand i128 a b ≡ some v
+    → long (2 ^ 64 - 1 - bit_and (l0 % 2 ^ 64) (l1 % 2 ^ 64) % 2 ^ 64) (2 ^ 64 - 1 - bit_and (h0 % 2 ^ 64) (h1 % 2 ^ 64) % 2 ^ 64)
+      ≡ encoded v
+long_nand_i128 l0 h0 l1 h1 a b v ha hb gives =
+    omega only (long_and l0 h0 l1 h1,
+      nand_bits i128 (long l0 h0) (long l1 h1) a b v (omega only (ha, long-lt l0 h0)) (omega only (hb, long-lt l1 h1)) gives)
+
+pub long_not_i128 : (l h : ℕ) (a : ℤ) (v : Value) → long l h ≡ to_bits i128 a → unary_value S.UnaryOp.not (int i128 a) ≡ some v
+    → long (2 ^ 64 - 1 - l % 2 ^ 64) (2 ^ 64 - 1 - h % 2 ^ 64) ≡ encoded v
+long_not_i128 l h a v held gives =
+    omega only (held, sym (ap encoded_some gives) ∙ to_bits-from_bits i128 (2 ^ 128 - 1 - to_bits i128 a) omega)
+
+pub long_swap_i128 : (l h : ℕ) (a : ℤ) (v : Value) → long l h ≡ to_bits i128 a → unary_value S.swap_bytes (int i128 a) ≡ some v
+    → long (bytes_swapped 64 (h % 2 ^ 64)) (bytes_swapped 64 (l % 2 ^ 64)) ≡ encoded v
+long_swap_i128 l h a v held gives =
+    omega only (swapped-lt 64 (h % 2 ^ 64), swapped-lt 64 (l % 2 ^ 64),
+      sym (swapped_pair (l % 2 ^ 64) (h % 2 ^ 64) omega) ∙ ap (bytes_swapped 128) held
+      ∙ sym (to_bits-from_bits i128 (bytes_swapped 128 (to_bits i128 a)) (swapped-lt 128 (to_bits i128 a)))
+      ∙ ap encoded_some gives)
+
+-- The number with its high word first, as the pair lemmas of `Counts` have it.
+turned_i128 : (l h : ℕ) (a : ℤ) → long l h ≡ to_bits i128 a → h % 2 ^ 64 * 2 ^ 64 + l % 2 ^ 64 ≡ to_bits i128 a
+turned_i128 l h a held = omega only held
+
+pub long_mirror_i128 : (l h : ℕ) (a : ℤ) (v : Value) → long l h ≡ to_bits i128 a → unary_value S.reverse_bits (int i128 a) ≡ some v
+    → long (mirrored 64 (h % 2 ^ 64) 0) (mirrored 64 (l % 2 ^ 64) 0) ≡ encoded v
+long_mirror_i128 l h a v held gives =
+    omega only (mirrored-lt 64 (h % 2 ^ 64), mirrored-lt 64 (l % 2 ^ 64),
+      sym (mirrored_pair 64 64 (h % 2 ^ 64) (l % 2 ^ 64) omega)
+      ∙ ap (λ n. mirrored 128 n 0) (turned_i128 l h a held)
+      ∙ mirrored_places 128 (to_bits i128 a)
+      ∙ sym (to_bits-from_bits i128 (bits_reversed 128 (to_bits i128 a)) (reversed-lt 128 (to_bits i128 a)))
+      ∙ ap encoded_some gives)
+
+pub long_lead_i128 : (l h : ℕ) (a : ℤ) (v : Value) → long l h ≡ to_bits i128 a → unary_value S.leading_zeros (int i128 a) ≡ some v
+    → (h % 2 ^ 64 ≡ 0 → 64 + leading 64 (l % 2 ^ 64) ≡ encoded v)
+      × (0 < h % 2 ^ 64 → leading 64 (h % 2 ^ 64) ≡ encoded v) × (encoded v ≤ 128)
+long_lead_i128 l h a v held gives =
+    let n = h % 2 ^ 64 * 2 ^ 64 + l % 2 ^ 64 in
+    let few : count_places 128 (is_above (to_bits i128 a)) ≤ 128 = few_places 128 (is_above (to_bits i128 a)) in
+    let count_is : leading 128 n ≡ encoded v =
+      leading_places 128 n omega ∙ ap (λ m. count_places 128 (is_above m)) (turned_i128 l h a held)
+      ∙ omega only few ∙ ap encoded_some gives in
+    let given : encoded v ≡ count_places 128 (is_above (to_bits i128 a)) = sym (ap encoded_some gives) ∙ omega only few in
+    (
+      λ none. sym (leading_above 64 64 (l % 2 ^ 64) omega) ∙ ap (leading 128) (omega only none) ∙ count_is,
+      λ some_. sym (leading_over 64 64 (h % 2 ^ 64) (l % 2 ^ 64) some_ omega omega) ∙ count_is,
+      omega only (given, few),
+    )
+
+pub long_trail_i128 : (l h : ℕ) (a : ℤ) (v : Value) → long l h ≡ to_bits i128 a → unary_value S.trailing_zeros (int i128 a) ≡ some v
+    → (l % 2 ^ 64 ≡ 0 → 64 + trailing 64 (h % 2 ^ 64) ≡ encoded v)
+      × (0 < l % 2 ^ 64 → trailing 64 (l % 2 ^ 64) ≡ encoded v) × (encoded v ≤ 128)
+long_trail_i128 l h a v held gives =
+    let n = h % 2 ^ 64 * 2 ^ 64 + l % 2 ^ 64 in
+    let few : count_places 128 (is_under (to_bits i128 a)) ≤ 128 = few_places 128 (is_under (to_bits i128 a)) in
+    let count_is : trailing 128 n ≡ encoded v =
+      trailing_places 128 n ∙ ap (λ m. count_places 128 (is_under m)) (turned_i128 l h a held)
+      ∙ omega only few ∙ ap encoded_some gives in
+    let split = trailing_pair 64 64 (h % 2 ^ 64) (l % 2 ^ 64) omega in
+    let given : encoded v ≡ count_places 128 (is_under (to_bits i128 a)) = sym (ap encoded_some gives) ∙ omega only few in
+    (
+      λ none. grind_qf only (split, none, count_is),
+      λ some_. grind_qf only (split, some_, count_is),
+      omega only (given, few),
+    )
+
+-- ---- Absolute values
+
+pub not_negative : (l h : ℕ) (a : ℤ) → fits i128 a ≡ true → long l h ≡ to_bits i128 a
+    → cond_holds ge (compared (h % 2 ^ 64) 0) ≡ leb_ℤ (pos 0) a
+not_negative l h (pos a) fit held = grind_qf
+not_negative l h (negsuc a) fit held = grind_qf
+
+pub magnitude_is : (a : ℤ)
+    → (leb_ℤ (pos 0) a ≡ true → pos (magnitude a) ≡ a) × (leb_ℤ (pos 0) a ≡ false → pos (magnitude a) ≡ neg_ℤ a)
+magnitude_is (pos a) = (λ _. refl, λ never. absurd (std.Bool.false≢true (grind_qf only never)))
+magnitude_is (negsuc a) = (λ never. absurd (std.Bool.false≢true (grind_qf only never)), λ _. refl)
+
+-- The least number is the only one whose magnitude doesn't fit.
+pub least_long : (l h : ℕ) (a : ℤ) → fits i128 a ≡ true → long l h ≡ to_bits i128 a → leb_ℤ (pos 0) a ≡ false
+    → fits i128 (neg_ℤ a) ≡ not (eqb (l % 2 ^ 64) 0 && eqb (h % 2 ^ 64) (2 ^ 63))
+least_long l h (pos a) fit held never = absurd (std.Bool.false≢true (grind_qf only never))
+least_long l h (negsuc a) fit held _ = grind_qf
+
+pub negated_least : (a : ℤ) → fits i128 a ≡ true → fits i128 (neg_ℤ a) ≡ false
+    → to_bits i128 (clamp i128 (neg_ℤ a)) ≡ 2 ^ 127 - 1
+negated_least (pos zero) fit over = absurd (std.Bool.false≢true (sym over))
+negated_least (pos (suc a)) fit over = grind_qf
+negated_least (negsuc a) fit over = grind_qf
+
+-- What `eor`, `eor` and `orr` say of two numbers.
+pub differ_bits : (l0 h0 l1 h1 : ℕ)
+    → eqb (bit_or (bit_xor (l0 % 2 ^ 64) (l1 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) (bit_xor (h0 % 2 ^ 64) (h1 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) 0
+      ≡ eqb (long l0 h0) (long l1 h1)
+differ_bits l0 h0 l1 h1 =
+    let low = bit_xor-lt-two-pow 64 (l0 % 2 ^ 64) (l1 % 2 ^ 64) omega omega in
+    let high = bit_xor-lt-two-pow 64 (h0 % 2 ^ 64) (h1 % 2 ^ 64) omega omega in
+    let p = bit_xor (l0 % 2 ^ 64) (l1 % 2 ^ 64) in
+    let q = bit_xor (h0 % 2 ^ 64) (h1 % 2 ^ 64) in
+    let ep : p % 2 ^ 64 % 2 ^ 64 ≡ p = omega only low in
+    let eq_ : q % 2 ^ 64 % 2 ^ 64 ≡ q = omega only high in
+    let both : bit_or p q % 2 ^ 64 % 2 ^ 64 ≡ bit_or p q = omega only (bit_or-lt-two-pow 64 p q low high) in
+    rw (ep, eq_, both)
+      (long_xor_zero (l0 % 2 ^ 64) (h0 % 2 ^ 64) (l1 % 2 ^ 64) (h1 % 2 ^ 64) ∙ same_long l0 h0 l1 h1)

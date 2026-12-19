@@ -306,5 +306,133 @@ def write_two_results(W):
     return ["Wider"]
 
 
+LONG = ("u128", "i128")
+WORD = ["(x cpu {0} % 2 ^ 64)".format(i) for i in range(4)]
+SMALL = "omega omega omega omega"
+
+
+def write_long(W):
+    out = []
+
+    def theorem(key, ty, statement, op, value, extra=(), decide=None, unfolds=""):
+        ws, name = W[key, ty], key.replace(":", "_") + "_" + ty
+        binders = {
+            "CorrectLongUnary": "a v fit gives",
+            "CorrectLong": "a b v fit_a fit_b gives",
+            "CorrectLongTest": "a b v fit_a fit_b gives",
+            "CorrectLongShift": "right a b v fit_a fit_b gives",
+        }[statement]
+        vectors = 1 if statement == "CorrectLongUnary" else 0
+        s = f"pub {name} : {statement} {op} {ty} {words_list(ws)}\n{unfolds}"
+        s += f"{name} {binders} image rights cpu start code held =\n"
+        out.append(s + proof(ws, value, extra, decide, done(vectors)) + "\n")
+
+    raw = "(x cpu 0) (x cpu 1) (x cpu 2) (x cpu 3)"
+    both = "a b held.0 held.1"
+    l0, h0, l1, h1 = WORD
+    # Each branch is a case of its own, and `at<i>` says which way the one at instruction i went.
+    split = lambda i, c: ([], "split", f"at{i}")
+    went = lambda tags: "".join(f", {t.name}" for t in tags)
+    some = "ap encoded_some gives"
+
+    for t in LONG:
+        signed = t[0] == "i"
+        for m in ("strict", "wrapping"):
+            for o, sign in (("add", "+ℤ"), ("sub", "-ℤ"), ("mul", "*ℤ")):
+                theorem(f"{o}:{m}", t, "CorrectLong", f"(S.{o} {m})",
+                        f"grind_qf only (all, encoded-{m} {t} (a {sign} b) v gives)",
+                        (f"let all = long_{o}_{t} {raw} {both} in",))
+        for o, sign in (("add", "+ℤ"), ("sub", "-ℤ")):
+            def value(tags, o=o, sign=sign, t=t, signed=signed):
+                law = {"add": "no_long_carry", "sub": "no_long_borrow"}[o]
+                sure = f"let sure = sym ({law}_{t} {raw} a b fit_a fit_b held.0 held.1) ∙ {tags[0].name} in"
+                if tags[0]:
+                    return ((sure, f"let all = long_{o}_{t} {raw} {both} in"),
+                            f"grind_qf only (all, clamp_fits {t} (a {sign} b) sure, {some})")
+                end = "(x cpu 2) (x cpu 3) a b fit_a fit_b sure held.1" if signed else "a b fit_a fit_b sure"
+                return ((sure,), f"grind_qf only (long_end_{o}_{t} {end}, {some})")
+            theorem(f"{o}:saturating", t, "CorrectLong", f"(S.{o} saturating)", value, (), split)
+        for o in ("and", "or", "xor"):
+            theorem(f"bit_{o}", t, "CorrectLong", f"S.bit_{o}", f"omega only (long_{o}_{t} {raw} a b v held.0 held.1 gives)")
+        theorem("bit_nand", t, "CorrectLong", "S.bit_nand", f"omega only (long_nand_{t} {raw} a b v held.0 held.1 gives)")
+        theorem("neg", t, "CorrectLongUnary", "S.neg",
+                f"grind_qf only (long_neg_{t} (x cpu 0) (x cpu 1) a held, encoded-strict {t} (neg_ℤ a) v gives)")
+        theorem("not", t, "CorrectLongUnary", "S.UnaryOp.not", f"omega only (long_not_{t} (x cpu 0) (x cpu 1) a v held gives)")
+        theorem("swap_bytes", t, "CorrectLongUnary", "S.swap_bytes", 
+                f"omega only (swapped0, swapped1, long_swap_{t} (x cpu 0) (x cpu 1) a v held gives)", tuple(
+                    f"let swapped{i} : rev64_op (x cpu {i} % 2 ^ 64 % 2 ^ 64) ≡ bytes_swapped 64 (x cpu {i} % 2 ^ 64) ="
+                    f" rev64_all (x cpu {i} % 2 ^ 64 % 2 ^ 64) ∙ ap (bytes_swapped 64) omega in" for i in (0, 1)))
+        theorem("reverse_bits", t, "CorrectLongUnary", "S.reverse_bits", 
+                f"omega only (turned0, turned1, long_mirror_{t} (x cpu 0) (x cpu 1) a v held gives)", tuple(
+                    f"let turned{i} : mirrored 64 (x cpu {i} % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0 ≡ mirrored 64 (x cpu {i} % 2 ^ 64) 0 ="
+                    f" ap (λ n. mirrored 64 n 0) omega in" for i in (0, 1)))
+        def value(tags, t=t):
+            i = 1 if tags[0] else 0
+            found = f"let found : leading 64 (x cpu {i} % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ≡ leading 64 (x cpu {i} % 2 ^ 64) = ap (leading 64) omega in"
+            zero = "let some_ : 0 < x cpu 1 % 2 ^ 64 = grind_qf only at0 in" if i else "let none_ : x cpu 1 % 2 ^ 64 ≡ 0 = grind_qf only at0 in"
+            all_ = f"let all = long_lead_{t} (x cpu 0) (x cpu 1) a v held gives in"
+            return ((found, zero, all_), "omega only (found, all.1 some_, all.2)" if i else "omega only (found, all.0 none_, all.2)")
+        theorem("leading_zeros", t, "CorrectLongUnary", "S.leading_zeros", value, (), split)
+
+        def value(tags, t=t):
+            i = 0 if tags[0] else 1
+            n = f"(x cpu {i} % 2 ^ 64 % 2 ^ 64 % 2 ^ 64)"
+            found = (
+                f"let found : leading 64 (mirrored 64 {n} 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ≡ trailing 64 (x cpu {i} % 2 ^ 64) ="
+                f" ap (leading 64) {{y = mirrored 64 {n} 0}} (omega only (mirrored-lt 64 {n}))"
+                f" ∙ leading_mirrored 64 {n} ∙ ap (trailing 64) omega in"
+            )
+            zero = "let none_ : x cpu 0 % 2 ^ 64 ≡ 0 = grind_qf only at0 in" if i else "let some_ : 0 < x cpu 0 % 2 ^ 64 = grind_qf only at0 in"
+            all_ = f"let all = long_trail_{t} (x cpu 0) (x cpu 1) a v held gives in"
+            return ((found, zero, all_), "omega only (found, all.0 none_, all.2)" if i else "omega only (found, all.1 some_, all.2)")
+        theorem("trailing_zeros", t, "CorrectLongUnary", "S.trailing_zeros", value, (), split)
+        if signed:
+            for m in ("strict", "wrapping", "saturating"):
+                def value(tags, m=m):
+                    sign = f"let sign = sym (not_negative (x cpu 0) (x cpu 1) a fit held) ∙ {tags[0].name} in"
+                    given = {
+                        "strict": "encoded-strict i128 (pos (magnitude a)) v gives",
+                        "wrapping": "encoded-wrapping i128 (pos (magnitude a)) v gives",
+                        "saturating": "ap encoded_some gives",
+                    }[m]
+                    if tags[0]:
+                        same = "let same = ap (to_bits i128) ((magnitude_is a).0 sign) in"
+                        if m == "saturating":
+                            same = "let same = ap (λ n. to_bits i128 (clamp i128 n)) ((magnitude_is a).0 sign) ∙ clamp_fits i128 a fit in"
+                        return ((sign, same), f"omega only (same, held, {given})")
+                    turned = "let turned = long_neg_i128 (x cpu 0) (x cpu 1) a held in"
+                    if m != "saturating":
+                        return ((sign, "let same = ap (to_bits i128) ((magnitude_is a).1 sign) in", turned),
+                                f"grind_qf only (same, turned, {given})")
+                    same = "let same = ap (λ n. to_bits i128 (clamp i128 n)) ((magnitude_is a).1 sign) in"
+                    least = "let least = least_long (x cpu 0) (x cpu 1) a fit held sign in"
+                    if len(tags) == 3 and not tags[2]:
+                        over = f"let over : fits i128 (neg_ℤ a) ≡ false = grind_qf only (least{went(tags[1:])}) in"
+                        return ((sign, same, least, over), f"omega only (same, negated_least a fit over, {given})")
+                    sure = f"let sure : fits i128 (neg_ℤ a) ≡ true = grind_qf only (least{went(tags[1:])}) in"
+                    return ((sign, same, least, sure, turned),
+                            f"grind_qf only (same, turned, clamp_fits i128 (neg_ℤ a) sure, {given})")
+                theorem(f"abs:{m}", t, "CorrectLongUnary", f"(S.abs {m})", value, (), split)
+        # ---- comparisons
+        for o, test in (("eq", "eqb_ℤ a b"), ("ne", "not (eqb_ℤ a b)")):
+            theorem(o, t, "CorrectLongTest", f"S.{o}", f"grind_qf only (same, {some})", (
+                f"let same = differ_bits {raw} ∙ ap₂ eqb held.0 held.1 ∙ equal_{t} a b fit_a fit_b in",))
+        order = {"lt": "ltb_ℤ a b", "le": "leb_ℤ a b", "gt": "ltb_ℤ b a", "ge": "leb_ℤ b a", "three_way": None}
+        for o in order:
+            def value(tags, t=t):
+                law = "low" if tags[0] else "high"
+                return ((f"let all = {law}_{t} {raw} a b fit_a fit_b held.0 held.1 {tags[0].name} in",),
+                        f"grind_qf only (all, not_ltb a b, not_ltb b a, {some})")
+            theorem(o, t, "CorrectLongTest", f"S.{o}", value, (), split, "unfolding xor\n")
+        for o in ("min", "max"):
+            def value(tags, t=t):
+                law = "low" if tags[0] else "high"
+                return ((f"let all = {law}_{t} {raw} a b fit_a fit_b held.0 held.1 {tags[0].name} in",),
+                        f"grind_qf only (all, held.0, held.1, {some}{went(tags)})")
+            theorem(f"{o}:strict", t, "CorrectLong", f"(S.{o} strict)", value, (), split, "unfolding xor\n")
+    write_module("Longer", "Operations on 128 bits.", out, uses=["RattleLanguage.Syntax as S"])
+    return ["Longer"]
+
+
 def write_more(words):
-    return write_unary(words) + write_bools(words) + write_casts(words) + write_two_results(words)
+    return write_unary(words) + write_bools(words) + write_casts(words) + write_two_results(words) + write_long(words)

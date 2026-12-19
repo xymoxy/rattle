@@ -27,7 +27,7 @@ from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- ---- Counts
 
-few_places : (total : ℕ) (test : ℕ → Bool) → count_places total test ≤ total
+pub few_places : (total : ℕ) (test : ℕ → Bool) → count_places total test ≤ total
 few_places zero _ = omega
 few_places (suc total) test = grind_qf only (few_places total test)
 
@@ -35,10 +35,10 @@ pub from_places-lt : (count : ℕ) (is_set : ℕ → Bool) → from_places count
 from_places-lt zero _ = omega
 from_places-lt (suc count) is_set = grind_qf only (from_places-lt count is_set, pow-suc 2 count)
 
-swapped-lt : (count b : ℕ) → bytes_swapped count b < 2 ^ count
+pub swapped-lt : (count b : ℕ) → bytes_swapped count b < 2 ^ count
 swapped-lt count b = from_places-lt count (λ place. bit_at b (count - 8 - place / 8 * 8 + place % 8))
 
-reversed-lt : (count b : ℕ) → bits_reversed count b < 2 ^ count
+pub reversed-lt : (count b : ℕ) → bits_reversed count b < 2 ^ count
 reversed-lt count b = from_places-lt count (λ place. bit_at b (count - 1 - place))
 
 -- What `clz` finds once the operand stands at the top of the word. Zero gives 64 there.

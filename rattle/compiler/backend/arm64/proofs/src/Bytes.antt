@@ -123,3 +123,110 @@ pub swapped_8 : (v : ℕ) → v < 2 ^ 8 → bytes_swapped 8 v ≡ v
 swapped_8 v small = omega only (small, bit_is (v / 2 ^ 0) (2 ^ 0), bit_is (v / 2 ^ 1) (2 ^ 1),
   bit_is (v / 2 ^ 2) (2 ^ 2), bit_is (v / 2 ^ 3) (2 ^ 3), bit_is (v / 2 ^ 4) (2 ^ 4),
   bit_is (v / 2 ^ 5) (2 ^ 5), bit_is (v / 2 ^ 6) (2 ^ 6), bit_is (v / 2 ^ 7) (2 ^ 7), byte_is v)
+
+byte_128_0 : (v rest : ℕ) → cond (bit_at v 127) (2 ^ 7) 0 + (cond (bit_at v 126) (2 ^ 6) 0 + (cond (bit_at v 125) (2 ^ 5) 0 + (cond (bit_at v 124) (2 ^ 4) 0 + (cond (bit_at v 123) (2 ^ 3) 0 + (cond (bit_at v 122) (2 ^ 2) 0 + (cond (bit_at v 121) (2 ^ 1) 0 + (cond (bit_at v 120) (2 ^ 0) 0 + rest)))))))
+    ≡ v / 2 ^ 120 % 256 * 2 ^ 0 + rest
+byte_128_0 v rest = omega only (bit_is (v / 2 ^ 120) (2 ^ 0), bit_is (v / 2 ^ 121) (2 ^ 1), bit_is (v / 2 ^ 122) (2 ^ 2), bit_is (v / 2 ^ 123) (2 ^ 3), bit_is (v / 2 ^ 124) (2 ^ 4), bit_is (v / 2 ^ 125) (2 ^ 5), bit_is (v / 2 ^ 126) (2 ^ 6), bit_is (v / 2 ^ 127) (2 ^ 7), byte_is (v / 2 ^ 120))
+
+byte_128_1 : (v rest : ℕ) → cond (bit_at v 119) (2 ^ 15) 0 + (cond (bit_at v 118) (2 ^ 14) 0 + (cond (bit_at v 117) (2 ^ 13) 0 + (cond (bit_at v 116) (2 ^ 12) 0 + (cond (bit_at v 115) (2 ^ 11) 0 + (cond (bit_at v 114) (2 ^ 10) 0 + (cond (bit_at v 113) (2 ^ 9) 0 + (cond (bit_at v 112) (2 ^ 8) 0 + rest)))))))
+    ≡ v / 2 ^ 112 % 256 * 2 ^ 8 + rest
+byte_128_1 v rest = omega only (bit_is (v / 2 ^ 112) (2 ^ 8), bit_is (v / 2 ^ 113) (2 ^ 9), bit_is (v / 2 ^ 114) (2 ^ 10), bit_is (v / 2 ^ 115) (2 ^ 11), bit_is (v / 2 ^ 116) (2 ^ 12), bit_is (v / 2 ^ 117) (2 ^ 13), bit_is (v / 2 ^ 118) (2 ^ 14), bit_is (v / 2 ^ 119) (2 ^ 15), byte_is (v / 2 ^ 112))
+
+byte_128_2 : (v rest : ℕ) → cond (bit_at v 111) (2 ^ 23) 0 + (cond (bit_at v 110) (2 ^ 22) 0 + (cond (bit_at v 109) (2 ^ 21) 0 + (cond (bit_at v 108) (2 ^ 20) 0 + (cond (bit_at v 107) (2 ^ 19) 0 + (cond (bit_at v 106) (2 ^ 18) 0 + (cond (bit_at v 105) (2 ^ 17) 0 + (cond (bit_at v 104) (2 ^ 16) 0 + rest)))))))
+    ≡ v / 2 ^ 104 % 256 * 2 ^ 16 + rest
+byte_128_2 v rest = omega only (bit_is (v / 2 ^ 104) (2 ^ 16), bit_is (v / 2 ^ 105) (2 ^ 17), bit_is (v / 2 ^ 106) (2 ^ 18), bit_is (v / 2 ^ 107) (2 ^ 19), bit_is (v / 2 ^ 108) (2 ^ 20), bit_is (v / 2 ^ 109) (2 ^ 21), bit_is (v / 2 ^ 110) (2 ^ 22), bit_is (v / 2 ^ 111) (2 ^ 23), byte_is (v / 2 ^ 104))
+
+byte_128_3 : (v rest : ℕ) → cond (bit_at v 103) (2 ^ 31) 0 + (cond (bit_at v 102) (2 ^ 30) 0 + (cond (bit_at v 101) (2 ^ 29) 0 + (cond (bit_at v 100) (2 ^ 28) 0 + (cond (bit_at v 99) (2 ^ 27) 0 + (cond (bit_at v 98) (2 ^ 26) 0 + (cond (bit_at v 97) (2 ^ 25) 0 + (cond (bit_at v 96) (2 ^ 24) 0 + rest)))))))
+    ≡ v / 2 ^ 96 % 256 * 2 ^ 24 + rest
+byte_128_3 v rest = omega only (bit_is (v / 2 ^ 96) (2 ^ 24), bit_is (v / 2 ^ 97) (2 ^ 25), bit_is (v / 2 ^ 98) (2 ^ 26), bit_is (v / 2 ^ 99) (2 ^ 27), bit_is (v / 2 ^ 100) (2 ^ 28), bit_is (v / 2 ^ 101) (2 ^ 29), bit_is (v / 2 ^ 102) (2 ^ 30), bit_is (v / 2 ^ 103) (2 ^ 31), byte_is (v / 2 ^ 96))
+
+byte_128_4 : (v rest : ℕ) → cond (bit_at v 95) (2 ^ 39) 0 + (cond (bit_at v 94) (2 ^ 38) 0 + (cond (bit_at v 93) (2 ^ 37) 0 + (cond (bit_at v 92) (2 ^ 36) 0 + (cond (bit_at v 91) (2 ^ 35) 0 + (cond (bit_at v 90) (2 ^ 34) 0 + (cond (bit_at v 89) (2 ^ 33) 0 + (cond (bit_at v 88) (2 ^ 32) 0 + rest)))))))
+    ≡ v / 2 ^ 88 % 256 * 2 ^ 32 + rest
+byte_128_4 v rest = omega only (bit_is (v / 2 ^ 88) (2 ^ 32), bit_is (v / 2 ^ 89) (2 ^ 33), bit_is (v / 2 ^ 90) (2 ^ 34), bit_is (v / 2 ^ 91) (2 ^ 35), bit_is (v / 2 ^ 92) (2 ^ 36), bit_is (v / 2 ^ 93) (2 ^ 37), bit_is (v / 2 ^ 94) (2 ^ 38), bit_is (v / 2 ^ 95) (2 ^ 39), byte_is (v / 2 ^ 88))
+
+byte_128_5 : (v rest : ℕ) → cond (bit_at v 87) (2 ^ 47) 0 + (cond (bit_at v 86) (2 ^ 46) 0 + (cond (bit_at v 85) (2 ^ 45) 0 + (cond (bit_at v 84) (2 ^ 44) 0 + (cond (bit_at v 83) (2 ^ 43) 0 + (cond (bit_at v 82) (2 ^ 42) 0 + (cond (bit_at v 81) (2 ^ 41) 0 + (cond (bit_at v 80) (2 ^ 40) 0 + rest)))))))
+    ≡ v / 2 ^ 80 % 256 * 2 ^ 40 + rest
+byte_128_5 v rest = omega only (bit_is (v / 2 ^ 80) (2 ^ 40), bit_is (v / 2 ^ 81) (2 ^ 41), bit_is (v / 2 ^ 82) (2 ^ 42), bit_is (v / 2 ^ 83) (2 ^ 43), bit_is (v / 2 ^ 84) (2 ^ 44), bit_is (v / 2 ^ 85) (2 ^ 45), bit_is (v / 2 ^ 86) (2 ^ 46), bit_is (v / 2 ^ 87) (2 ^ 47), byte_is (v / 2 ^ 80))
+
+byte_128_6 : (v rest : ℕ) → cond (bit_at v 79) (2 ^ 55) 0 + (cond (bit_at v 78) (2 ^ 54) 0 + (cond (bit_at v 77) (2 ^ 53) 0 + (cond (bit_at v 76) (2 ^ 52) 0 + (cond (bit_at v 75) (2 ^ 51) 0 + (cond (bit_at v 74) (2 ^ 50) 0 + (cond (bit_at v 73) (2 ^ 49) 0 + (cond (bit_at v 72) (2 ^ 48) 0 + rest)))))))
+    ≡ v / 2 ^ 72 % 256 * 2 ^ 48 + rest
+byte_128_6 v rest = omega only (bit_is (v / 2 ^ 72) (2 ^ 48), bit_is (v / 2 ^ 73) (2 ^ 49), bit_is (v / 2 ^ 74) (2 ^ 50), bit_is (v / 2 ^ 75) (2 ^ 51), bit_is (v / 2 ^ 76) (2 ^ 52), bit_is (v / 2 ^ 77) (2 ^ 53), bit_is (v / 2 ^ 78) (2 ^ 54), bit_is (v / 2 ^ 79) (2 ^ 55), byte_is (v / 2 ^ 72))
+
+byte_128_7 : (v rest : ℕ) → cond (bit_at v 71) (2 ^ 63) 0 + (cond (bit_at v 70) (2 ^ 62) 0 + (cond (bit_at v 69) (2 ^ 61) 0 + (cond (bit_at v 68) (2 ^ 60) 0 + (cond (bit_at v 67) (2 ^ 59) 0 + (cond (bit_at v 66) (2 ^ 58) 0 + (cond (bit_at v 65) (2 ^ 57) 0 + (cond (bit_at v 64) (2 ^ 56) 0 + rest)))))))
+    ≡ v / 2 ^ 64 % 256 * 2 ^ 56 + rest
+byte_128_7 v rest = omega only (bit_is (v / 2 ^ 64) (2 ^ 56), bit_is (v / 2 ^ 65) (2 ^ 57), bit_is (v / 2 ^ 66) (2 ^ 58), bit_is (v / 2 ^ 67) (2 ^ 59), bit_is (v / 2 ^ 68) (2 ^ 60), bit_is (v / 2 ^ 69) (2 ^ 61), bit_is (v / 2 ^ 70) (2 ^ 62), bit_is (v / 2 ^ 71) (2 ^ 63), byte_is (v / 2 ^ 64))
+
+byte_128_8 : (v rest : ℕ) → cond (bit_at v 63) (2 ^ 71) 0 + (cond (bit_at v 62) (2 ^ 70) 0 + (cond (bit_at v 61) (2 ^ 69) 0 + (cond (bit_at v 60) (2 ^ 68) 0 + (cond (bit_at v 59) (2 ^ 67) 0 + (cond (bit_at v 58) (2 ^ 66) 0 + (cond (bit_at v 57) (2 ^ 65) 0 + (cond (bit_at v 56) (2 ^ 64) 0 + rest)))))))
+    ≡ v / 2 ^ 56 % 256 * 2 ^ 64 + rest
+byte_128_8 v rest = omega only (bit_is (v / 2 ^ 56) (2 ^ 64), bit_is (v / 2 ^ 57) (2 ^ 65), bit_is (v / 2 ^ 58) (2 ^ 66), bit_is (v / 2 ^ 59) (2 ^ 67), bit_is (v / 2 ^ 60) (2 ^ 68), bit_is (v / 2 ^ 61) (2 ^ 69), bit_is (v / 2 ^ 62) (2 ^ 70), bit_is (v / 2 ^ 63) (2 ^ 71), byte_is (v / 2 ^ 56))
+
+byte_128_9 : (v rest : ℕ) → cond (bit_at v 55) (2 ^ 79) 0 + (cond (bit_at v 54) (2 ^ 78) 0 + (cond (bit_at v 53) (2 ^ 77) 0 + (cond (bit_at v 52) (2 ^ 76) 0 + (cond (bit_at v 51) (2 ^ 75) 0 + (cond (bit_at v 50) (2 ^ 74) 0 + (cond (bit_at v 49) (2 ^ 73) 0 + (cond (bit_at v 48) (2 ^ 72) 0 + rest)))))))
+    ≡ v / 2 ^ 48 % 256 * 2 ^ 72 + rest
+byte_128_9 v rest = omega only (bit_is (v / 2 ^ 48) (2 ^ 72), bit_is (v / 2 ^ 49) (2 ^ 73), bit_is (v / 2 ^ 50) (2 ^ 74), bit_is (v / 2 ^ 51) (2 ^ 75), bit_is (v / 2 ^ 52) (2 ^ 76), bit_is (v / 2 ^ 53) (2 ^ 77), bit_is (v / 2 ^ 54) (2 ^ 78), bit_is (v / 2 ^ 55) (2 ^ 79), byte_is (v / 2 ^ 48))
+
+byte_128_10 : (v rest : ℕ) → cond (bit_at v 47) (2 ^ 87) 0 + (cond (bit_at v 46) (2 ^ 86) 0 + (cond (bit_at v 45) (2 ^ 85) 0 + (cond (bit_at v 44) (2 ^ 84) 0 + (cond (bit_at v 43) (2 ^ 83) 0 + (cond (bit_at v 42) (2 ^ 82) 0 + (cond (bit_at v 41) (2 ^ 81) 0 + (cond (bit_at v 40) (2 ^ 80) 0 + rest)))))))
+    ≡ v / 2 ^ 40 % 256 * 2 ^ 80 + rest
+byte_128_10 v rest = omega only (bit_is (v / 2 ^ 40) (2 ^ 80), bit_is (v / 2 ^ 41) (2 ^ 81), bit_is (v / 2 ^ 42) (2 ^ 82), bit_is (v / 2 ^ 43) (2 ^ 83), bit_is (v / 2 ^ 44) (2 ^ 84), bit_is (v / 2 ^ 45) (2 ^ 85), bit_is (v / 2 ^ 46) (2 ^ 86), bit_is (v / 2 ^ 47) (2 ^ 87), byte_is (v / 2 ^ 40))
+
+byte_128_11 : (v rest : ℕ) → cond (bit_at v 39) (2 ^ 95) 0 + (cond (bit_at v 38) (2 ^ 94) 0 + (cond (bit_at v 37) (2 ^ 93) 0 + (cond (bit_at v 36) (2 ^ 92) 0 + (cond (bit_at v 35) (2 ^ 91) 0 + (cond (bit_at v 34) (2 ^ 90) 0 + (cond (bit_at v 33) (2 ^ 89) 0 + (cond (bit_at v 32) (2 ^ 88) 0 + rest)))))))
+    ≡ v / 2 ^ 32 % 256 * 2 ^ 88 + rest
+byte_128_11 v rest = omega only (bit_is (v / 2 ^ 32) (2 ^ 88), bit_is (v / 2 ^ 33) (2 ^ 89), bit_is (v / 2 ^ 34) (2 ^ 90), bit_is (v / 2 ^ 35) (2 ^ 91), bit_is (v / 2 ^ 36) (2 ^ 92), bit_is (v / 2 ^ 37) (2 ^ 93), bit_is (v / 2 ^ 38) (2 ^ 94), bit_is (v / 2 ^ 39) (2 ^ 95), byte_is (v / 2 ^ 32))
+
+byte_128_12 : (v rest : ℕ) → cond (bit_at v 31) (2 ^ 103) 0 + (cond (bit_at v 30) (2 ^ 102) 0 + (cond (bit_at v 29) (2 ^ 101) 0 + (cond (bit_at v 28) (2 ^ 100) 0 + (cond (bit_at v 27) (2 ^ 99) 0 + (cond (bit_at v 26) (2 ^ 98) 0 + (cond (bit_at v 25) (2 ^ 97) 0 + (cond (bit_at v 24) (2 ^ 96) 0 + rest)))))))
+    ≡ v / 2 ^ 24 % 256 * 2 ^ 96 + rest
+byte_128_12 v rest = omega only (bit_is (v / 2 ^ 24) (2 ^ 96), bit_is (v / 2 ^ 25) (2 ^ 97), bit_is (v / 2 ^ 26) (2 ^ 98), bit_is (v / 2 ^ 27) (2 ^ 99), bit_is (v / 2 ^ 28) (2 ^ 100), bit_is (v / 2 ^ 29) (2 ^ 101), bit_is (v / 2 ^ 30) (2 ^ 102), bit_is (v / 2 ^ 31) (2 ^ 103), byte_is (v / 2 ^ 24))
+
+byte_128_13 : (v rest : ℕ) → cond (bit_at v 23) (2 ^ 111) 0 + (cond (bit_at v 22) (2 ^ 110) 0 + (cond (bit_at v 21) (2 ^ 109) 0 + (cond (bit_at v 20) (2 ^ 108) 0 + (cond (bit_at v 19) (2 ^ 107) 0 + (cond (bit_at v 18) (2 ^ 106) 0 + (cond (bit_at v 17) (2 ^ 105) 0 + (cond (bit_at v 16) (2 ^ 104) 0 + rest)))))))
+    ≡ v / 2 ^ 16 % 256 * 2 ^ 104 + rest
+byte_128_13 v rest = omega only (bit_is (v / 2 ^ 16) (2 ^ 104), bit_is (v / 2 ^ 17) (2 ^ 105), bit_is (v / 2 ^ 18) (2 ^ 106), bit_is (v / 2 ^ 19) (2 ^ 107), bit_is (v / 2 ^ 20) (2 ^ 108), bit_is (v / 2 ^ 21) (2 ^ 109), bit_is (v / 2 ^ 22) (2 ^ 110), bit_is (v / 2 ^ 23) (2 ^ 111), byte_is (v / 2 ^ 16))
+
+byte_128_14 : (v rest : ℕ) → cond (bit_at v 15) (2 ^ 119) 0 + (cond (bit_at v 14) (2 ^ 118) 0 + (cond (bit_at v 13) (2 ^ 117) 0 + (cond (bit_at v 12) (2 ^ 116) 0 + (cond (bit_at v 11) (2 ^ 115) 0 + (cond (bit_at v 10) (2 ^ 114) 0 + (cond (bit_at v 9) (2 ^ 113) 0 + (cond (bit_at v 8) (2 ^ 112) 0 + rest)))))))
+    ≡ v / 2 ^ 8 % 256 * 2 ^ 112 + rest
+byte_128_14 v rest = omega only (bit_is (v / 2 ^ 8) (2 ^ 112), bit_is (v / 2 ^ 9) (2 ^ 113), bit_is (v / 2 ^ 10) (2 ^ 114), bit_is (v / 2 ^ 11) (2 ^ 115), bit_is (v / 2 ^ 12) (2 ^ 116), bit_is (v / 2 ^ 13) (2 ^ 117), bit_is (v / 2 ^ 14) (2 ^ 118), bit_is (v / 2 ^ 15) (2 ^ 119), byte_is (v / 2 ^ 8))
+
+byte_128_15 : (v rest : ℕ) → cond (bit_at v 7) (2 ^ 127) 0 + (cond (bit_at v 6) (2 ^ 126) 0 + (cond (bit_at v 5) (2 ^ 125) 0 + (cond (bit_at v 4) (2 ^ 124) 0 + (cond (bit_at v 3) (2 ^ 123) 0 + (cond (bit_at v 2) (2 ^ 122) 0 + (cond (bit_at v 1) (2 ^ 121) 0 + (cond (bit_at v 0) (2 ^ 120) 0 + rest)))))))
+    ≡ v / 2 ^ 0 % 256 * 2 ^ 120 + rest
+byte_128_15 v rest = omega only (bit_is (v / 2 ^ 0) (2 ^ 120), bit_is (v / 2 ^ 1) (2 ^ 121), bit_is (v / 2 ^ 2) (2 ^ 122), bit_is (v / 2 ^ 3) (2 ^ 123), bit_is (v / 2 ^ 4) (2 ^ 124), bit_is (v / 2 ^ 5) (2 ^ 125), bit_is (v / 2 ^ 6) (2 ^ 126), bit_is (v / 2 ^ 7) (2 ^ 127), byte_is (v / 2 ^ 0))
+
+pub swapped_128 : (v : ℕ) → bytes_swapped 128 v ≡ v / 2 ^ 120 % 256 * 2 ^ 0 + v / 2 ^ 112 % 256 * 2 ^ 8 + v / 2 ^ 104 % 256 * 2 ^ 16 + v / 2 ^ 96 % 256 * 2 ^ 24 + v / 2 ^ 88 % 256 * 2 ^ 32 + v / 2 ^ 80 % 256 * 2 ^ 40 + v / 2 ^ 72 % 256 * 2 ^ 48 + v / 2 ^ 64 % 256 * 2 ^ 56 + v / 2 ^ 56 % 256 * 2 ^ 64 + v / 2 ^ 48 % 256 * 2 ^ 72 + v / 2 ^ 40 % 256 * 2 ^ 80 + v / 2 ^ 32 % 256 * 2 ^ 88 + v / 2 ^ 24 % 256 * 2 ^ 96 + v / 2 ^ 16 % 256 * 2 ^ 104 + v / 2 ^ 8 % 256 * 2 ^ 112 + v / 2 ^ 0 % 256 * 2 ^ 120
+swapped_128 v =
+    let f : ℕ → ℕ = λ place. cond (bit_at v (128 - 8 - place / 8 * 8 + place % 8)) (2 ^ place) 0 in
+    byte_128_15 v (sum_places 120 f)
+    ∙ ap (λ rest. v / 2 ^ 0 % 256 * 2 ^ 120 + rest) (byte_128_14 v (sum_places 112 f)
+    ∙ ap (λ rest. v / 2 ^ 8 % 256 * 2 ^ 112 + rest) (byte_128_13 v (sum_places 104 f)
+    ∙ ap (λ rest. v / 2 ^ 16 % 256 * 2 ^ 104 + rest) (byte_128_12 v (sum_places 96 f)
+    ∙ ap (λ rest. v / 2 ^ 24 % 256 * 2 ^ 96 + rest) (byte_128_11 v (sum_places 88 f)
+    ∙ ap (λ rest. v / 2 ^ 32 % 256 * 2 ^ 88 + rest) (byte_128_10 v (sum_places 80 f)
+    ∙ ap (λ rest. v / 2 ^ 40 % 256 * 2 ^ 80 + rest) (byte_128_9 v (sum_places 72 f)
+    ∙ ap (λ rest. v / 2 ^ 48 % 256 * 2 ^ 72 + rest) (byte_128_8 v (sum_places 64 f)
+    ∙ ap (λ rest. v / 2 ^ 56 % 256 * 2 ^ 64 + rest) (byte_128_7 v (sum_places 56 f)
+    ∙ ap (λ rest. v / 2 ^ 64 % 256 * 2 ^ 56 + rest) (byte_128_6 v (sum_places 48 f)
+    ∙ ap (λ rest. v / 2 ^ 72 % 256 * 2 ^ 48 + rest) (byte_128_5 v (sum_places 40 f)
+    ∙ ap (λ rest. v / 2 ^ 80 % 256 * 2 ^ 40 + rest) (byte_128_4 v (sum_places 32 f)
+    ∙ ap (λ rest. v / 2 ^ 88 % 256 * 2 ^ 32 + rest) (byte_128_3 v (sum_places 24 f)
+    ∙ ap (λ rest. v / 2 ^ 96 % 256 * 2 ^ 24 + rest) (byte_128_2 v (sum_places 16 f)
+    ∙ ap (λ rest. v / 2 ^ 104 % 256 * 2 ^ 16 + rest) (byte_128_1 v (sum_places 8 f)
+    ∙ ap (λ rest. v / 2 ^ 112 % 256 * 2 ^ 8 + rest) (byte_128_0 v 0)))))))))))))))
+    ∙ omega only
+
+pub swapped_pair : (l h : ℕ) → l < 2 ^ 64
+    → bytes_swapped 128 (l + 2 ^ 64 * h) ≡ bytes_swapped 64 h + 2 ^ 64 * bytes_swapped 64 l
+swapped_pair l h small =
+    let b0 : (l + 2 ^ 64 * h) / 2 ^ 0 % 256 ≡ l / 2 ^ 0 % 256 = omega only small in
+    let b1 : (l + 2 ^ 64 * h) / 2 ^ 8 % 256 ≡ l / 2 ^ 8 % 256 = omega only small in
+    let b2 : (l + 2 ^ 64 * h) / 2 ^ 16 % 256 ≡ l / 2 ^ 16 % 256 = omega only small in
+    let b3 : (l + 2 ^ 64 * h) / 2 ^ 24 % 256 ≡ l / 2 ^ 24 % 256 = omega only small in
+    let b4 : (l + 2 ^ 64 * h) / 2 ^ 32 % 256 ≡ l / 2 ^ 32 % 256 = omega only small in
+    let b5 : (l + 2 ^ 64 * h) / 2 ^ 40 % 256 ≡ l / 2 ^ 40 % 256 = omega only small in
+    let b6 : (l + 2 ^ 64 * h) / 2 ^ 48 % 256 ≡ l / 2 ^ 48 % 256 = omega only small in
+    let b7 : (l + 2 ^ 64 * h) / 2 ^ 56 % 256 ≡ l / 2 ^ 56 % 256 = omega only small in
+    let b8 : (l + 2 ^ 64 * h) / 2 ^ 64 % 256 ≡ h / 2 ^ 0 % 256 = omega only small in
+    let b9 : (l + 2 ^ 64 * h) / 2 ^ 72 % 256 ≡ h / 2 ^ 8 % 256 = omega only small in
+    let b10 : (l + 2 ^ 64 * h) / 2 ^ 80 % 256 ≡ h / 2 ^ 16 % 256 = omega only small in
+    let b11 : (l + 2 ^ 64 * h) / 2 ^ 88 % 256 ≡ h / 2 ^ 24 % 256 = omega only small in
+    let b12 : (l + 2 ^ 64 * h) / 2 ^ 96 % 256 ≡ h / 2 ^ 32 % 256 = omega only small in
+    let b13 : (l + 2 ^ 64 * h) / 2 ^ 104 % 256 ≡ h / 2 ^ 40 % 256 = omega only small in
+    let b14 : (l + 2 ^ 64 * h) / 2 ^ 112 % 256 ≡ h / 2 ^ 48 % 256 = omega only small in
+    let b15 : (l + 2 ^ 64 * h) / 2 ^ 120 % 256 ≡ h / 2 ^ 56 % 256 = omega only small in
+    swapped_128 (l + 2 ^ 64 * h)
+    ∙ rw (b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, swapped_64 l, swapped_64 h) omega

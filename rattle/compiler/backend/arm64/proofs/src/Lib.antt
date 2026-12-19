@@ -17,6 +17,7 @@ pub mod Facts
 pub mod Wide
 pub mod High
 pub mod Rotate
+pub mod Quotients
 pub mod OneOperand
 pub mod Narrowing
 pub mod TwoResults
@@ -33,3 +34,4 @@ pub mod Unary
 pub mod Bools
 pub mod Casts
 pub mod Wider
+pub mod Longer

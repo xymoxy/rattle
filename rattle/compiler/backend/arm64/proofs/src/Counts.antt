@@ -8,7 +8,7 @@ from RattleArm64.Words use clz_op, rbit_op
 from RattleLanguage.Bits use bit_at, bits_reversed, count_places, sum_places
 from RattleLemmas.Proofs.Numbers use div-two-pow-suc, mod-two-pow-suc
 from native.Bits use
-    digit_laws, eq_of_test_bit-eq, test_bit, test_bit-suc, test_bit-zero, two-pow-pos
+    digit_laws, eq_of_test_bit-eq, test_bit, test_bit-suc, test_bit-zero, two-pow-le-two-pow, two-pow-pos
 from native.Bool use eqb, leb
 from native.Nat use div-eq_of_lt, mul_assoc, pow-add, pow-suc
 from std.Bool use Bool, cond, false, true
@@ -248,3 +248,83 @@ mirrored_wide (suc count) more v small =
     ∙ rw (mirrored_step count v, rest, pow-add 2 count more)
         (omega only (mul_assoc (v % 2) (2 ^ count) (2 ^ more),
           native.Nat.add-mul (v % 2 * 2 ^ count) (mirrored count (v / 2) 0) (2 ^ more)))
+
+-- ---- Two words as one
+
+pub leading_above : (count more v : ℕ) → v < 2 ^ count → leading (count + more) v ≡ more + leading count v
+leading_above count zero v small = ap (λ n. leading n v) {x = count + 0} {y = count} omega ∙ omega
+leading_above count (suc more) v small =
+    let wider : 2 ^ count ≤ 2 ^ (count + more) = two-pow-le-two-pow count (count + more) omega in
+    let clear : leb (2 ^ (count + more)) v ≡ false = grind only (small, wider) in
+    ap (λ n. leading n v) {x = count + suc more} {y = suc (count + more)} omega
+    ∙ leading_step (count + more) v
+    ∙ rw (clear, leading_above count more v small) omega
+  where
+    leading_step : (n v : ℕ) → leading (suc n) v ≡ cond (leb (2 ^ n) v) 0 (suc (leading n v))
+    leading_step n v = unfold leading in refl
+
+over_test : (k more h l : ℕ) → l < 2 ^ more → leb (2 ^ (k + more)) (h * 2 ^ more + l) ≡ leb (2 ^ k) h
+over_test k more h l small =
+    let unit = 2 ^ more in
+    rw (pow-add 2 k more) (go (leb (2 ^ k) h) refl)
+  where
+    go : (c : Bool) → leb (2 ^ k) h ≡ c → leb (2 ^ k * 2 ^ more) (h * 2 ^ more + l) ≡ c
+    go true is = grind only (native.Nat.mul-le-mul_right {m = 2 ^ k} {n = h} (2 ^ more) (grind only is))
+    go false is =
+        let less : suc h ≤ 2 ^ k = grind only is in
+        grind only (small, native.Nat.mul-le-mul_right {m = suc h} {n = 2 ^ k} (2 ^ more) less)
+
+pub leading_over : (count more h l : ℕ) → 0 < h → h < 2 ^ count → l < 2 ^ more
+    → leading (count + more) (h * 2 ^ more + l) ≡ leading count h
+unfolding leading
+leading_over zero more h l some_ small low = absurd (omega only (some_, small))
+leading_over (suc count) more h l some_ small low =
+    ap (λ n. leading n (h * 2 ^ more + l)) {x = suc count + more} {y = suc (count + more)} omega
+    ∙ ap (λ c. cond c 0 (suc (leading (count + more) (h * 2 ^ more + l)))) (over_test count more h l low)
+    ∙ go (leb (2 ^ count) h) refl (λ below. leading_over count more h l some_ below low)
+  where
+    go : (c : Bool) → leb (2 ^ count) h ≡ c
+        → (h < 2 ^ count → leading (count + more) (h * 2 ^ more + l) ≡ leading count h)
+        → cond c 0 (suc (leading (count + more) (h * 2 ^ more + l))) ≡ cond c 0 (suc (leading count h))
+    go true is _ = refl
+    go false is rest = ap suc (rest (grind only is))
+
+pub trailing_pair : (count more h l : ℕ) → l < 2 ^ count
+    → trailing (count + more) (h * 2 ^ count + l) ≡ cond (eqb l 0) (count + trailing more h) (trailing count l)
+trailing_pair zero more h l small =
+    let none_ : l ≡ 0 = omega only small in
+    let whole : h * 2 ^ 0 + 0 ≡ h = omega in
+    let same : 0 + more ≡ more = omega in rw (none_, whole, same) omega
+trailing_pair (suc count) more h l small =
+    let n = h * 2 ^ suc count + l in
+    let twice = pow-suc 2 count in
+    let moved : h * 2 ^ suc count ≡ 2 * (h * 2 ^ count) = rw twice omega in
+    let bit_ : n % 2 ≡ l % 2 = omega only moved in
+    let half : n / 2 ≡ h * 2 ^ count + l / 2 = omega only moved in
+    let rest = trailing_pair count more h (l / 2) (omega only (small, twice)) in
+    ap (λ k. trailing k n) {x = suc count + more} {y = suc (count + more)} omega
+    ∙ trailing_step (count + more) n
+    ∙ rw (bit_, half, rest, trailing_step count l) grind
+  where
+    trailing_step : (n v : ℕ) → trailing (suc n) v ≡ cond (eqb (v % 2) 0) (suc (trailing n (v / 2))) 0
+    trailing_step n v = unfold trailing in refl
+
+pub mirrored_pair : (count more h l : ℕ) → l < 2 ^ count
+    → mirrored (count + more) (h * 2 ^ count + l) 0 ≡ mirrored count l 0 * 2 ^ more + mirrored more h 0
+mirrored_pair zero more h l small =
+    let none_ : l ≡ 0 = omega only small in
+    let whole : h * 2 ^ 0 + 0 ≡ h = omega in
+    let same : 0 + more ≡ more = omega in
+    let empty : mirrored 0 0 0 ≡ 0 = unfold mirrored in refl in rw (none_, whole, same, empty) omega
+mirrored_pair (suc count) more h l small =
+    let n = h * 2 ^ suc count + l in
+    let twice = pow-suc 2 count in
+    let moved : h * 2 ^ suc count ≡ 2 * (h * 2 ^ count) = rw twice omega in
+    let bit_ : n % 2 ≡ l % 2 = omega only moved in
+    let half : n / 2 ≡ h * 2 ^ count + l / 2 = omega only moved in
+    let rest = mirrored_pair count more h (l / 2) (omega only (small, twice)) in
+    ap (λ k. mirrored k n 0) {x = suc count + more} {y = suc (count + more)} omega
+    ∙ mirrored_step (count + more) n
+    ∙ rw (bit_, half, rest, mirrored_step count l, pow-add 2 count more)
+        (omega only (mul_assoc (l % 2) (2 ^ count) (2 ^ more),
+          native.Nat.add-mul (l % 2 * 2 ^ count) (mirrored count (l / 2) 0) (2 ^ more)))
