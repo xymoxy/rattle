@@ -1,0 +1,1188 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Proofs for verbatim `CodeBuf` methods from `rattle/compiler/backend/arm64/src/buf.rt`.
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Stage2.Bits use bit_and_lt, bit_and_mask, bit_or_aligned, bit_or_shift_add
+from Arm64Stage2.Decode use decode_add_reg_lsl, decode_madd, decode_str_uoff, decode_stur
+from Arm64Stage2.Exec use Execs, exec_conseq, exec_nil, exec_seq
+from Arm64Stage2.StepLemmas use
+    Frame, exec_add_reg_lsl, exec_add_sub_imm, exec_add_sub_sp_reg, exec_ldr_uoff, exec_ldur,
+    exec_madd, exec_mov_reg, exec_movk_above, exec_movn_zero, exec_movz, exec_str_uoff, exec_stur,
+    exec_ubfm_low, frame_refl, frame_trans, frame_weaken
+from Rattle.arm64_buf.specs use
+    EmitsAddConst, EmitsAddIndex, EmitsLoadAt, EmitsLoadImm, EmitsStoreAt, EmitsSubConst,
+    ForwardedOk, HasFrame, LabelBound, StackOffsetOk, eff_addr
+from Rattle.arm64_encoders.specs use width_bits, width_bytes
+from Rattle.arm64_encoders.types use Width
+from RattleArm64.Step use Registers, all_read, all_write, read_sp, read_xzr, sp_aligned
+from RattleArm64.Syntax use
+    atomic_size_bytes, decode_atomic_size, load_store, load_u, store_m, unscaled_off, unsigned_off
+from RattleArm64.Words use from_signed, read_le, trunc, write_le
+from RattleFunction.Processor use Cpu, Rights
+from RattleGenerated.Prelude use ThisTarget
+from RattleIntegers.Integer use magnitude, modulo, negsuc, pos, positive_part, ℤ
+from native.Bits use
+    bit_and-bit_or_distrib_right, bit_and-eq-zero, bit_and_comm, bit_or-eq-add,
+    mul-two-pow-bit_and, two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb
+from native.List use get_elem?, length
+from native.Nat use add-mul-mod_self_left, div-add-mod, mod-eq_of_lt, mod-lt, pow-add
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+-- ---- Basic list & arithmetic helpers
+
+app_nil : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+app_nil [] = refl
+app_nil (x ∷ xs) = ap (λ t. x ∷ t) (app_nil xs)
+
+app_assoc : {A : Type 0} (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+app_assoc [] ys zs = refl
+app_assoc (x ∷ xs) ys zs = ap (λ t. x ∷ t) (app_assoc xs ys zs)
+
+width_bits_lt : (w : Width) → width_bits w < 4
+width_bits_lt Width.B8 = omega
+width_bits_lt Width.B16 = omega
+width_bits_lt Width.B32 = omega
+width_bits_lt Width.B64 = omega
+
+width_bytes_eq : (w : Width) → atomic_size_bytes (decode_atomic_size (width_bits w)) ≡ width_bytes w
+width_bytes_eq Width.B8 = refl
+width_bytes_eq Width.B16 = refl
+width_bytes_eq Width.B32 = refl
+width_bytes_eq Width.B64 = refl
+
+width_bytes_pow : (w : Width) → width_bytes w ≡ 2 ^ width_bits w
+width_bytes_pow Width.B8 = refl
+width_bytes_pow Width.B16 = refl
+width_bytes_pow Width.B32 = refl
+width_bytes_pow Width.B64 = refl
+
+-- Halfword decomposition of any 64-bit natural number `val`.
+val_halfwords : (val : ℕ) → val < 2 ^ 64
+    → let c0 = bit_and val 65535 in
+      let c1 = bit_and (val / 2 ^ 16) 65535 in
+      let c2 = bit_and (val / 2 ^ 32) 65535 in
+      let c3 = bit_and (val / 2 ^ 48) 65535 in
+      (c0 < 65536) × (c1 < 65536) × (c2 < 65536) × (c3 < 65536)
+      × (val ≡ c0 + c1 * 2 ^ 16 + c2 * 2 ^ 32 + c3 * 2 ^ 48)
+val_halfwords val hlt =
+    let hc0 : bit_and val 65535 ≡ val % 65536 = bit_and_mask val 16 in
+    let hc1 : bit_and (val / 2 ^ 16) 65535 ≡ val / 2 ^ 16 % 65536 = bit_and_mask (val / 2 ^ 16) 16 in
+    let hc2 : bit_and (val / 2 ^ 32) 65535 ≡ val / 2 ^ 32 % 65536 = bit_and_mask (val / 2 ^ 32) 16 in
+    let hc3 : bit_and (val / 2 ^ 48) 65535 ≡ val / 2 ^ 48 % 65536 = bit_and_mask (val / 2 ^ 48) 16 in
+    (omega only hc0, omega only hc1, omega only hc2, omega only hc3,
+     omega only (hlt, hc0, hc1, hc2, hc3))
+
+-- Chain an `Execs` computing `X[rd] ≡ v` with a `MOVK rd, #imm, LSL #(hw*16)` when `v < 2^(hw*16)`.
+chain_movk : (ws : List ℕ) (w rd v imm hw : ℕ)
+    → rd < 31 → imm < 65536 → hw < 4 → v < 2 ^ (hw * 16)
+    → RattleArm64.Decode.decode w ≡ some (RattleArm64.Syntax.mov_wide true RattleArm64.Syntax.movk hw imm rd)
+    → Execs ws (λ _ _. Unit)
+        (λ before after. (after.registers.x rd ≡ v) × Frame (λ i. eqb i rd) false false false before after)
+    → Execs (ws ++ [ w ]) (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x rd ≡ v + imm * 2 ^ (hw * 16))
+          × Frame (λ i. eqb i rd) false false false before after)
+chain_movk ws w rd v imm hw hrd himm hhw hv dec prev =
+    exec_conseq (ws ++ [ w ]) (λ _ _ p. p)
+      (λ before after (mid, (hv_mid, f1), (hv_after, f2)).
+        (hv_after ∙ ap (λ x. x + imm * 2 ^ (hw * 16)) hv_mid, frame_trans f1 f2))
+      (exec_seq ws [ w ] prev
+        (λ _ _ mid _ (hv_mid, _). subst (λ x. x < 2 ^ (hw * 16)) (sym hv_mid) hv)
+        (exec_movk_above w rd imm hw hrd himm hhw dec))
+
+-- Power-of-two trailing-zeros uniqueness: if `s = 2^e` and `s % 2^tz = 0` and `(s / 2^tz) % 2 = 1`, then `s = 2^tz`.
+pow2_eq_of_tz : (e tz : ℕ) → (2 ^ e) % 2 ^ tz ≡ 0 → (2 ^ e / 2 ^ tz) % 2 ≡ 1 → e ≡ tz
+pow2_eq_of_tz e tz hmod hodd =
+    let hlt_case : e < tz → ⊥ = λ hlt.
+      let h1 : 2 ^ e < 2 ^ tz = native.Bits.two-pow-lt-two-pow e tz hlt in
+      let hdiv : 2 ^ e / 2 ^ tz ≡ 0 = grind only (h1, two-pow-pos tz) in
+      omega only (hdiv, hodd) in
+    let hgt_case : tz < e → ⊥ = λ hgt.
+      let d = e - tz in
+      let hd_pos : 0 < d = omega only hgt in
+      let he : e ≡ tz + d = omega only hgt in
+      let hpow : 2 ^ e ≡ 2 ^ tz * 2 ^ d = ap (λ k. 2 ^ k) he ∙ pow-add 2 tz d in
+      let hdiv : 2 ^ e / 2 ^ tz ≡ 2 ^ d =
+        ap (λ x. x / 2 ^ tz) hpow ∙ grind only (two-pow-pos tz) in
+      let hd1 : d ≡ 1 + (d - 1) = omega only hd_pos in
+      let h2d : 2 ^ d ≡ 2 * 2 ^ (d - 1) = ap (λ k. 2 ^ k) hd1 ∙ pow-add 2 1 (d - 1) in
+      let heven : 2 ^ d % 2 ≡ 0 = ap (λ x. x % 2) h2d ∙ omega in
+      omega only (hdiv, heven, hodd) in
+    let htri : (e < tz) ⊎ (e ≡ tz) ⊎ (tz < e) = omega in
+    elim htri [
+      | inl h ↦ absurd (hlt_case h)
+      | inr (inl eq) ↦ eq
+      | inr (inr h) ↦ absurd (hgt_case h)
+    ]
+
+-- `from_signed 64 off ≡ modulo off (2 ^ 64)`
+modulo_eq_from_signed : (off : ℤ) → modulo off (2 ^ 64) ≡ from_signed 64 off
+modulo_eq_from_signed (pos n) = refl
+modulo_eq_from_signed (negsuc n) =
+    let hlt : n % 2 ^ 64 < 2 ^ 64 = mod-lt n (two-pow-pos 64) in
+    sym (mod-eq_of_lt (omega only hlt))
+
+-- `from_signed 64 off` when `off >= 0`
+from_signed_nonneg : (off : ℤ) → RattleIntegers.Integer.◌≤ℤ◌ (pos 0) off
+    → positive_part off < 2 ^ 64
+    → from_signed 64 off ≡ positive_part off
+from_signed_nonneg (pos n) _ hlt = mod-eq_of_lt hlt
+from_signed_nonneg (negsuc n) hge _ = absurd (omega only hge)
+
+-- `from_signed 64 off` when `off < 0`
+from_signed_neg : (off : ℤ) → RattleIntegers.Integer.◌<ℤ◌ off (pos 0)
+    → magnitude off < 2 ^ 64
+    → from_signed 64 off ≡ 2 ^ 64 - magnitude off
+from_signed_neg (pos n) hlt _ = absurd (omega only hlt)
+from_signed_neg (negsuc n) _ hlt =
+    let hn : n < 2 ^ 64 = omega only hlt in
+    let h1 : n % 2 ^ 64 ≡ n = mod-eq_of_lt hn in
+    ap (λ x. (2 ^ 64 - suc x) % 2 ^ 64) h1 ∙ mod-eq_of_lt (omega only hn)
+
+-- Helper lemmas for `set` (used by `bind`)
+length_set : {A : Type 0} (xs : List A) (k : ℕ) (v : A)
+    → length (Rattle.core.specs.Sequences.Slice.set xs k v) ≡ length xs
+length_set [] _ _ = refl
+length_set (_ ∷ xs) zero _ = refl
+length_set (_ ∷ xs) (suc k) v = ap suc (length_set xs k v)
+
+get_set : {A : Type 0} (xs : List A) (k i : ℕ) (v : A) → i < length xs
+    → get_elem? (Rattle.core.specs.Sequences.Slice.set xs k v) i
+      ≡ cond (eqb i k) (some v) (get_elem? xs i)
+get_set [] _ _ _ hi = absurd (omega only hi)
+get_set (_ ∷ xs) zero zero v _ = refl
+get_set (_ ∷ xs) zero (suc i) v _ = grind_qf
+get_set (_ ∷ xs) (suc k) zero v _ = grind_qf
+get_set (_ ∷ xs) (suc k) (suc i) v hi =
+    get_set xs k i v (omega only hi) ∙ grind_qf
+
+-- `trunc 64 (a + trunc 64 (b + c))` helper
+trunc64_add_r : (a b : ℕ) → trunc 64 (a + trunc 64 b) ≡ trunc 64 (a + b)
+trunc64_add_r a b = grind_qf
+
+-- Framing helper: `add_const` / `sub_const` followed by `ldr_uoff(..., X15, 0)`
+exec_addr_then_ldr : (ws : List ℕ) (w_ldr : ℕ) (w : Width) (rt base frame : ℕ) (off : ℤ)
+    → rt < 31 → base < 32 → (base ≡ 15 → ⊥)
+    → RattleArm64.Decode.decode w_ldr ≡ some (load_store (decode_atomic_size (width_bits w)) load_u (unsigned_off 0) 15 rt)
+    → Execs ws (λ _ _. Unit)
+        (λ before after.
+          (read_sp after.registers 15 ≡ eff_addr before.registers base off)
+          × Frame (λ i. eqb i 15 || eqb i 15) false false false before after)
+    → Execs (ws ++ [ w_ldr ])
+        (λ rights cpu.
+          HasFrame frame cpu.registers
+          × (sp_aligned cpu.registers base ≡ true)
+          × (all_read rights (eff_addr cpu.registers base off) (width_bytes w) ≡ true))
+        (λ before after.
+          (after.registers.x rt ≡ read_le (width_bytes w) before.bytes (eff_addr before.registers base off))
+          × Frame (λ i. eqb i rt || eqb i 15) false false false before after)
+exec_addr_then_ldr ws w_ldr w rt base frame off hrt hbase hne15 dec_ldr run_addr =
+    let hwb = width_bits_lt w in
+    let hbytes = width_bytes_eq w in
+    let run1 = exec_conseq ws (λ _ _ _. tt) (λ _ _ q. q) run_addr in
+    let run2 = exec_ldr_uoff w_ldr (width_bits w) rt 15 0 hwb hrt omega dec_ldr in
+    exec_conseq (ws ++ [ w_ldr ]) (λ _ _ p. p)
+      (λ before after (mid, (h15, f1), (hval, f2)).
+        let hea : trunc 64 (read_sp mid.registers 15 + 0 * atomic_size_bytes (decode_atomic_size (width_bits w)))
+            ≡ eff_addr before.registers base off =
+          ap (λ x. trunc 64 (x + 0 * atomic_size_bytes (decode_atomic_size (width_bits w)))) h15
+          ∙ omega only (mod-lt _ (two-pow-pos 64)) in
+        let hmem : mid.bytes ≡ before.bytes = f1.other_mem refl in
+        let hres : after.registers.x rt ≡ read_le (width_bytes w) before.bytes (eff_addr before.registers base off) =
+          hval
+          ∙ ap (λ n. read_le n mid.bytes (trunc 64 (read_sp mid.registers 15 + 0 * atomic_size_bytes (decode_atomic_size (width_bits w))))) hbytes
+          ∙ ap (λ m. read_le (width_bytes w) m (trunc 64 (read_sp mid.registers 15 + 0 * atomic_size_bytes (decode_atomic_size (width_bits w))))) hmem
+          ∙ ap (read_le (width_bytes w) before.bytes) hea in
+        let f1' = frame_weaken (λ i h. grind_qf only h) (λ _. refl) (λ _. refl) (λ _. refl) f1 in
+        let f2' = frame_weaken (λ i h. grind_qf only h) (λ _. refl) (λ _. refl) (λ _. refl) f2 in
+        (hres, frame_trans f1' f2'))
+      (exec_seq ws [ w_ldr ] run1
+        (λ rights before mid (_, _, hrd_ok) (h15, _).
+          let hea : trunc 64 (read_sp mid.registers 15 + 0 * atomic_size_bytes (decode_atomic_size (width_bits w)))
+              ≡ eff_addr before.registers base off =
+            ap (λ x. trunc 64 (x + 0 * atomic_size_bytes (decode_atomic_size (width_bits w)))) h15
+            ∙ omega only (mod-lt _ (two-pow-pos 64)) in
+          (refl, subst (λ a. all_read rights a (atomic_size_bytes (decode_atomic_size (width_bits w))) ≡ true) (sym hea)
+            (subst (λ n. all_read rights (eff_addr before.registers base off) n ≡ true) (sym hbytes) hrd_ok)))
+        run2)
+
+-- Framing helper: `add_const` / `sub_const` followed by `str_uoff(..., X15, 0)`
+exec_addr_then_str : (ws : List ℕ) (w_str : ℕ) (w : Width) (rt base frame : ℕ) (off : ℤ)
+    → rt < 32 → (rt ≡ 15 → ⊥) → base < 32 → (base ≡ 15 → ⊥)
+    → RattleArm64.Decode.decode w_str ≡ some (load_store (decode_atomic_size (width_bits w)) store_m (unsigned_off 0) 15 rt)
+    → Execs ws (λ _ _. Unit)
+        (λ before after.
+          (read_sp after.registers 15 ≡ eff_addr before.registers base off)
+          × Frame (λ i. eqb i 15 || eqb i 15) false false false before after)
+    → Execs (ws ++ [ w_str ])
+        (λ rights cpu.
+          HasFrame frame cpu.registers
+          × (sp_aligned cpu.registers base ≡ true)
+          × (all_write rights (eff_addr cpu.registers base off) (width_bytes w) ≡ true))
+        (λ before after.
+          (after.bytes ≡ write_le (width_bytes w) (trunc (cond (eqb (width_bytes w) 8) 64 32) (read_xzr before.registers rt)) (eff_addr before.registers base off) before.bytes)
+          × Frame (λ i. eqb i 15) false false true before after)
+exec_addr_then_str ws w_str w rt base frame off hrt hrt15 hbase hne15 dec_str run_addr =
+    let hwb = width_bits_lt w in
+    let hbytes = width_bytes_eq w in
+    let run1 = exec_conseq ws (λ _ _ _. tt) (λ _ _ q. q) run_addr in
+    let run2 = exec_str_uoff w_str (width_bits w) rt 15 0 hwb hrt omega dec_str in
+    exec_conseq (ws ++ [ w_str ]) (λ _ _ p. p)
+      (λ before after (mid, (h15, f1), (hwr, f2)).
+        let hea : trunc 64 (read_sp mid.registers 15 + 0 * atomic_size_bytes (decode_atomic_size (width_bits w)))
+            ≡ eff_addr before.registers base off =
+          ap (λ x. trunc 64 (x + 0 * atomic_size_bytes (decode_atomic_size (width_bits w)))) h15
+          ∙ omega only (mod-lt _ (two-pow-pos 64)) in
+        let hmem : mid.bytes ≡ before.bytes = f1.other_mem refl in
+        let hrt_same : read_xzr mid.registers rt ≡ read_xzr before.registers rt =
+          let hne_b : (eqb rt 15 || eqb rt 15) ≡ false = grind_qf only hrt15 in
+          ap (λ x. cond (eqb rt 31) 0 (trunc 64 x)) (f1.other_x rt hne_b) in
+        let hres : after.bytes ≡ write_le (width_bytes w) (trunc (cond (eqb (width_bytes w) 8) 64 32) (read_xzr before.registers rt)) (eff_addr before.registers base off) before.bytes =
+          hwr
+          ∙ ap (λ n. write_le n (trunc (cond (eqb n 8) 64 32) (read_xzr mid.registers rt)) (trunc 64 (read_sp mid.registers 15 + 0 * atomic_size_bytes (decode_atomic_size (width_bits w)))) mid.bytes) hbytes
+          ∙ ap (λ v. write_le (width_bytes w) (trunc (cond (eqb (width_bytes w) 8) 64 32) v) (trunc 64 (read_sp mid.registers 15 + 0 * atomic_size_bytes (decode_atomic_size (width_bits w)))) mid.bytes) hrt_same
+          ∙ ap (λ a. write_le (width_bytes w) (trunc (cond (eqb (width_bytes w) 8) 64 32) (read_xzr before.registers rt)) a mid.bytes) hea
+          ∙ ap (write_le (width_bytes w) (trunc (cond (eqb (width_bytes w) 8) 64 32) (read_xzr before.registers rt)) (eff_addr before.registers base off)) hmem in
+        let f1' = frame_weaken (λ i h. grind_qf only h) (λ _. refl) (λ _. refl) (λ h. absurd (std.Bool.true≢false h)) f1 in
+        let f2' = frame_weaken (λ _ _. refl) (λ _. refl) (λ _. refl) (λ h. h) f2 in
+        (hres, frame_trans f1' f2'))
+      (exec_seq ws [ w_str ] run1
+        (λ rights before mid (_, _, hwr_ok) (h15, _).
+          let hea : trunc 64 (read_sp mid.registers 15 + 0 * atomic_size_bytes (decode_atomic_size (width_bits w)))
+              ≡ eff_addr before.registers base off =
+            ap (λ x. trunc 64 (x + 0 * atomic_size_bytes (decode_atomic_size (width_bits w)))) h15
+            ∙ omega only (mod-lt _ (two-pow-pos 64)) in
+          (refl, subst (λ a. all_write rights a (atomic_size_bytes (decode_atomic_size (width_bits w))) ≡ true) (sym hea)
+            (subst (λ n. all_write rights (eff_addr before.registers base off) n ≡ true) (sym hbytes) hwr_ok)))
+        run2)
+
+mod _ where
+  from Rattle.arm64_buf.crate.needs use
+      impl-CodeBuf-add_const-returns-goal, impl-CodeBuf-add_index-returns-goal,
+      impl-CodeBuf-bind-returns-goal, impl-CodeBuf-forwarded-returns-goal,
+      impl-CodeBuf-load_at-returns-goal, impl-CodeBuf-load_at-returns-in-Some-goal,
+      impl-CodeBuf-load_at-returns-then-forwarded-goal,
+      impl-CodeBuf-load_imm-returns-else-c2-ne0-goal, impl-CodeBuf-load_imm-returns-goal,
+      impl-CodeBuf-load_imm-returns-then-c2-ne0-goal,
+      impl-CodeBuf-load_imm-returns-then-val-eq18446744073709551615-goal,
+      impl-CodeBuf-stack_offset-returns-goal, impl-CodeBuf-store_at-returns-goal,
+      impl-CodeBuf-store_at-returns-in-Some-goal, impl-CodeBuf-sub_const-returns-goal
+
+  -- ---- 1. bind
+  pub impl-CodeBuf-bind-returns {𝓁} : impl-CodeBuf-bind-returns-goal {𝓁}
+  impl-CodeBuf-bind-returns known =
+      let h_end = known.end-self in
+      let h_len = known.len-after_label.ensures.value in
+      let h_bef : known.deref_mut.result.old ≡ known.args.self.old.labels =
+        known.deref_mut.ensures.before in
+      let h_aft : known.deref_mut.result.new ≡ known.borrow-deref_mut.new =
+        known.deref_mut.ensures.after in
+      let h_bound : LabelBound known.args.self.old.labels known.args.label (length known.args.self.old.words) known.borrow-deref_mut.new =
+        elim known.after-match-get_mut.branch [
+          | inl way ↦
+              let hget = subst (λ r. Rattle.core.specs.Sequences.Slice.GetsOr (known.args.label < length known.deref_mut.result.old) (λ it. Rattle.core.specs.Sequences.Slice.LendsAt known.deref_mut.result known.args.label it) (Rattle.core.specs.Sequences.Slice.IsKept known.deref_mut.result) r) way.in-Some.is known.get_mut.ensures.value in
+              let (_, (_, hset)) = hget in
+              let hslot_eq : way.in-Some.field-0.new ≡ some (length known.args.self.old.words) =
+                way.end-slot ∙ ap some way.len.ensures.value in
+              let hnew_eq : known.borrow-deref_mut.new ≡ Rattle.core.specs.Sequences.Slice.set known.args.self.old.labels known.args.label (some (length known.args.self.old.words)) =
+                sym h_aft ∙ hset ∙ ap (λ xs. Rattle.core.specs.Sequences.Slice.set xs known.args.label way.in-Some.field-0.new) h_bef ∙ ap (Rattle.core.specs.Sequences.Slice.set known.args.self.old.labels known.args.label) hslot_eq in
+              (ap length hnew_eq ∙ length_set known.args.self.old.labels known.args.label (some (length known.args.self.old.words)),
+               λ i hi. ap (λ xs. get_elem? xs i) hnew_eq ∙ get_set known.args.self.old.labels known.args.label i (some (length known.args.self.old.words)) hi)
+          | inr way ↦
+              let hget = subst (λ r. Rattle.core.specs.Sequences.Slice.GetsOr (known.args.label < length known.deref_mut.result.old) (λ it. Rattle.core.specs.Sequences.Slice.LendsAt known.deref_mut.result known.args.label it) (Rattle.core.specs.Sequences.Slice.IsKept known.deref_mut.result) r) way.in-None.is known.get_mut.ensures.value in
+              let (hge, hkept) = hget in
+              let hsame : known.borrow-deref_mut.new ≡ known.args.self.old.labels =
+                sym h_aft ∙ hkept ∙ h_bef in
+              let hge' : length known.args.self.old.labels ≤ known.args.label =
+                omega only (hge, ap length h_bef) in
+              (ap length hsame, λ i hi.
+                let hne : eqb i known.args.label ≡ false = grind_qf only (hi, hge') in
+                ap (λ xs. get_elem? xs i) hsame ∙ grind_qf only hne)
+        ] in
+      (ap (λ s. s.words) h_end,
+       ap (λ s. s.after_label) h_end ∙ h_len,
+       ap (λ s. s.patches) h_end,
+       ap (λ s. s.frame) h_end,
+       subst (λ xs. LabelBound known.args.self.old.labels known.args.label (length known.args.self.old.words) xs)
+         (sym (ap (λ s. s.labels) h_end)) h_bound)
+
+  -- ---- 2. load_imm (4 return points)
+  pub impl-CodeBuf-load_imm-returns-then-val-eq18446744073709551615 {𝓁} :
+      impl-CodeBuf-load_imm-returns-then-val-eq18446744073709551615-goal {𝓁}
+  impl-CodeBuf-load_imm-returns-then-val-eq18446744073709551615 known =
+      let (hw, hfr, hal, _, _) = known.emit.ensures.value in
+      ([ known.movn.result ], hw, hfr, hal,
+       exec_conseq [ known.movn.result ] (λ _ _ p. p)
+         (λ before after (hv, fr). (hv ∙ sym known.if-val-eq18446744073709551615.is, fr))
+         (exec_movn_zero known.movn.result known.args.rd known.requires known.movn.ensures.value))
+
+  pub impl-CodeBuf-load_imm-returns-then-c2-ne0 {𝓁} :
+      impl-CodeBuf-load_imm-returns-then-c2-ne0-goal {𝓁}
+  impl-CodeBuf-load_imm-returns-then-c2-ne0 known =
+      let hrd = known.requires in
+      let (hc0_lt, hc1_lt, hc2_lt, hc3_lt, hdecomp) = val_halfwords known.args.val known.ranges.val in
+      let hc0 : known.c0.result ≡ bit_and known.args.val 65535 = known.c0.is in
+      let hc1 : known.c1.result ≡ bit_and (known.args.val / 2 ^ 16) 65535 = known.c1.is in
+      let hc2 : known.c2.result ≡ bit_and (known.args.val / 2 ^ 32) 65535 = known.c2.is in
+      let hc3 : known.c3.result ≡ bit_and (known.args.val / 2 ^ 48) 65535 = known.c3.is in
+      let hc2_lt' : known.c2.result < 65536 = subst (λ x. x < 65536) (sym hc2) hc2_lt in
+      let hc3_lt' : known.c3.result < 65536 = subst (λ x. x < 65536) (sym hc3) hc3_lt in
+      let (hw1, hfr1, hal1, _, _) = known.emit-then-c2-ne0.ensures.value in
+      let run1 = exec_movz known.movz-then-c2-ne0.result known.args.rd known.c2.result 2 hrd hc2_lt' omega known.movz-then-c2-ne0.ensures.value in
+      elim known.if-c3-ne0.branch [
+        | inl way ↦
+            let (hw2, hfr2, hal2, _, _) = way.emit-then-c3-ne0.ensures.value in
+            let hw_all : known.args.self.new.words ≡ known.args.self.old.words ++ ([ known.movz-then-c2-ne0.result ] ++ [ way.movk-then-c3-ne0.result ]) =
+              hw2 ∙ ap (λ xs. xs ++ [ way.movk-then-c3-ne0.result ]) hw1 ∙ app_assoc known.args.self.old.words [ known.movz-then-c2-ne0.result ] [ way.movk-then-c3-ne0.result ] in
+            let hval_eq : known.c2.result * 2 ^ 32 + known.c3.result * 2 ^ 48 ≡ known.args.val =
+              omega only (hdecomp, hc0, hc1, hc2, hc3, known.if-c0-ne0.is, known.if-c1-ne0-else-val-eq0.is) in
+            let run2 = chain_movk [ known.movz-then-c2-ne0.result ] way.movk-then-c3-ne0.result known.args.rd
+                (known.c2.result * 2 ^ 32) known.c3.result 3 hrd hc3_lt' omega (omega only hc2_lt')
+                way.movk-then-c3-ne0.ensures.value run1 in
+            ([ known.movz-then-c2-ne0.result ] ++ [ way.movk-then-c3-ne0.result ],
+             hw_all, hfr2 ∙ hfr1, hal2 ∙ hal1,
+             exec_conseq _ (λ _ _ p. p) (λ _ _ (hv, fr). (hv ∙ hval_eq, fr)) run2)
+        | inr way ↦
+            let hval_eq : known.c2.result * 2 ^ 32 ≡ known.args.val =
+              omega only (hdecomp, hc0, hc1, hc2, hc3, known.if-c0-ne0.is, known.if-c1-ne0-else-val-eq0.is, way.if-c3-ne0.is) in
+            ([ known.movz-then-c2-ne0.result ],
+             ap (λ s. s.words) way.end-self ∙ hw1,
+             ap (λ s. s.frame) way.end-self ∙ hfr1,
+             ap (λ s. s.after_label) way.end-self ∙ hal1,
+             exec_conseq _ (λ _ _ p. p) (λ _ _ (hv, fr). (hv ∙ hval_eq, fr)) run1)
+      ]
+
+  pub impl-CodeBuf-load_imm-returns-else-c2-ne0 {𝓁} :
+      impl-CodeBuf-load_imm-returns-else-c2-ne0-goal {𝓁}
+  impl-CodeBuf-load_imm-returns-else-c2-ne0 known =
+      let hrd = known.requires in
+      let (hc0_lt, hc1_lt, hc2_lt, hc3_lt, hdecomp) = val_halfwords known.args.val known.ranges.val in
+      let hc0 = known.c0.is in let hc1 = known.c1.is in let hc2 = known.c2.is in let hc3 = known.c3.is in
+      let hc3_lt' : known.c3.result < 65536 = subst (λ x. x < 65536) (sym hc3) hc3_lt in
+      let (hw, hfr, hal, _, _) = known.emit-else-c2-ne0.ensures.value in
+      let hval_eq : known.c3.result * 2 ^ 48 ≡ known.args.val =
+        omega only (hdecomp, hc0, hc1, hc2, hc3, known.if-c0-ne0.is, known.if-c1-ne0-else-val-eq0.is, known.if-c2-ne0.is) in
+      ([ known.movz-else-c2-ne0.result ], hw, hfr, hal,
+       exec_conseq _ (λ _ _ p. p) (λ _ _ (hv, fr). (hv ∙ hval_eq, fr))
+         (exec_movz known.movz-else-c2-ne0.result known.args.rd known.c3.result 3 hrd hc3_lt' omega known.movz-else-c2-ne0.ensures.value))
+
+  pub impl-CodeBuf-load_imm-returns {𝓁} : impl-CodeBuf-load_imm-returns-goal {𝓁}
+  impl-CodeBuf-load_imm-returns known =
+      let hrd = known.requires in
+      let (hc0_lt, hc1_lt, hc2_lt, hc3_lt, hdecomp) = val_halfwords known.args.val known.ranges.val in
+      let hc0 = known.c0.is in let hc1 = known.c1.is in let hc2 = known.c2.is in let hc3 = known.c3.is in
+      let hc0_lt' : known.c0.result < 65536 = subst (λ x. x < 65536) (sym hc0) hc0_lt in
+      let hc1_lt' : known.c1.result < 65536 = subst (λ x. x < 65536) (sym hc1) hc1_lt in
+      let hc2_lt' : known.c2.result < 65536 = subst (λ x. x < 65536) (sym hc2) hc2_lt in
+      let hc3_lt' : known.c3.result < 65536 = subst (λ x. x < 65536) (sym hc3) hc3_lt in
+      let lo32 = known.c0.result + known.c1.result * 2 ^ 16 in
+      let hlo32_lt : lo32 < 2 ^ 32 = omega only (hc0_lt', hc1_lt') in
+      -- Stage A: build `lo32` after `after-if-c0-ne0`
+      let stage_a : (ws : List ℕ)
+          × (known.after-if-c0-ne0.self.words ≡ known.args.self.old.words ++ ws)
+          × (known.after-if-c0-ne0.self.frame ≡ known.args.self.old.frame)
+          × (known.after-if-c0-ne0.self.after_label ≡ known.args.self.old.after_label)
+          × Execs ws (λ _ _. Unit)
+              (λ before after. (after.registers.x known.args.rd ≡ lo32) × Frame (λ i. eqb i known.args.rd) false false false before after) =
+        elim known.after-if-c0-ne0.branch [
+          | inl w0 ↦
+              let (hw0, hfr0, hal0, _, _) = w0.emit-then-val-eq0.ensures.value in
+              let run0 = exec_movz w0.movz.result known.args.rd known.c0.result 0 hrd hc0_lt' omega w0.movz.ensures.value in
+              elim w0.if-c1-ne0.branch [
+                | inl w1 ↦
+                    let (hw1, hfr1, hal1, _, _) = w1.emit-then-c1-ne0.ensures.value in
+                    let hs = w0.self-is ∙ w1.self-is in
+                    let hw_all = ap (λ s. s.words) hs ∙ hw1 ∙ ap (λ xs. xs ++ [ w1.movk.result ]) hw0 ∙ app_assoc known.args.self.old.words [ w0.movz.result ] [ w1.movk.result ] in
+                    let run0' = exec_conseq [ w0.movz.result ] (λ _ _ p. p) (λ _ _ (hv, fr). (hv ∙ omega, fr)) run0 in
+                    let run1 = chain_movk [ w0.movz.result ] w1.movk.result known.args.rd known.c0.result known.c1.result 1 hrd hc1_lt' omega hc0_lt' w1.movk.ensures.value run0' in
+                    ([ w0.movz.result ] ++ [ w1.movk.result ], hw_all,
+                     ap (λ s. s.frame) hs ∙ hfr1 ∙ hfr0,
+                     ap (λ s. s.after_label) hs ∙ hal1 ∙ hal0, run1)
+                | inr w1 ↦
+                    let hs = w0.self-is ∙ w1.self-is in
+                    let run0' = exec_conseq [ w0.movz.result ] (λ _ _ p. p)
+                        (λ _ _ (hv, fr). (hv ∙ omega only w1.if-c1-ne0.is, fr)) run0 in
+                    ([ w0.movz.result ], ap (λ s. s.words) hs ∙ hw0,
+                     ap (λ s. s.frame) hs ∙ hfr0,
+                     ap (λ s. s.after_label) hs ∙ hal0, run0')
+              ]
+          | inr w0 ↦
+              let (hw1, hfr1, hal1, _, _) = w0.emit-then-c1-ne0-2.ensures.value in
+              let run1 = exec_movz w0.movz-then-c1-ne0.result known.args.rd known.c1.result 1 hrd hc1_lt' omega w0.movz-then-c1-ne0.ensures.value in
+              let run1' = exec_conseq [ w0.movz-then-c1-ne0.result ] (λ _ _ p. p)
+                  (λ _ _ (hv, fr). (hv ∙ omega only w0.if-c0-ne0.is, fr)) run1 in
+              ([ w0.movz-then-c1-ne0.result ], ap (λ s. s.words) w0.self-is ∙ hw1,
+               ap (λ s. s.frame) w0.self-is ∙ hfr1,
+               ap (λ s. s.after_label) w0.self-is ∙ hal1, run1')
+        ] in
+      let (ws_a, hw_a, hfr_a, hal_a, run_a) = stage_a in
+      let lo48 = lo32 + known.c2.result * 2 ^ 32 in
+      let hlo48_lt : lo48 < 2 ^ 48 = omega only (hlo32_lt, hc2_lt') in
+      -- Stage B: optionally add `c2 << 32`
+      let stage_b : (ws : List ℕ)
+          × (known.if-c2-ne0-2.self.words ≡ known.args.self.old.words ++ ws)
+          × (known.if-c2-ne0-2.self.frame ≡ known.args.self.old.frame)
+          × (known.if-c2-ne0-2.self.after_label ≡ known.args.self.old.after_label)
+          × Execs ws (λ _ _. Unit)
+              (λ before after. (after.registers.x known.args.rd ≡ lo48) × Frame (λ i. eqb i known.args.rd) false false false before after) =
+        elim known.if-c2-ne0-2.branch [
+          | inl w2 ↦
+              let (hw2, hfr2, hal2, _, _) = w2.emit-then-c2-ne0-2.ensures.value in
+              let hw_all = ap (λ s. s.words) w2.self-is ∙ hw2 ∙ ap (λ xs. xs ++ [ w2.movk-then-c2-ne0.result ]) hw_a ∙ app_assoc known.args.self.old.words ws_a [ w2.movk-then-c2-ne0.result ] in
+              let run_b = chain_movk ws_a w2.movk-then-c2-ne0.result known.args.rd lo32 known.c2.result 2 hrd hc2_lt' omega hlo32_lt w2.movk-then-c2-ne0.ensures.value run_a in
+              (ws_a ++ [ w2.movk-then-c2-ne0.result ], hw_all,
+               ap (λ s. s.frame) w2.self-is ∙ hfr2 ∙ hfr_a,
+               ap (λ s. s.after_label) w2.self-is ∙ hal2 ∙ hal_a, run_b)
+          | inr w2 ↦
+              (ws_a, ap (λ s. s.words) w2.self-is ∙ hw_a,
+               ap (λ s. s.frame) w2.self-is ∙ hfr_a,
+               ap (λ s. s.after_label) w2.self-is ∙ hal_a,
+               exec_conseq ws_a (λ _ _ p. p) (λ _ _ (hv, fr). (hv ∙ omega only w2.if-c2-ne0-2.is, fr)) run_a)
+        ] in
+      let (ws_b, hw_b, hfr_b, hal_b, run_b) = stage_b in
+      -- Stage C: optionally add `c3 << 48`
+      elim known.if-c3-ne0-2.branch [
+        | inl w3 ↦
+            let (hw3, hfr3, hal3, _, _) = w3.emit-then-c3-ne0-2.ensures.value in
+            let hw_all = hw3 ∙ ap (λ xs. xs ++ [ w3.movk-then-c3-ne0-2.result ]) hw_b ∙ app_assoc known.args.self.old.words ws_b [ w3.movk-then-c3-ne0-2.result ] in
+            let run_c = chain_movk ws_b w3.movk-then-c3-ne0-2.result known.args.rd lo48 known.c3.result 3 hrd hc3_lt' omega hlo48_lt w3.movk-then-c3-ne0-2.ensures.value run_b in
+            let hval_eq : lo48 + known.c3.result * 2 ^ 48 ≡ known.args.val =
+              omega only (hdecomp, hc0, hc1, hc2, hc3) in
+            (ws_b ++ [ w3.movk-then-c3-ne0-2.result ], hw_all, hfr3 ∙ hfr_b, hal3 ∙ hal_b,
+             exec_conseq _ (λ _ _ p. p) (λ _ _ (hv, fr). (hv ∙ hval_eq, fr)) run_c)
+        | inr w3 ↦
+            let hval_eq : lo48 ≡ known.args.val =
+              omega only (hdecomp, hc0, hc1, hc2, hc3, w3.if-c3-ne0-2.is) in
+            (ws_b,
+             ap (λ s. s.words) w3.end-self ∙ hw_b,
+             ap (λ s. s.frame) w3.end-self ∙ hfr_b,
+             ap (λ s. s.after_label) w3.end-self ∙ hal_b,
+             exec_conseq ws_b (λ _ _ p. p) (λ _ _ (hv, fr). (hv ∙ hval_eq, fr)) run_b)
+      ]
+
+  -- ---- 3. add_const
+  pub impl-CodeBuf-add_const-returns {𝓁} : impl-CodeBuf-add_const-returns-goal {𝓁}
+  impl-CodeBuf-add_const-returns known =
+      let (hrd, hrn, hrn15) = known.requires in
+      let rd = known.args.rd in let rn = known.args.rn in let n = known.args.n in
+      elim known.if-n-eq0.branch [
+        | inl w0 ↦
+            elim w0.if-rd-rn.branch [
+              | inl wne ↦
+                  let (hw, hfr, hal, _, _) = wne.emit.ensures.value in
+                  let run = exec_add_sub_imm wne.mov_sp.result 0 0 rd rn 0 omega omega hrd hrn omega wne.mov_sp.ensures.value in
+                  ([ wne.mov_sp.result ], hw, hfr, hal,
+                   exec_conseq _ (λ _ _ p. p)
+                     (λ before after (hv, fr).
+                       (hv ∙ ap (λ k. trunc 64 (read_sp before.registers rn + k)) (sym w0.if-n-eq0.is),
+                        frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
+                     run)
+              | inr weq ↦
+                  ([],
+                   ap (λ s. s.words) weq.end-self ∙ sym (app_nil known.args.self.old.words),
+                   ap (λ s. s.frame) weq.end-self,
+                   ap (λ s. s.after_label) weq.end-self,
+                   exec_conseq [] (λ _ _ p. p)
+                     (λ before after ha.
+                       let ha_lt : read_sp before.registers rn < 2 ^ 64 =
+                         grind_qf only (mod-lt before.registers.sp (two-pow-pos 64), mod-lt (before.registers.x rn) (two-pow-pos 64)) in
+                       let hval : read_sp after.registers rd ≡ trunc 64 (read_sp before.registers rn + n) =
+                         ap (λ c. read_sp c.registers rd) ha
+                         ∙ ap (read_sp before.registers) weq.if-rd-rn.is
+                         ∙ omega only (ha_lt, w0.if-n-eq0.is) in
+                       (hval, subst (Frame (λ i. eqb i rd || eqb i 15) (eqb rd 31) false false before) (sym ha) (frame_refl before)))
+                     exec_nil)
+            ]
+        | inr wnz ↦
+            elim wnz.if-n-lt4096.branch [
+              | inl w1 ↦
+                  let (hw, hfr, hal, _, _) = w1.emit-then-n-lt4096.ensures.value in
+                  let run = exec_add_sub_imm w1.add_imm.result 0 0 rd rn n omega omega hrd hrn w1.if-n-lt4096.is w1.add_imm.ensures.value in
+                  ([ w1.add_imm.result ], hw, hfr, hal,
+                   exec_conseq _ (λ _ _ p. p)
+                     (λ _ _ (hv, fr). (hv, frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
+                     run)
+              | inr wge ↦
+                  elim wge.if-n-lt16777216.branch [
+                    | inl w24 ↦
+                        let hhi : w24.hi.result ≡ n / 4096 = w24.hi.is in
+                        let hlo : w24.lo.result ≡ n % 4096 = w24.lo.is ∙ bit_and_mask n 12 in
+                        let hhi_lt : w24.hi.result < 4096 = omega only (hhi, w24.if-n-lt16777216.is) in
+                        let hlo_lt : w24.lo.result < 4096 = omega only hlo in
+                        let (hw1, hfr1, hal1, _, _) = w24.emit-then-n-lt16777216.ensures.value in
+                        let run1 = exec_add_sub_imm w24.add_imm12.result 0 1 rd rn w24.hi.result omega omega hrd hrn hhi_lt w24.add_imm12.ensures.value in
+                        elim w24.if-lo-ne0.branch [
+                          | inl wlo ↦
+                              let (hw2, hfr2, hal2, _, _) = wlo.emit-then-lo-ne0.ensures.value in
+                              let hw_all = hw2 ∙ ap (λ xs. xs ++ [ wlo.add_imm-then-lo-ne0.result ]) hw1 ∙ app_assoc known.args.self.old.words [ w24.add_imm12.result ] [ wlo.add_imm-then-lo-ne0.result ] in
+                              let run2 = exec_add_sub_imm wlo.add_imm-then-lo-ne0.result 0 0 rd rd w24.lo.result omega omega hrd hrd hlo_lt wlo.add_imm-then-lo-ne0.ensures.value in
+                              ([ w24.add_imm12.result ] ++ [ wlo.add_imm-then-lo-ne0.result ],
+                               hw_all, hfr2 ∙ hfr1, hal2 ∙ hal1,
+                               exec_conseq _ (λ _ _ p. p)
+                                 (λ before after (mid, (hv1, fr1), (hv2, fr2)).
+                                   let hval : read_sp after.registers rd ≡ trunc 64 (read_sp before.registers rn + n) =
+                                     hv2
+                                     ∙ ap (λ x. trunc 64 (x + w24.lo.result)) hv1
+                                     ∙ grind_qf only (hhi, hlo) in
+                                   let fr1' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr1 in
+                                   let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+                                   (hval, frame_trans fr1' fr2'))
+                                 (exec_seq [ w24.add_imm12.result ] [ wlo.add_imm-then-lo-ne0.result ] run1 (λ _ _ _ _ _. tt) run2))
+                          | inr wloz ↦
+                              let hn_eq : w24.hi.result * 4096 ≡ n = omega only (hhi, hlo, wloz.if-lo-ne0.is) in
+                              ([ w24.add_imm12.result ],
+                               ap (λ s. s.words) wloz.end-self ∙ hw1,
+                               ap (λ s. s.frame) wloz.end-self ∙ hfr1,
+                               ap (λ s. s.after_label) wloz.end-self ∙ hal1,
+                               exec_conseq _ (λ _ _ p. p)
+                                 (λ before after (hv, fr).
+                                   (hv ∙ ap (λ k. trunc 64 (read_sp before.registers rn + k)) hn_eq,
+                                    frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
+                                 run1)
+                        ]
+                    | inr wbig ↦
+                        let (ws1, hw1, hfr1, hal1, run1) = wbig.load_imm.ensures.value in
+                        let (hw2, hfr2, hal2, _, _) = wbig.emit-else-n-lt16777216.ensures.value in
+                        let hw_all = hw2 ∙ ap (λ xs. xs ++ [ wbig.add_sp_reg.result ]) hw1 ∙ app_assoc known.args.self.old.words ws1 [ wbig.add_sp_reg.result ] in
+                        let run2 = exec_add_sub_sp_reg wbig.add_sp_reg.result false rd rn 15 hrd hrn omega wbig.add_sp_reg.ensures.value in
+                        let hrn_ne15 : rn ≡ 15 → ⊥ = λ e. omega only (hrn15 e, wbig.if-n-lt16777216.is) in
+                        (ws1 ++ [ wbig.add_sp_reg.result ], hw_all, hfr2 ∙ hfr1, hal2 ∙ hal1,
+                         exec_conseq _ (λ _ _ p. p)
+                           (λ before after (mid, (hv1, fr1), (hv2, fr2)).
+                             let hrn_same : read_sp mid.registers rn ≡ read_sp before.registers rn =
+                               let hsp = fr1.other_sp refl in
+                               let hx = fr1.other_x rn (grind_qf only hrn_ne15) in
+                               grind_qf only (hsp, hx) in
+                             let h15 : read_xzr mid.registers 15 ≡ n =
+                               ap (trunc 64) hv1 ∙ mod-eq_of_lt known.ranges.n in
+                             let hval : read_sp after.registers rd ≡ trunc 64 (read_sp before.registers rn + n) =
+                               hv2 ∙ ap (λ a. trunc 64 (a + read_xzr mid.registers 15)) hrn_same ∙ ap (λ b. trunc 64 (read_sp before.registers rn + b)) h15 in
+                             let fr1' = frame_weaken (λ i h. grind_qf only h) (λ _. refl) (λ h. h) (λ h. h) fr1 in
+                             let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+                             (hval, frame_trans fr1' fr2'))
+                           (exec_seq ws1 [ wbig.add_sp_reg.result ] run1 (λ _ _ _ _ _. tt) run2))
+                  ]
+            ]
+      ]
+
+  -- ---- 4. sub_const
+  pub impl-CodeBuf-sub_const-returns {𝓁} : impl-CodeBuf-sub_const-returns-goal {𝓁}
+  impl-CodeBuf-sub_const-returns known =
+      let (hrd, hrn, hrn15) = known.requires in
+      let rd = known.args.rd in let rn = known.args.rn in let n = known.args.n in
+      elim known.if-n-eq0.branch [
+        | inl w0 ↦
+            elim w0.if-rd-rn.branch [
+              | inl wne ↦
+                  let (hw, hfr, hal, _, _) = wne.emit.ensures.value in
+                  let run = exec_add_sub_imm wne.mov_sp.result 0 0 rd rn 0 omega omega hrd hrn omega wne.mov_sp.ensures.value in
+                  ([ wne.mov_sp.result ], hw, hfr, hal,
+                   exec_conseq _ (λ _ _ p. p)
+                     (λ before after (hv, fr).
+                       (hv ∙ omega only w0.if-n-eq0.is,
+                        frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
+                     run)
+              | inr weq ↦
+                  ([],
+                   ap (λ s. s.words) weq.end-self ∙ sym (app_nil known.args.self.old.words),
+                   ap (λ s. s.frame) weq.end-self,
+                   ap (λ s. s.after_label) weq.end-self,
+                   exec_conseq [] (λ _ _ p. p)
+                     (λ before after ha.
+                       let ha_lt : read_sp before.registers rn < 2 ^ 64 =
+                         grind_qf only (mod-lt before.registers.sp (two-pow-pos 64), mod-lt (before.registers.x rn) (two-pow-pos 64)) in
+                       let hval : read_sp after.registers rd ≡ trunc 64 (read_sp before.registers rn + (2 ^ 64 - n)) =
+                         ap (λ c. read_sp c.registers rd) ha
+                         ∙ ap (read_sp before.registers) weq.if-rd-rn.is
+                         ∙ omega only (ha_lt, w0.if-n-eq0.is) in
+                       (hval, subst (Frame (λ i. eqb i rd || eqb i 15) (eqb rd 31) false false before) (sym ha) (frame_refl before)))
+                     exec_nil)
+            ]
+        | inr wnz ↦
+            elim wnz.if-n-lt4096.branch [
+              | inl w1 ↦
+                  let (hw, hfr, hal, _, _) = w1.emit-then-n-lt4096.ensures.value in
+                  let run = exec_add_sub_imm w1.sub_imm.result 1 0 rd rn n omega omega hrd hrn w1.if-n-lt4096.is w1.sub_imm.ensures.value in
+                  ([ w1.sub_imm.result ], hw, hfr, hal,
+                   exec_conseq _ (λ _ _ p. p)
+                     (λ _ _ (hv, fr). (hv, frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
+                     run)
+              | inr wge ↦
+                  elim wge.if-n-lt16777216.branch [
+                    | inl w24 ↦
+                        let hhi : w24.hi.result ≡ n / 4096 = w24.hi.is in
+                        let hlo : w24.lo.result ≡ n % 4096 = w24.lo.is ∙ bit_and_mask n 12 in
+                        let hhi_lt : w24.hi.result < 4096 = omega only (hhi, w24.if-n-lt16777216.is) in
+                        let hlo_lt : w24.lo.result < 4096 = omega only hlo in
+                        let (hw1, hfr1, hal1, _, _) = w24.emit-then-n-lt16777216.ensures.value in
+                        let run1 = exec_add_sub_imm w24.sub_imm12.result 1 1 rd rn w24.hi.result omega omega hrd hrn hhi_lt w24.sub_imm12.ensures.value in
+                        elim w24.if-lo-ne0.branch [
+                          | inl wlo ↦
+                              let (hw2, hfr2, hal2, _, _) = wlo.emit-then-lo-ne0.ensures.value in
+                              let hw_all = hw2 ∙ ap (λ xs. xs ++ [ wlo.sub_imm-then-lo-ne0.result ]) hw1 ∙ app_assoc known.args.self.old.words [ w24.sub_imm12.result ] [ wlo.sub_imm-then-lo-ne0.result ] in
+                              let run2 = exec_add_sub_imm wlo.sub_imm-then-lo-ne0.result 1 0 rd rd w24.lo.result omega omega hrd hrd hlo_lt wlo.sub_imm-then-lo-ne0.ensures.value in
+                              ([ w24.sub_imm12.result ] ++ [ wlo.sub_imm-then-lo-ne0.result ],
+                               hw_all, hfr2 ∙ hfr1, hal2 ∙ hal1,
+                               exec_conseq _ (λ _ _ p. p)
+                                 (λ before after (mid, (hv1, fr1), (hv2, fr2)).
+                                   let hval : read_sp after.registers rd ≡ trunc 64 (read_sp before.registers rn + (2 ^ 64 - n)) =
+                                     hv2
+                                     ∙ ap (λ x. trunc 64 (x + (2 ^ 64 - w24.lo.result))) hv1
+                                     ∙ grind_qf only (hhi, hlo, w24.if-n-lt16777216.is) in
+                                   let fr1' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr1 in
+                                   let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+                                   (hval, frame_trans fr1' fr2'))
+                                 (exec_seq [ w24.sub_imm12.result ] [ wlo.sub_imm-then-lo-ne0.result ] run1 (λ _ _ _ _ _. tt) run2))
+                          | inr wloz ↦
+                              let hn_eq : w24.hi.result * 4096 ≡ n = omega only (hhi, hlo, wloz.if-lo-ne0.is) in
+                              ([ w24.sub_imm12.result ],
+                               ap (λ s. s.words) wloz.end-self ∙ hw1,
+                               ap (λ s. s.frame) wloz.end-self ∙ hfr1,
+                               ap (λ s. s.after_label) wloz.end-self ∙ hal1,
+                               exec_conseq _ (λ _ _ p. p)
+                                 (λ before after (hv, fr).
+                                   (hv ∙ ap (λ k. trunc 64 (read_sp before.registers rn + (2 ^ 64 - k))) hn_eq,
+                                    frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
+                                 run1)
+                        ]
+                    | inr wbig ↦
+                        let (ws1, hw1, hfr1, hal1, run1) = wbig.load_imm.ensures.value in
+                        let (hw2, hfr2, hal2, _, _) = wbig.emit-else-n-lt16777216.ensures.value in
+                        let hw_all = hw2 ∙ ap (λ xs. xs ++ [ wbig.sub_sp_reg.result ]) hw1 ∙ app_assoc known.args.self.old.words ws1 [ wbig.sub_sp_reg.result ] in
+                        let run2 = exec_add_sub_sp_reg wbig.sub_sp_reg.result true rd rn 15 hrd hrn omega wbig.sub_sp_reg.ensures.value in
+                        let hrn_ne15 : rn ≡ 15 → ⊥ = λ e. omega only (hrn15 e, wbig.if-n-lt16777216.is) in
+                        (ws1 ++ [ wbig.sub_sp_reg.result ], hw_all, hfr2 ∙ hfr1, hal2 ∙ hal1,
+                         exec_conseq _ (λ _ _ p. p)
+                           (λ before after (mid, (hv1, fr1), (hv2, fr2)).
+                             let hrn_same : read_sp mid.registers rn ≡ read_sp before.registers rn =
+                               let hsp = fr1.other_sp refl in
+                               let hx = fr1.other_x rn (grind_qf only hrn_ne15) in
+                               grind_qf only (hsp, hx) in
+                             let h15 : read_xzr mid.registers 15 ≡ n =
+                               ap (trunc 64) hv1 ∙ mod-eq_of_lt known.ranges.n in
+                             let hval : read_sp after.registers rd ≡ trunc 64 (read_sp before.registers rn + (2 ^ 64 - n)) =
+                               hv2 ∙ ap (λ a. trunc 64 (a + (2 ^ 64 - read_xzr mid.registers 15))) hrn_same ∙ ap (λ b. trunc 64 (read_sp before.registers rn + (2 ^ 64 - b))) h15 in
+                             let fr1' = frame_weaken (λ i h. grind_qf only h) (λ _. refl) (λ h. h) (λ h. h) fr1 in
+                             let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+                             (hval, frame_trans fr1' fr2'))
+                           (exec_seq ws1 [ wbig.sub_sp_reg.result ] run1 (λ _ _ _ _ _. tt) run2))
+                  ]
+            ]
+      ]
+
+  -- ---- 5. add_index
+  pub impl-CodeBuf-add_index-returns {𝓁} : impl-CodeBuf-add_index-returns-goal {𝓁}
+  impl-CodeBuf-add_index-returns known =
+      let (hbase, hidx, hb12, hi12) = known.requires in
+      let base = known.args.base in let idx = known.args.index in let stride = known.args.stride in
+      elim known.if-is_power_of_two.branch [
+        | inl wp ↦
+            let (exp, hexp) = subst (λ b. Rattle.core.specs.Numbers.Int.TrueIf b (Rattle.core.specs.Numbers.Unsigned.IsPowerOfTwo stride)) wp.if-is_power_of_two.is known.is_power_of_two.ensures.value in
+            let hpos : 0 < stride = subst (λ s. 0 < s) (sym hexp) (two-pow-pos exp) in
+            let tz = wp.trailing_zeros.result in
+            let (htz_lt, htz_odd) = wp.trailing_zeros.ensures.value.below_one hpos in
+            let htz_mod : 2 ^ exp % 2 ^ tz ≡ 0 = subst (λ s. s % 2 ^ tz ≡ 0) hexp wp.trailing_zeros.ensures.value.zeros in
+            let htz_odd' : 2 ^ exp / 2 ^ tz % 2 ≡ 1 = subst (λ s. s / 2 ^ tz % 2 ≡ 1) hexp htz_odd in
+            let he_tz : exp ≡ tz = pow2_eq_of_tz exp tz htz_mod htz_odd' in
+            let hstride : stride ≡ 2 ^ tz = hexp ∙ ap (λ k. 2 ^ k) he_tz in
+            let (hadd_w, _) = wp.add_reg.ensures.value in
+            let hsh_mod : (tz * 1024) % 2 ^ 32 ≡ tz * 1024 = mod-eq_of_lt (omega only htz_lt) in
+            let word = bit_or wp.add_reg.result ((tz * 1024) % 2 ^ 32) in
+            let hword : word ≡ 0x8b000000 + idx * 65536 + tz * 1024 + base * 32 + base =
+              let hbase_w = 0x8b000000 + idx * 65536 + base * 32 + base in
+              let hsplit : hbase_w ≡ (hbase_w / 2 ^ 16) * 2 ^ 16 + hbase_w % 2 ^ 10 =
+                omega only (hbase, hidx) in
+              let hdisj : bit_and hbase_w (tz * 1024) ≡ 0 =
+                let hi = (hbase_w / 2 ^ 16) * 2 ^ 16 in
+                let lo = hbase_w % 2 ^ 10 in
+                let hlo_lt : lo < 1024 = mod-lt hbase_w omega in
+                let hor : hbase_w ≡ bit_or hi lo = hsplit ∙ sym (bit_or_shift_add (hbase_w / 2 ^ 16) lo 16 (omega only hlo_lt)) in
+                let h1 : bit_and hi (tz * 1024) ≡ 0 = mul-two-pow-bit_and 16 (hbase_w / 2 ^ 16) (tz * 1024) (omega only htz_lt) in
+                let h2 : bit_and lo (tz * 1024) ≡ 0 = bit_and_comm lo (tz * 1024) ∙ mul-two-pow-bit_and 10 tz lo hlo_lt in
+                ap (λ t. bit_and t (tz * 1024)) hor ∙ bit_and-bit_or_distrib_right hi lo (tz * 1024)
+                ∙ ap (λ t. bit_or t (bit_and lo (tz * 1024))) h1 ∙ ap (bit_or 0) h2 in
+              ap (λ a. bit_or a ((tz * 1024) % 2 ^ 32)) hadd_w
+              ∙ ap (bit_or hbase_w) hsh_mod
+              ∙ bit_or-eq-add hbase_w (tz * 1024) hdisj
+              ∙ omega in
+            let hdec = ap RattleArm64.Decode.decode hword ∙ decode_add_reg_lsl base base idx tz (omega only hbase) (omega only hbase) (omega only hidx) htz_lt in
+            let (hw, hfr, hal, _, _) = wp.emit.ensures.value in
+            let run = exec_add_reg_lsl word base base idx tz hbase hbase hidx htz_lt hdec in
+            ([ word ], hw, hfr, hal,
+             exec_conseq _ (λ _ _ p. p)
+               (λ before after (hv, fr).
+                 (hv ∙ ap (λ s. trunc 64 (before.registers.x base + before.registers.x idx * s)) (sym hstride),
+                  frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
+               run)
+        | inr wnp ↦
+            let (ws1, hw1, hfr1, hal1, run1) = wnp.load_imm.ensures.value in
+            let (hw2, hfr2, hal2, _, _) = wnp.emit-else-is_power_of_two.ensures.value in
+            let word = bit_or (bit_or (bit_or (bit_or 0x9b000000 ((12 * 65536) % 2 ^ 32)) ((base * 1024) % 2 ^ 32)) ((idx * 32) % 2 ^ 32)) base in
+            let hword : word ≡ 0x9b000000 + 12 * 65536 + base * 1024 + idx * 32 + base =
+              let h1 : (base * 1024) % 2 ^ 32 ≡ base * 1024 = mod-eq_of_lt (omega only hbase) in
+              let h2 : (idx * 32) % 2 ^ 32 ≡ idx * 32 = mod-eq_of_lt (omega only hidx) in
+              let s1 : bit_or 0x9b000000 (12 * 65536) ≡ 0x9b000000 + 12 * 65536 = refl in
+              let s2 = bit_or_aligned (0x9b000000 + 12 * 65536) (base * 1024) 16 omega (omega only hbase) in
+              let s3 = bit_or_aligned (0x9b000000 + 12 * 65536 + base * 1024) (idx * 32) 10 omega (omega only hidx) in
+              let s4 = bit_or_aligned (0x9b000000 + 12 * 65536 + base * 1024 + idx * 32) base 5 omega (omega only hbase) in
+              ap (λ x. bit_or (bit_or (bit_or (bit_or 0x9b000000 (12 * 65536)) x) ((idx * 32) % 2 ^ 32)) base) h1
+              ∙ ap (λ y. bit_or (bit_or (bit_or (bit_or 0x9b000000 (12 * 65536)) (base * 1024)) y) base) h2
+              ∙ ap (λ t. bit_or (bit_or (bit_or t (base * 1024)) (idx * 32)) base) s1
+              ∙ ap (λ t. bit_or (bit_or t (idx * 32)) base) s2
+              ∙ ap (λ t. bit_or t base) s3
+              ∙ s4 in
+            let hdec = ap RattleArm64.Decode.decode hword ∙ decode_madd base idx 12 base (omega only hbase) (omega only hidx) omega (omega only hbase) in
+            let run2 = exec_madd word base idx 12 base hbase hidx omega hbase hdec in
+            let hw_all = hw2 ∙ ap (λ xs. xs ++ [ word ]) hw1 ∙ app_assoc known.args.self.old.words ws1 [ word ] in
+            (ws1 ++ [ word ], hw_all, hfr2 ∙ hfr1, hal2 ∙ hal1,
+             exec_conseq _ (λ _ _ p. p)
+               (λ before after (mid, (hv1, fr1), (hv2, fr2)).
+                 let hbase_s : mid.registers.x base ≡ before.registers.x base = fr1.other_x base (grind_qf only hb12) in
+                 let hidx_s : mid.registers.x idx ≡ before.registers.x idx = fr1.other_x idx (grind_qf only hi12) in
+                 let hval = hv2 ∙ ap (λ a. trunc 64 (a + mid.registers.x idx * mid.registers.x 12)) hbase_s
+                   ∙ ap (λ b. trunc 64 (before.registers.x base + b * mid.registers.x 12)) hidx_s
+                   ∙ ap (λ c. trunc 64 (before.registers.x base + before.registers.x idx * c)) hv1 in
+                 let fr1' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr1 in
+                 let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+                 (hval, frame_trans fr1' fr2'))
+               (exec_seq ws1 [ word ] run1 (λ _ _ _ _ _. tt) run2))
+      ]
+
+  -- ---- 6. stack_offset
+  pub impl-CodeBuf-stack_offset-returns {𝓁} : impl-CodeBuf-stack_offset-returns-goal {𝓁}
+  impl-CodeBuf-stack_offset-returns known =
+      let w = known.args.w in
+      let frame = known.args.self.now.frame in
+      let off = known.args.off in
+      elim known.after-if-from_sp-eq0.branch [
+        | inr wnone ↦
+            subst (λ res. StackOffsetOk frame w known.args.base off res) (sym wnone.value-is) tt
+        | inl wsome ↦
+            let scaled = known.wrapping_add-from_sp.result / 2 ^ wsome.bits-then-from_sp-lt4096.result in
+            let hbits1 : wsome.bits.result ≡ width_bits w = wsome.bits.ensures.value in
+            let hbits2 : wsome.bits-then-from_sp-lt4096.result ≡ width_bits w = wsome.bits-then-from_sp-lt4096.ensures.value in
+            let hbytes : known.bytes.result ≡ width_bytes w = known.bytes.ensures.value in
+            let hsub : known.wrapping_sub.result ≡ 2 ^ width_bits w - 1 =
+              known.wrapping_sub.ensures.exact (omega only (hbytes, width_bytes_pow w, two-pow-pos (width_bits w)))
+              ∙ ap (λ x. x - 1) (hbytes ∙ width_bytes_pow w) in
+            let hmod0 : known.wrapping_add-from_sp.result % 2 ^ width_bits w ≡ 0 =
+              sym (bit_and_mask known.wrapping_add-from_sp.result (width_bits w))
+              ∙ ap (bit_and known.wrapping_add-from_sp.result) (sym hsub)
+              ∙ wsome.if-from_sp-eq0.is in
+            let hscaled_lt : scaled < 4096 =
+              subst (λ b. known.wrapping_add-from_sp.result / 2 ^ b < 4096) (hbits1 ∙ sym hbits2) wsome.if-from_sp-lt4096.is in
+            let hfrom_sp_eq : scaled * width_bytes w ≡ known.wrapping_add-from_sp.result =
+              ap (λ b. (known.wrapping_add-from_sp.result / 2 ^ b) * width_bytes w) hbits2
+              ∙ ap (λ m. (known.wrapping_add-from_sp.result / 2 ^ width_bits w) * m) (width_bytes_pow w)
+              ∙ grind only (div-add-mod known.wrapping_add-from_sp.result (2 ^ width_bits w), hmod0, two-pow-pos (width_bits w)) in
+            let hcast : known.cast_unsigned.result ≡ from_signed 64 off =
+              known.cast_unsigned.ensures.value ∙ modulo_eq_from_signed off in
+            let hfrom_val : known.wrapping_add-from_sp.result ≡ trunc 64 (frame + from_signed 64 off) =
+              known.wrapping_add-from_sp.ensures.value ∙ ap (λ x. trunc 64 (frame + x)) hcast in
+            let hframe_pos : 0 < frame = omega only known.if-frame-eq0.is in
+            let hok : StackOffsetOk frame w known.args.base off (some scaled) =
+              (known.if-base-ne29.is, hframe_pos, hscaled_lt, λ r hfr.
+                let (hsp_eq, _) = hfr hframe_pos in
+                let hbase29 : read_sp r known.args.base ≡ trunc 64 (r.x 29) =
+                  ap (read_sp r) known.if-base-ne29.is in
+                let hsp31 : read_sp r 31 ≡ trunc 64 (trunc 64 (r.x 29) + (2 ^ 64 - frame)) = hsp_eq in
+                ap (λ x. trunc 64 (x + scaled * width_bytes w)) hsp31
+                ∙ ap (λ y. trunc 64 (trunc 64 (trunc 64 (r.x 29) + (2 ^ 64 - frame)) + y)) (hfrom_sp_eq ∙ hfrom_val)
+                ∙ grind_qf only (known.ranges.self-frame, hbase29)) in
+            subst (λ res. StackOffsetOk frame w known.args.base off res) (sym wsome.value-is) hok
+      ]
+
+  -- ---- 7. forwarded
+  pub impl-CodeBuf-forwarded-returns {𝓁} : impl-CodeBuf-forwarded-returns-goal {𝓁}
+  impl-CodeBuf-forwarded-returns known =
+      let last = known.in-Some.field-0.now in
+      let hlast_lt = known.ranges-last.last in
+      let rt = known.args.rt in
+      let hrt = known.requires in
+      let w = known.args.w in
+      let hlen = known.len.ensures.value in
+      let hal_lt : known.args.self.old.after_label < length known.args.self.old.words =
+        subst (λ n. known.args.self.old.after_label < n) hlen known.if-len-after_label.is in
+      let hderef : known.deref.result.now ≡ known.args.self.old.words =
+        known.deref.ensures.value in
+      let hget_last : get_elem? known.args.self.old.words (length known.args.self.old.words - 1) ≡ some last =
+        let hgets = subst (λ r. Rattle.core.specs.Sequences.Slice.Gets (0 < length known.deref.result.now) (λ it. Rattle.core.specs.Sequences.Slice.HasAt known.deref.result.now (length known.deref.result.now - 1) it.now) r) known.in-Some.is known.last-last.ensures.value in
+        subst (λ xs. get_elem? xs (length xs - 1) ≡ some last) hderef hgets.1 in
+      let hstore_eq : last - last % 32 ≡ known.args.store =
+        let hnot31 : bit_and last ((2 ^ 32 - 1) - 31) + bit_and last 31 ≡ last =
+          let h1 = native.Bits.bit_and-bit_not-add 32 last 31 in
+          let h2 : last % 2 ^ 32 ≡ last = mod-eq_of_lt hlast_lt in
+          let h3 : bit_and last 31 % 2 ^ 32 ≡ bit_and last 31 =
+            mod-eq_of_lt (omega only (bit_and_mask last 5)) in
+          ap (λ t. bit_and last ((2 ^ 32 - 1) - 31) + t) (sym h3) ∙ h1 ∙ h2 in
+        let hlo : bit_and last 31 ≡ last % 32 = bit_and_mask last 5 in
+        omega only (hnot31, hlo, known.if-last-store.is) in
+      let hsrc : known.src.result ≡ last % 32 = known.src.is ∙ bit_and_mask last 5 in
+      let hsrc_lt : last % 32 < 32 = omega in
+      elim known.after-if-src-rt.branch [
+        | inl wemit ↦
+            let (hw, hfr, hal, _, _) = wemit.emit.ensures.value in
+            let hdec = subst (λ rn. Rattle.arm64_encoders.specs.DecodesUxt w rt rn wemit.uxt.result) hsrc wemit.uxt.ensures.value in
+            let run : Execs [ wemit.uxt.result ] (λ _ _. Unit)
+                (λ before after.
+                  (read_xzr after.registers rt ≡ trunc (8 * width_bytes w) (read_xzr before.registers (last % 32)))
+                  × Frame (λ i. eqb i rt) false false false before after) =
+              let hne : eqb rt 31 ≡ false = grind_qf only hrt in
+              elim w as (λ ww. Rattle.arm64_encoders.specs.DecodesUxt ww rt (last % 32) wemit.uxt.result
+                  → Execs [ wemit.uxt.result ] (λ _ _. Unit)
+                      (λ before after. (read_xzr after.registers rt ≡ trunc (8 * width_bytes ww) (read_xzr before.registers (last % 32))) × Frame (λ i. eqb i rt) false false false before after)) [
+                | Width.B8 ↦ λ d.
+                    exec_conseq [ wemit.uxt.result ] (λ _ _ p. p)
+                      (λ before after (hv, fr).
+                        let hlt : trunc 8 (read_xzr before.registers (last % 32)) < 2 ^ 64 = omega only (mod-lt (read_xzr before.registers (last % 32)) (two-pow-pos 8)) in
+                        (grind_qf only (hne, hv, mod-eq_of_lt hlt), fr))
+                      (exec_ubfm_low wemit.uxt.result rt (last % 32) 7 hrt hsrc_lt omega d)
+                | Width.B16 ↦ λ d.
+                    exec_conseq [ wemit.uxt.result ] (λ _ _ p. p)
+                      (λ before after (hv, fr).
+                        let hlt : trunc 16 (read_xzr before.registers (last % 32)) < 2 ^ 64 = omega only (mod-lt (read_xzr before.registers (last % 32)) (two-pow-pos 16)) in
+                        (grind_qf only (hne, hv, mod-eq_of_lt hlt), fr))
+                      (exec_ubfm_low wemit.uxt.result rt (last % 32) 15 hrt hsrc_lt omega d)
+                | Width.B32 ↦ λ d.
+                    exec_conseq [ wemit.uxt.result ] (λ _ _ p. p)
+                      (λ before after (hv, fr).
+                        let hlt : trunc 32 (read_xzr before.registers (last % 32)) < 2 ^ 64 = omega only (mod-lt (read_xzr before.registers (last % 32)) (two-pow-pos 32)) in
+                        (grind_qf only (hne, hv, mod-eq_of_lt hlt), fr))
+                      (exec_ubfm_low wemit.uxt.result rt (last % 32) 31 hrt hsrc_lt omega d)
+                | Width.B64 ↦ λ d.
+                    exec_conseq [ wemit.uxt.result ] (λ _ _ p. p)
+                      (λ before after (hv, fr).
+                        let hlt64 : read_xzr before.registers (last % 32) < 2 ^ 64 =
+                          grind_qf only (mod-lt (before.registers.x (last % 32)) (two-pow-pos 64)) in
+                        (grind_qf only (hne, hv, mod-eq_of_lt hlt64), fr))
+                      (exec_mov_reg wemit.uxt.result rt (last % 32) hrt hsrc_lt d)
+              ] hdec in
+            (last, [ wemit.uxt.result ], hal_lt, hget_last, hstore_eq, hw, hfr, hal, run)
+        | inr wskip ↦
+            let hrt_eq : last % 32 ≡ rt = sym hsrc ∙ wskip.if-src-rt.is in
+            let hw64 : w ≡ Width.B64 =
+              grind_qf only (wskip.eq.ensures.value, wskip.if-not-eq.is) in
+            let run : Execs [] (λ _ _. Unit)
+                (λ before after.
+                  (read_xzr after.registers rt ≡ trunc (8 * width_bytes w) (read_xzr before.registers (last % 32)))
+                  × Frame (λ i. eqb i rt) false false false before after) =
+              subst (λ ww. Execs [] (λ _ _. Unit) (λ before after. (read_xzr after.registers rt ≡ trunc (8 * width_bytes ww) (read_xzr before.registers (last % 32))) × Frame (λ i. eqb i rt) false false false before after))
+                (sym hw64)
+                (exec_conseq [] (λ _ _ p. p)
+                  (λ before after ha.
+                    let hlt64 : read_xzr before.registers rt < 2 ^ 64 =
+                      grind_qf only (mod-lt (before.registers.x rt) (two-pow-pos 64)) in
+                    let hval : read_xzr after.registers rt ≡ trunc 64 (read_xzr before.registers (last % 32)) =
+                      ap (λ c. read_xzr c.registers rt) ha
+                      ∙ sym (mod-eq_of_lt hlt64)
+                      ∙ ap (λ r. trunc 64 (read_xzr before.registers r)) (sym hrt_eq) in
+                    (hval, subst (Frame (λ i. eqb i rt) false false false before) (sym ha) (frame_refl before)))
+                  exec_nil) in
+            (last, [], hal_lt, hget_last, hstore_eq,
+             ap (λ s. s.words) wskip.end-self ∙ sym (app_nil known.args.self.old.words),
+             ap (λ s. s.frame) wskip.end-self,
+             ap (λ s. s.after_label) wskip.end-self, run)
+      ]
+
+  -- ---- 8. load_at (3 return points)
+  pub impl-CodeBuf-load_at-returns-in-Some {𝓁} : impl-CodeBuf-load_at-returns-in-Some-goal {𝓁}
+  impl-CodeBuf-load_at-returns-in-Some known =
+      let w = known.args.w in let rt = known.args.rt in let base = known.args.base in let off = known.args.off in
+      let (hrt, hbase, _) = known.requires in
+      let offset = known.in-Some.field-0 in
+      let hso = subst (StackOffsetOk known.args.self.old.frame w base off) known.in-Some.is known.stack_offset.ensures.value in
+      let (hb29, hfr_pos, hoff_lt, hea_sp) = hso in
+      elim known.if-not-forwarded.branch [
+        | inl wload ↦
+            let hfwd_same : known.borrow-forwarded.new ≡ known.args.self.old =
+              subst (ForwardedOk known.args.self.old known.borrow-forwarded.new known.str_uoff.result w rt) wload.if-not-forwarded.is known.forwarded.ensures.value in
+            let (hw, hfr, hal, _, _) = wload.emit.ensures.value in
+            let (_, hdec) = wload.ldr_uoff.ensures.value in
+            let hbytes = width_bytes_eq w in
+            let run0 = exec_ldr_uoff wload.ldr_uoff.result (width_bits w) rt 31 offset (width_bits_lt w) hrt omega hdec in
+            (hfr ∙ ap (λ s. s.frame) hfwd_same,
+             hal ∙ ap (λ s. s.after_label) hfwd_same,
+             inl ([ wload.ldr_uoff.result ],
+                  hw ∙ ap (λ s. s.words ++ [ wload.ldr_uoff.result ]) hfwd_same,
+                  λ image rights cpu start code (hfr_inv, hsp_b, hrd_ok).
+                    let (_, hsp16) = hfr_inv hfr_pos in
+                    let hea_eq : trunc 64 (read_sp cpu.registers 31 + offset * atomic_size_bytes (decode_atomic_size (width_bits w)))
+                        ≡ eff_addr cpu.registers base off =
+                      ap (λ n. trunc 64 (read_sp cpu.registers 31 + offset * n)) hbytes ∙ hea_sp cpu.registers hfr_inv in
+                    Arm64Stage2.Exec.and_then
+                      (run0 image rights cpu start code
+                        (grind_qf only hsp16,
+                         subst (λ a. all_read rights a (atomic_size_bytes (decode_atomic_size (width_bits w))) ≡ true) (sym hea_eq)
+                           (subst (λ n. all_read rights (eff_addr cpu.registers base off) n ≡ true) (sym hbytes) hrd_ok)))
+                      λ after (pc_eq, (hv, fr)).
+                        Arm64Stage2.Exec.arrived (pc_eq,
+                          (hv ∙ ap (λ n. read_le n cpu.bytes (trunc 64 (read_sp cpu.registers 31 + offset * atomic_size_bytes (decode_atomic_size (width_bits w))))) hbytes ∙ ap (read_le (width_bytes w) cpu.bytes) hea_eq,
+                           frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))))
+        | inr wfwd ↦
+            let hfwd = subst (ForwardedOk known.args.self.old known.borrow-forwarded.new known.str_uoff.result w rt) wfwd.if-not-forwarded.is known.forwarded.ensures.value in
+            let (last, added, hal_lt, hget, hst_eq, hw, hfr, hal, run) = hfwd in
+            let (hstr_w, _) = known.str_uoff.ensures.value in
+            let hlast_eq : last ≡ width_bits w * 2 ^ 30 + 0x39000000 + offset * 1024 + 31 * 32 + last % 32 =
+              omega only (hst_eq, hstr_w) in
+            let hdec_last = ap RattleArm64.Decode.decode hlast_eq ∙ decode_str_uoff (width_bits w) (last % 32) 31 offset (width_bits_lt w) omega omega hoff_lt in
+            (ap (λ s. s.frame) wfwd.end-self ∙ hfr,
+             ap (λ s. s.after_label) wfwd.end-self ∙ hal,
+             inr (last, added, hal_lt, hget, ap (λ s. s.words) wfwd.end-self ∙ hw, hfr_pos, hb29,
+                  λ r hfr_inv. (unsigned_off offset, 31, hdec_last, hea_sp r hfr_inv),
+                  run))
+      ]
+
+  pub impl-CodeBuf-load_at-returns-then-forwarded {𝓁} : impl-CodeBuf-load_at-returns-then-forwarded-goal {𝓁}
+  impl-CodeBuf-load_at-returns-then-forwarded known =
+      let w = known.args.w in let rt = known.args.rt in let base = known.args.base in let off = known.args.off in
+      let hfwd = subst (ForwardedOk known.args.self.old known.borrow-forwarded-then-off-lt0.new known.stur.result w rt) known.if-forwarded.is known.forwarded-then-off-lt0.ensures.value in
+      let (last, added, hal_lt, hget, hst_eq, hw, hfr, hal, run) = hfwd in
+      let (hstur_w, hstur_dec) = known.stur.ensures.value in
+      let hlast_eq : last ≡ width_bits w * 2 ^ 30 + 0x38000000 + from_signed 9 off * 4096 + 29 * 32 + last % 32 =
+        omega only (hst_eq, hstur_w) in
+      let himm9 : from_signed 9 off < 512 =
+        elim off as (λ z. from_signed 9 z < 512) [ | pos n ↦ mod-lt n omega | negsuc n ↦ mod-lt _ omega ] in
+      let hrange : Rattle.arm64_encoders.specs.SignedInRange 9 off =
+        elim off as (λ z. RattleIntegers.Integer.◌≤ℤ◌ (RattleIntegers.Integer.neg_ℤ (pos 256)) z → RattleIntegers.Integer.◌<ℤ◌ z (pos 0) → Rattle.arm64_encoders.specs.SignedInRange 9 z) [
+          | pos n ↦ λ _ hlt. absurd (omega only hlt)
+          | negsuc n ↦ λ hge _. omega only hge
+        ] known.if-off-ge.is known.if-off-lt0.is in
+      let hse : RattleArm64.Words.sign_extend 9 64 (from_signed 9 off) ≡ from_signed 64 off =
+        elim off as (λ z. Rattle.arm64_encoders.specs.SignedInRange 9 z → RattleArm64.Words.sign_extend 9 64 (from_signed 9 z) ≡ from_signed 64 z) [
+          | pos n ↦ λ hr. grind_qf only hr
+          | negsuc n ↦ λ hr.
+              let h1 : n % 512 ≡ n = mod-eq_of_lt (omega only hr) in
+              let h2 : n % 2 ^ 64 ≡ n = mod-eq_of_lt (omega only hr) in
+              grind_qf only (hr, h1, h2)
+        ] hrange in
+      let hdec_last = ap RattleArm64.Decode.decode hlast_eq
+        ∙ decode_stur (width_bits w) (last % 32) 29 (from_signed 9 off) (width_bits_lt w) omega omega himm9
+        ∙ ap (λ s. some (load_store (decode_atomic_size (width_bits w)) store_m (unscaled_off s) 29 (last % 32))) hse in
+      (ap (λ s. s.frame) known.end-self ∙ hfr,
+       ap (λ s. s.after_label) known.end-self ∙ hal,
+       inr (last, added, hal_lt, hget, ap (λ s. s.words) known.end-self ∙ hw,
+            omega only known.if-frame-ne0.is, known.if-base-eq29.is,
+            λ r _. (unscaled_off (from_signed 64 off), 29, hdec_last, ap (λ b. eff_addr r b off) (sym known.if-base-eq29.is)),
+            run))
+
+  pub impl-CodeBuf-load_at-returns {𝓁} : impl-CodeBuf-load_at-returns-goal {𝓁}
+  impl-CodeBuf-load_at-returns known =
+      let w = known.args.w in let rt = known.args.rt in let base = known.args.base in let off = known.args.off in
+      let (hrt, hbase, hne15) = known.requires in
+      let hself0 : known.not-then-frame-ne0.self ≡ known.args.self.old =
+        elim known.not-then-frame-ne0.branch [
+          | inl w1 ↦ w1.self-is
+          | inr (inl w2) ↦ w2.self-is
+          | inr (inr (inl w3)) ↦ w3.self-is
+          | inr (inr (inr (inl w4))) ↦ w4.self-is
+          | inr (inr (inr (inr w5))) ↦
+              w5.self-is ∙ subst (ForwardedOk known.args.self.old w5.borrow-forwarded-then-off-lt0.new w5.stur.result w rt) w5.if-forwarded.is w5.forwarded-then-off-lt0.ensures.value
+        ] in
+      let hbytes = width_bytes_eq w in
+      elim known.after-if-off-ge0.branch [
+        | inl w1 ↦
+            let (hw, hfr, hal, _, _) = w1.emit-then-off-lt4096.ensures.value in
+            let (_, hdec) = w1.ldr_uoff-then-off-lt4096.ensures.value in
+            let hmask : known.wrapping_sub-mask.result ≡ 2 ^ width_bits w - 1 =
+              known.wrapping_sub-mask.ensures.exact (omega only (known.bytes.ensures.value, width_bytes_pow w, two-pow-pos (width_bits w)))
+              ∙ ap (λ x. x - 1) (known.bytes.ensures.value ∙ width_bytes_pow w) in
+            let hmod0 : positive_part off % 2 ^ width_bits w ≡ 0 =
+              sym (bit_and_mask (positive_part off) (width_bits w))
+              ∙ ap (bit_and (positive_part off)) (sym hmask)
+              ∙ w1.if-off-eq0.is in
+            let hsh = known.bits-shift.ensures.value in
+            let scaled = positive_part off / 2 ^ known.bits-shift.result in
+            let hoff_eq : scaled * atomic_size_bytes (decode_atomic_size (width_bits w)) ≡ from_signed 64 off =
+              ap (λ b. (positive_part off / 2 ^ b) * atomic_size_bytes (decode_atomic_size (width_bits w))) hsh
+              ∙ ap (λ m. (positive_part off / 2 ^ width_bits w) * m) (hbytes ∙ width_bytes_pow w)
+              ∙ grind only (div-add-mod (positive_part off) (2 ^ width_bits w), hmod0, two-pow-pos (width_bits w))
+              ∙ sym (from_signed_nonneg off w1.if-off-ge0.is (grind_qf only known.ranges.off)) in
+            let run0 = exec_ldr_uoff w1.ldr_uoff-then-off-lt4096.result (width_bits w) rt base scaled (width_bits_lt w) hrt hbase hdec in
+            (hfr ∙ ap (λ s. s.frame) hself0,
+             hal ∙ ap (λ s. s.after_label) hself0,
+             inl ([ w1.ldr_uoff-then-off-lt4096.result ],
+                  hw ∙ ap (λ s. s.words ++ [ w1.ldr_uoff-then-off-lt4096.result ]) hself0,
+                  λ image rights cpu start code (_, hsp_b, hrd_ok).
+                    let hea_eq : trunc 64 (read_sp cpu.registers base + scaled * atomic_size_bytes (decode_atomic_size (width_bits w))) ≡ eff_addr cpu.registers base off =
+                      ap (λ x. trunc 64 (read_sp cpu.registers base + x)) hoff_eq in
+                    Arm64Stage2.Exec.and_then
+                      (run0 image rights cpu start code
+                        (hsp_b, subst (λ a. all_read rights a (atomic_size_bytes (decode_atomic_size (width_bits w))) ≡ true) (sym hea_eq)
+                          (subst (λ n. all_read rights (eff_addr cpu.registers base off) n ≡ true) (sym hbytes) hrd_ok)))
+                      λ after (pc_eq, (hv, fr)).
+                        Arm64Stage2.Exec.arrived (pc_eq,
+                          (hv ∙ ap (λ n. read_le n cpu.bytes (trunc 64 (read_sp cpu.registers base + scaled * atomic_size_bytes (decode_atomic_size (width_bits w))))) hbytes ∙ ap (read_le (width_bytes w) cpu.bytes) hea_eq,
+                           frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))))
+        | inr w2 ↦
+            elim w2.after-if-off-ge.branch [
+              | inl wldur ↦
+                  let (hw, hfr, hal, _, _) = wldur.emit-then-off-le.ensures.value in
+                  let (_, hdec) = wldur.ldur.ensures.value in
+                  let run0 = exec_ldur wldur.ldur.result (width_bits w) rt base (from_signed 64 off) (width_bits_lt w) hrt hbase hdec in
+                  (hfr ∙ ap (λ s. s.frame) hself0,
+                   hal ∙ ap (λ s. s.after_label) hself0,
+                   inl ([ wldur.ldur.result ],
+                        hw ∙ ap (λ s. s.words ++ [ wldur.ldur.result ]) hself0,
+                        λ image rights cpu start code (_, hsp_b, hrd_ok).
+                          Arm64Stage2.Exec.and_then
+                            (run0 image rights cpu start code
+                              (hsp_b, subst (λ n. all_read rights (eff_addr cpu.registers base off) n ≡ true) (sym hbytes) hrd_ok))
+                            λ after (pc_eq, (hv, fr)).
+                              Arm64Stage2.Exec.arrived (pc_eq,
+                                (hv ∙ ap (λ n. read_le n cpu.bytes (eff_addr cpu.registers base off)) hbytes,
+                                 frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))))
+              | inr wbig ↦
+                  elim wbig.if-off-ge0-else-off-ge.branch [
+                    | inl wpos ↦
+                        let (ws1, hw1, hfr1, hal1, run1) = wpos.add_const.ensures.value in
+                        let (hw2, hfr2, hal2, _, _) = wpos.emit-then-off-ge0.ensures.value in
+                        let (_, hdec) = wpos.ldr_uoff-then-off-ge0.ensures.value in
+                        let hoff = from_signed_nonneg off wpos.if-off-ge0-else-off-ge.is (grind_qf only known.ranges.off) in
+                        let run1' = exec_conseq ws1 (λ _ _ p. p)
+                            (λ before after (hv, fr). (hv ∙ ap (λ k. trunc 64 (read_sp before.registers base + k)) (sym hoff), fr)) run1 in
+                        let run = exec_addr_then_ldr ws1 wpos.ldr_uoff-then-off-ge0.result w rt base known.args.self.old.frame off hrt hbase hne15 hdec run1' in
+                        (hfr2 ∙ hfr1 ∙ ap (λ s. s.frame) hself0,
+                         hal2 ∙ hal1 ∙ ap (λ s. s.after_label) hself0,
+                         inl (ws1 ++ [ wpos.ldr_uoff-then-off-ge0.result ],
+                              hw2 ∙ ap (λ xs. xs ++ [ wpos.ldr_uoff-then-off-ge0.result ]) (hw1 ∙ ap (λ s. s.words ++ ws1) hself0) ∙ app_assoc known.args.self.old.words ws1 [ wpos.ldr_uoff-then-off-ge0.result ],
+                              run))
+                    | inr wneg ↦
+                        let (ws1, hw1, hfr1, hal1, run1) = wneg.sub_const.ensures.value in
+                        let (hw2, hfr2, hal2, _, _) = wneg.emit-else-off-ge0.ensures.value in
+                        let (_, hdec) = wneg.ldr_uoff-else-off-ge0.ensures.value in
+                        let hoff = from_signed_neg off wneg.if-off-ge0-else-off-ge.is (grind_qf only known.ranges.off) in
+                        let run1' = exec_conseq ws1 (λ _ _ p. p)
+                            (λ before after (hv, fr).
+                              (hv ∙ ap (λ k. trunc 64 (read_sp before.registers base + (2 ^ 64 - k))) wneg.unsigned_abs.ensures.value
+                                  ∙ ap (λ k. trunc 64 (read_sp before.registers base + k)) (sym hoff), fr)) run1 in
+                        let run = exec_addr_then_ldr ws1 wneg.ldr_uoff-else-off-ge0.result w rt base known.args.self.old.frame off hrt hbase hne15 hdec run1' in
+                        (hfr2 ∙ hfr1 ∙ ap (λ s. s.frame) hself0,
+                         hal2 ∙ hal1 ∙ ap (λ s. s.after_label) hself0,
+                         inl (ws1 ++ [ wneg.ldr_uoff-else-off-ge0.result ],
+                              hw2 ∙ ap (λ xs. xs ++ [ wneg.ldr_uoff-else-off-ge0.result ]) (hw1 ∙ ap (λ s. s.words ++ ws1) hself0) ∙ app_assoc known.args.self.old.words ws1 [ wneg.ldr_uoff-else-off-ge0.result ],
+                              run))
+                  ]
+            ]
+      ]
+
+  -- ---- 9. store_at (2 return points)
+  pub impl-CodeBuf-store_at-returns-in-Some {𝓁} : impl-CodeBuf-store_at-returns-in-Some-goal {𝓁}
+  impl-CodeBuf-store_at-returns-in-Some known =
+      let w = known.args.w in let rt = known.args.rt in let base = known.args.base in let off = known.args.off in
+      let (hrt, _, hbase, _) = known.requires in
+      let offset = known.in-Some.field-0 in
+      let hso = subst (StackOffsetOk known.args.self.old.frame w base off) known.in-Some.is known.stack_offset.ensures.value in
+      let (_, hfr_pos, _, hea_sp) = hso in
+      let (hw, hfr, hal, _, _) = known.emit.ensures.value in
+      let (_, hdec) = known.str_uoff.ensures.value in
+      let hbytes = width_bytes_eq w in
+      let run0 = exec_str_uoff known.str_uoff.result (width_bits w) rt 31 offset (width_bits_lt w) hrt omega hdec in
+      ([ known.str_uoff.result ], hw, hfr, hal,
+       λ image rights cpu start code (hfr_inv, _, hwr_ok).
+         let (_, hsp16) = hfr_inv hfr_pos in
+         let hea_eq : trunc 64 (read_sp cpu.registers 31 + offset * atomic_size_bytes (decode_atomic_size (width_bits w)))
+             ≡ eff_addr cpu.registers base off =
+           ap (λ n. trunc 64 (read_sp cpu.registers 31 + offset * n)) hbytes ∙ hea_sp cpu.registers hfr_inv in
+         Arm64Stage2.Exec.and_then
+           (run0 image rights cpu start code
+             (grind_qf only hsp16,
+              subst (λ a. all_write rights a (atomic_size_bytes (decode_atomic_size (width_bits w))) ≡ true) (sym hea_eq)
+                (subst (λ n. all_write rights (eff_addr cpu.registers base off) n ≡ true) (sym hbytes) hwr_ok)))
+           λ after (pc_eq, (hwr, fr)).
+             Arm64Stage2.Exec.arrived (pc_eq,
+               (hwr ∙ ap (λ n. write_le n (trunc (cond (eqb n 8) 64 32) (read_xzr cpu.registers rt)) (trunc 64 (read_sp cpu.registers 31 + offset * atomic_size_bytes (decode_atomic_size (width_bits w)))) cpu.bytes) hbytes
+                    ∙ ap (λ a. write_le (width_bytes w) (trunc (cond (eqb (width_bytes w) 8) 64 32) (read_xzr cpu.registers rt)) a cpu.bytes) hea_eq,
+                frame_weaken (λ _ _. refl) (λ h. h) (λ h. h) (λ h. h) fr)))
+
+  pub impl-CodeBuf-store_at-returns {𝓁} : impl-CodeBuf-store_at-returns-goal {𝓁}
+  impl-CodeBuf-store_at-returns known =
+      let w = known.args.w in let rt = known.args.rt in let base = known.args.base in let off = known.args.off in
+      let (hrt, hrt15, hbase, hne15) = known.requires in
+      let hbytes = width_bytes_eq w in
+      elim known.after-if-off-ge0.branch [
+        | inl w1 ↦
+            let (hw, hfr, hal, _, _) = w1.emit-then-off-lt4096.ensures.value in
+            let (_, hdec) = w1.str_uoff-then-off-lt4096.ensures.value in
+            let hmask : known.wrapping_sub-mask.result ≡ 2 ^ width_bits w - 1 =
+              known.wrapping_sub-mask.ensures.exact (omega only (known.bytes.ensures.value, width_bytes_pow w, two-pow-pos (width_bits w)))
+              ∙ ap (λ x. x - 1) (known.bytes.ensures.value ∙ width_bytes_pow w) in
+            let hmod0 : positive_part off % 2 ^ width_bits w ≡ 0 =
+              sym (bit_and_mask (positive_part off) (width_bits w))
+              ∙ ap (bit_and (positive_part off)) (sym hmask)
+              ∙ w1.if-off-eq0.is in
+            let hsh = known.bits-shift.ensures.value in
+            let scaled = positive_part off / 2 ^ known.bits-shift.result in
+            let hoff_eq : scaled * atomic_size_bytes (decode_atomic_size (width_bits w)) ≡ from_signed 64 off =
+              ap (λ b. (positive_part off / 2 ^ b) * atomic_size_bytes (decode_atomic_size (width_bits w))) hsh
+              ∙ ap (λ m. (positive_part off / 2 ^ width_bits w) * m) (hbytes ∙ width_bytes_pow w)
+              ∙ grind only (div-add-mod (positive_part off) (2 ^ width_bits w), hmod0, two-pow-pos (width_bits w))
+              ∙ sym (from_signed_nonneg off w1.if-off-ge0.is (grind_qf only known.ranges.off)) in
+            let run0 = exec_str_uoff w1.str_uoff-then-off-lt4096.result (width_bits w) rt base scaled (width_bits_lt w) hrt hbase hdec in
+            ([ w1.str_uoff-then-off-lt4096.result ], hw, hfr, hal,
+             λ image rights cpu start code (_, hsp_b, hwr_ok).
+               let hea_eq : trunc 64 (read_sp cpu.registers base + scaled * atomic_size_bytes (decode_atomic_size (width_bits w))) ≡ eff_addr cpu.registers base off =
+                 ap (λ x. trunc 64 (read_sp cpu.registers base + x)) hoff_eq in
+               Arm64Stage2.Exec.and_then
+                 (run0 image rights cpu start code
+                   (hsp_b, subst (λ a. all_write rights a (atomic_size_bytes (decode_atomic_size (width_bits w))) ≡ true) (sym hea_eq)
+                     (subst (λ n. all_write rights (eff_addr cpu.registers base off) n ≡ true) (sym hbytes) hwr_ok)))
+                 λ after (pc_eq, (hwr, fr)).
+                   Arm64Stage2.Exec.arrived (pc_eq,
+                     (hwr ∙ ap (λ n. write_le n (trunc (cond (eqb n 8) 64 32) (read_xzr cpu.registers rt)) (trunc 64 (read_sp cpu.registers base + scaled * atomic_size_bytes (decode_atomic_size (width_bits w)))) cpu.bytes) hbytes
+                          ∙ ap (λ a. write_le (width_bytes w) (trunc (cond (eqb (width_bytes w) 8) 64 32) (read_xzr cpu.registers rt)) a cpu.bytes) hea_eq,
+                      frame_weaken (λ _ _. refl) (λ h. h) (λ h. h) (λ h. h) fr)))
+        | inr w2 ↦
+            elim w2.after-if-off-ge.branch [
+              | inl wstur ↦
+                  let (hw, hfr, hal, _, _) = wstur.emit-then-off-le.ensures.value in
+                  let (_, hdec) = wstur.stur.ensures.value in
+                  let run0 = exec_stur wstur.stur.result (width_bits w) rt base (from_signed 64 off) (width_bits_lt w) hrt hbase hdec in
+                  ([ wstur.stur.result ], hw, hfr, hal,
+                   λ image rights cpu start code (_, hsp_b, hwr_ok).
+                     Arm64Stage2.Exec.and_then
+                       (run0 image rights cpu start code
+                         (hsp_b, subst (λ n. all_write rights (eff_addr cpu.registers base off) n ≡ true) (sym hbytes) hwr_ok))
+                       λ after (pc_eq, (hwr, fr)).
+                         Arm64Stage2.Exec.arrived (pc_eq,
+                           (hwr ∙ ap (λ n. write_le n (trunc (cond (eqb n 8) 64 32) (read_xzr cpu.registers rt)) (eff_addr cpu.registers base off) cpu.bytes) hbytes,
+                            frame_weaken (λ _ _. refl) (λ h. h) (λ h. h) (λ h. h) fr)))
+              | inr wbig ↦
+                  elim wbig.if-off-ge0-else-off-ge.branch [
+                    | inl wpos ↦
+                        let (ws1, hw1, hfr1, hal1, run1) = wpos.add_const.ensures.value in
+                        let (hw2, hfr2, hal2, _, _) = wpos.emit-then-off-ge0.ensures.value in
+                        let (_, hdec) = wpos.str_uoff-then-off-ge0.ensures.value in
+                        let hoff = from_signed_nonneg off wpos.if-off-ge0-else-off-ge.is (grind_qf only known.ranges.off) in
+                        let run1' = exec_conseq ws1 (λ _ _ p. p)
+                            (λ before after (hv, fr). (hv ∙ ap (λ k. trunc 64 (read_sp before.registers base + k)) (sym hoff), fr)) run1 in
+                        let run = exec_addr_then_str ws1 wpos.str_uoff-then-off-ge0.result w rt base known.args.self.old.frame off hrt hrt15 hbase hne15 hdec run1' in
+                        (ws1 ++ [ wpos.str_uoff-then-off-ge0.result ],
+                         hw2 ∙ ap (λ xs. xs ++ [ wpos.str_uoff-then-off-ge0.result ]) hw1 ∙ app_assoc known.args.self.old.words ws1 [ wpos.str_uoff-then-off-ge0.result ],
+                         hfr2 ∙ hfr1, hal2 ∙ hal1, run)
+                    | inr wneg ↦
+                        let (ws1, hw1, hfr1, hal1, run1) = wneg.sub_const.ensures.value in
+                        let (hw2, hfr2, hal2, _, _) = wneg.emit-else-off-ge0.ensures.value in
+                        let (_, hdec) = wneg.str_uoff-else-off-ge0.ensures.value in
+                        let hoff = from_signed_neg off wneg.if-off-ge0-else-off-ge.is (grind_qf only known.ranges.off) in
+                        let run1' = exec_conseq ws1 (λ _ _ p. p)
+                            (λ before after (hv, fr).
+                              (hv ∙ ap (λ k. trunc 64 (read_sp before.registers base + (2 ^ 64 - k))) wneg.unsigned_abs.ensures.value
+                                  ∙ ap (λ k. trunc 64 (read_sp before.registers base + k)) (sym hoff), fr)) run1 in
+                        let run = exec_addr_then_str ws1 wneg.str_uoff-else-off-ge0.result w rt base known.args.self.old.frame off hrt hrt15 hbase hne15 hdec run1' in
+                        (ws1 ++ [ wneg.str_uoff-else-off-ge0.result ],
+                         hw2 ∙ ap (λ xs. xs ++ [ wneg.str_uoff-else-off-ge0.result ]) hw1 ∙ app_assoc known.args.self.old.words ws1 [ wneg.str_uoff-else-off-ge0.result ],
+                         hfr2 ∙ hfr1, hal2 ∙ hal1, run)
+                  ]
+            ]
+      ]

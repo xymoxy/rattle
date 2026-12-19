@@ -122,26 +122,26 @@ length_both [] two = omega
 length_both (w ∷ one) two = omega only (length_both one two)
 
 -- General Hoare-style execution spec for straight-line or looping word sequences.
-abbrev pub Execs : (words : List ℕ) → (Cpu Registers → Type 0)
+abbrev pub Execs : (words : List ℕ) → (Rights → Cpu Registers → Type 0)
     → (Cpu Registers → Cpu Registers → Type 0) → Type 0
 Execs words Pre Post =
     (image : Image) (rights : Rights) (cpu : Cpu Registers)
     → cpu.registers.pc < 2 ^ 64
     → Loaded image cpu.registers.pc words
-    → Pre cpu
+    → Pre rights cpu
     → Reaches image rights
         (λ after. (after.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * length words)) × Post cpu after)
         cpu
 
-pub exec_nil : {P : Cpu Registers → Type 0}
+pub exec_nil : {P : Rights → Cpu Registers → Type 0}
     → Execs [] P (λ before after. after ≡ before)
 exec_nil image rights cpu start code pre = arrived (omega only start, refl)
 
 pub exec_one : (word : ℕ) (instr : Instr)
-    {Pre : Cpu Registers → Type 0} {Post : Cpu Registers → Cpu Registers → Type 0}
+    {Pre : Rights → Cpu Registers → Type 0} {Post : Cpu Registers → Cpu Registers → Type 0}
     → decode word ≡ some instr
     → not_stxr instr ≡ true
-    → ((rights : Rights) (cpu : Cpu Registers) → Pre cpu
+    → ((rights : Rights) (cpu : Cpu Registers) → Pre rights cpu
         → (next : Cpu Registers)
           × (exec_instr rights instr cpu ≡ some next)
           × (next.registers.pc ≡ trunc 64 (cpu.registers.pc + 4))
@@ -155,10 +155,10 @@ exec_one word instr decoded det runs image rights cpu start code pre =
       (arrived (pc_eq ∙ omega, post))
 
 pub exec_seq : (w1 w2 : List ℕ)
-    {P1 P2 : Cpu Registers → Type 0}
+    {P1 P2 : Rights → Cpu Registers → Type 0}
     {Q1 Q2 : Cpu Registers → Cpu Registers → Type 0}
     → Execs w1 P1 Q1
-    → ((before mid : Cpu Registers) → P1 before → Q1 before mid → P2 mid)
+    → ((rights : Rights) (before mid : Cpu Registers) → P1 rights before → Q1 before mid → P2 rights mid)
     → Execs w2 P2 Q2
     → Execs (w1 ++ w2) P1 (λ before after. (mid : Cpu Registers) × Q1 before mid × Q2 mid after)
 exec_seq w1 w2 first bridge second image rights cpu start code pre =
@@ -166,17 +166,17 @@ exec_seq w1 w2 first bridge second image rights cpu start code pre =
       and_then
         (second image rights mid (omega only pc1)
           (subst (λ p. Loaded image p w2) (sym pc1) (load_second w1 w2 code))
-          (bridge cpu mid pre q1))
+          (bridge rights cpu mid pre q1))
         λ after (pc2, q2).
           arrived (pc2 ∙ omega only (pc1, length_both w1 w2), (mid, q1, q2))
 
 pub exec_conseq : (words : List ℕ)
-    {P P' : Cpu Registers → Type 0}
+    {P P' : Rights → Cpu Registers → Type 0}
     {Q Q' : Cpu Registers → Cpu Registers → Type 0}
-    → ((cpu : Cpu Registers) → P' cpu → P cpu)
-    → ((before after : Cpu Registers) → P' before → Q before after → Q' before after)
+    → ((rights : Rights) (cpu : Cpu Registers) → P' rights cpu → P rights cpu)
+    → ((before after : Cpu Registers) → Q before after → Q' before after)
     → Execs words P Q
     → Execs words P' Q'
 exec_conseq words pre_impl post_impl run image rights cpu start code pre' =
-    and_then (run image rights cpu start code (pre_impl cpu pre')) λ after (pc_eq, q).
-      arrived (pc_eq, post_impl cpu after pre' q)
+    and_then (run image rights cpu start code (pre_impl rights cpu pre')) λ after (pc_eq, q).
+      arrived (pc_eq, post_impl cpu after q)

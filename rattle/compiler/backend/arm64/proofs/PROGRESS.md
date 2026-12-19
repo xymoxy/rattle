@@ -48,8 +48,17 @@ Updated: 2026-12-20 (local branch `experiment/arm64-proof`).
   - Extracted verbatim from `rattle/compiler/backend/arm64/src/arm64.rt`: `Width::{bits,bytes,from_bytes}`, `Cond::{code,invert}`, `rd_rn`, `rd_rn_rm`, `rd_rn_imm12`, `mask_signed`, `movz`, `movk`, `movn`, `add_imm`, `add_imm12`, `sub_imm`, `sub_imm12`, `adds_imm`, `subs_imm`, `cmp_imm`, `cmn_imm`, `mov_reg`, `mov_sp`, `add_reg`, `add_sp_reg`, `sub_sp_reg`, `sub_reg`, `subs_reg`, `cmp_reg`, `ubfm64`, `sbfm64`, `uxt`, `sxt`, `mul`, `cset`, `csel`, `ldr_uoff`, `str_uoff`, `ldur`, `stur`, `adr`, `b_rel`, `bl_rel`, `b_cond`, `cbz`, `cbnz`, `br`, `blr`.
   - Verified (`prove_stage2.py all`): `arm64_encoders` theorem PROVED in 1.6 s, typing PASSED in 0.4 s, interface + contracts exported for downstream `buf.rt` proofs.
 
+### Step 3.2: `buf.rt` core emitters & labels (`stage2/buf/`, 19 `CodeBuf` methods) (DONE)
+- **Shared execution lemmas (`stage2/shared/src/StepLemmas.antt`, 19 decls admitted):**
+  - Added general framing (`Frame`, `frame_refl`, `frame_trans`, `frame_weaken`) and single-instruction execution lemmas (`exec_movz`, `exec_movn_zero`, `exec_movk_above`, `exec_add_sub_imm`, `exec_add_sub_sp_reg`, `exec_add_reg_lsl`, `exec_madd`, `exec_mov_reg`, `exec_ubfm_low`, `exec_ldr_uoff`, `exec_str_uoff`, `exec_ldur`, `exec_stur`) over `Rights`-aware `Execs`.
+- **Standard library contracts (`prove_stage2.py`):**
+  - Added cached `global.{interface,contracts}` (1.3 s cold) and `alloc.{interface,contracts}` (4.8 s cold) so verbatim `CodeBuf` methods operate directly on `alloc::vec::Vec<u32>`.
+- **Verbatim `buf.rt` proofs (`stage2/buf/`, 19 methods proved against `RattleArm64`):**
+  - Proved: `new`, `emit`, `byte_len`, `new_label`, `bind`, `b`, `b_cond`, `cbz`, `test`, `cbnz`, `adr_label`, `load_imm`, `add_const`, `sub_const`, `add_index`, `stack_offset`, `forwarded`, `load_at`, `store_at`.
+  - Preconditions surfaced by formal proof: `add_const`/`sub_const` require `rn ≠ X15` when `n >= 2^24`; `add_index` requires `base, index ∉ {X12, X31}`; `store_at` requires `rt ≠ X15` and `base ≠ X15` (since `X15` is address scratch).
+  - Verified (`prove_stage2.py all`): `arm64_access` (1.2 s + 0.4 s), `arm64_encoders` (1.6 s + 0.4 s), `arm64_buf` (1.7 s + 0.4 s) — all PROVED & TYPED, interface + contracts exported.
+
 ## Next
 
-- **Step 3.2:** `buf.rt` core emitters & labels (`load_imm`, `add_const`, `sub_const`, `add_index`, `stack_offset`, `forwarded`, `load_at`, `store_at`, labels & `resolve_labels`).
-- **Step 3.3:** `buf.rt` memory loops (`copy_fixed`, `emit_memcpy_up`, `emit_memmove`, `emit_memset`, `emit_memcmp`).
-- **Step 3.4+:** `emit.rt`, optimizers (`copies.rt`, `promote.rt`), vectors (`emit_vector`), Stage 3 (Linux & macOS).
+- **Step 3.2b & 3.3:** `resolve_labels` and `buf.rt` memory loops (`emit_memcpy_up`, `emit_memmove`, `emit_memset`, `emit_memcmp`, `copy_fixed`).
+- **Step 3.4+:** `emit.rt` (frame & values, assignments & constants, calls & control flow), optimizers (`copies.rt`, `promote.rt`), vectors (`emit_vector`), Stage 3 (Linux & macOS).

@@ -325,6 +325,66 @@ def build_encoders_source(out_rt: Path) -> None:
     out_rt.write_text(source, encoding="utf-8")
 
 
+def build_buf_source(out_rt: Path) -> None:
+    """Build the `.rt` file for proving `buf.rt` core emitters & labels verbatim."""
+    text = (ARM64_SRC / "buf.rt").read_text(encoding="utf-8")
+
+    # Verbatim supporting structs/enums from buf.rt
+    item_key = extract_block(text, r"(?m)^#\[derive\(Clone, Copy, Debug, PartialEq, Eq, Hash\)\]\npub struct ItemKey\b").replace("Debug, ", "").replace(", Hash", "")
+    fixup_kind = extract_block(text, r"(?m)^#\[derive\(Clone, Copy\)\]\npub enum FixupKind\b")
+    fixup = extract_block(text, r"(?m)^#\[derive\(Clone, Copy\)\]\npub struct Fixup\b")
+    branch_kind = extract_block(text, r"(?m)^#\[derive\(Clone, Copy\)\]\nenum BranchKind\b")
+    branch_patch = extract_block(text, r"(?m)^#\[derive\(Clone, Copy\)\]\nstruct BranchPatch\b")
+    code_buf = extract_block(text, r"(?m)^#\[derive\(Drop\)\]\npub struct CodeBuf\b")
+
+    impl_raw = extract_block(text, r"(?m)^impl CodeBuf\b")
+
+    methods: list[tuple[str, str]] = [
+        ("new", "        ensures { result.words ≡ [] × result.labels ≡ [] × result.patches ≡ [] × result.frame ≡ 0 × result.after_label ≡ 0 }"),
+        ("emit", "        ensures { self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches }"),
+        ("byte_len", "        requires { length self.now.words < 2 ^ 62 }\n        ensures { result ≡ length self.now.words * 4 }"),
+        ("new_label", "        ensures { result ≡ length self.old.labels × self.new.labels ≡ self.old.labels ++ [ none ] × self.new.words ≡ self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label }"),
+        ("bind", "        ensures { self.new.words ≡ self.old.words × self.new.after_label ≡ length self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × specs.LabelBound self.old.labels label (length self.old.words) self.new.labels }"),
+        ("b", "        ensures { specs.EmittedBranch self.old self.new label types.BranchKind.B }"),
+        ("b_cond", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Cond cond) }"),
+        ("cbz", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Cbz rt) }"),
+        ("test", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Test nonzero) }"),
+        ("cbnz", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Cbnz rt) }"),
+        ("adr_label", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Adr rd) }"),
+        ("load_imm", "        requires { rd < 31 }\n        ensures { specs.EmitsLoadImm self.old self.new rd val }"),
+        ("add_const", "        requires { rd < 32 × rn < 32 × (rn ≡ 15 → n < 16777216) }\n        ensures { specs.EmitsAddConst self.old self.new rd rn n }"),
+        ("sub_const", "        requires { rd < 32 × rn < 32 × (rn ≡ 15 → n < 16777216) }\n        ensures { specs.EmitsSubConst self.old self.new rd rn n }"),
+        ("add_index", "        requires { base < 31 × index < 31 × (base ≡ 12 → ⊥) × (index ≡ 12 → ⊥) }\n        ensures { specs.EmitsAddIndex self.old self.new base index stride }"),
+        ("stack_offset", "        requires { base < 32 }\n        ensures { specs.StackOffsetOk self.now.frame w base off result }"),
+        ("forwarded", "        requires { rt < 31 }\n        ensures { specs.ForwardedOk self.old self.new store w rt result }"),
+        ("load_at", "        requires { rt < 31 × base < 32 × (base ≡ 15 → ⊥) }\n        ensures { specs.EmitsLoadAt self.old self.new w rt base off }"),
+        ("store_at", "        requires { rt < 32 × (rt ≡ 15 → ⊥) × base < 32 × (base ≡ 15 → ⊥) }\n        ensures { specs.EmitsStoreAt self.old self.new w rt base off }"),
+    ]
+
+    method_blocks = []
+    for name, ctr in methods:
+        raw = extract_block(impl_raw, rf"(?m)^\s+(?:pub )?fn {re.escape(name)}\b")
+        method_blocks.append(attach_contract(raw, ctr))
+
+    source = "\n\n".join([
+        "// Extracted verbatim from rattle/compiler/backend/arm64/src/buf.rt.",
+        "#![total]",
+        '#![targets("x86_64-linux")]',
+        "use alloc::vec::Vec;",
+        "use arm64_encoders::*;",
+        "ghost { from native.List use length };",
+        "ghost { from std.Option use none };",
+        item_key,
+        fixup_kind,
+        fixup,
+        branch_kind,
+        branch_patch,
+        code_buf,
+        "impl CodeBuf {\n" + "\n\n".join(method_blocks) + "\n}",
+    ]) + "\n"
+    out_rt.write_text(source, encoding="utf-8")
+
+
 def prove_crate(
     rattle: Path,
     crate_name: str,
@@ -453,7 +513,7 @@ def main() -> None:
     ap.add_argument("--cache", type=Path, default=Path("/tmp/arm64-stage2-cache"))
     ap.add_argument("-j", "--threads", type=int, default=8)
     ap.add_argument("--only", default=None, help="Prove only functions with this prefix")
-    ap.add_argument("target", nargs="?", default="all", choices=["access", "encoders", "all"])
+    ap.add_argument("target", nargs="?", default="all", choices=["access", "encoders", "buf", "all"])
     args = ap.parse_args()
 
     extra = ["--only", args.only] if args.only else []
@@ -471,13 +531,39 @@ def main() -> None:
             cache, args.threads, extra_args=extra,
         )
 
-    if args.target in ("encoders", "all"):
+    enc_iface: Path | None = None
+    enc_ctr: Path | None = None
+    if args.target in ("encoders", "buf", "all"):
         out_rt = gen / "encoders.rt"
         build_encoders_source(out_rt)
+        enc_only = extra if args.target == "encoders" else []
+        enc_iface = cache / "work/arm64_encoders/arm64_encoders.interface"
+        enc_ctr = cache / "work/arm64_encoders/arm64_encoders.contracts"
+        hashes_file = cache / "arm64_logic.hashes"
+        stale = (
+            not (enc_iface.exists() and enc_ctr.exists())
+            or (hashes_file.exists() and enc_ctr.stat().st_mtime_ns < hashes_file.stat().st_mtime_ns)
+        )
+        if args.target in ("encoders", "all") or stale:
+            enc_iface, enc_ctr = prove_crate(
+                rattle, "arm64_encoders", out_rt,
+                HERE / "encoders/specs", HERE / "encoders/proofs",
+                cache, args.threads,
+                emit_interface_and_contracts=(not enc_only),
+                extra_args=enc_only,
+            )
+
+    if args.target in ("buf", "all"):
+        assert enc_iface is not None and enc_ctr is not None
+        out_rt = gen / "buf.rt"
+        build_buf_source(out_rt)
         prove_crate(
-            rattle, "arm64_encoders", out_rt,
-            HERE / "encoders/specs", HERE / "encoders/proofs",
+            rattle, "arm64_buf", out_rt,
+            HERE / "buf/specs", HERE / "buf/proofs",
             cache, args.threads,
+            need_alloc=True,
+            dep_ifaces=[enc_iface],
+            dep_contracts=[enc_ctr],
             emit_interface_and_contracts=(args.only is None),
             extra_args=extra,
         )

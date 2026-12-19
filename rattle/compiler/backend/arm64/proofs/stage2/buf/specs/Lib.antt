@@ -1,0 +1,172 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Specifications for verbatim `CodeBuf` methods from `rattle/compiler/backend/arm64/src/buf.rt`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Stage2.Exec use Execs
+from Arm64Stage2.StepLemmas use Frame
+from Rattle.arm64_buf.types use BranchKind, BranchPatch, CodeBuf
+from Rattle.arm64_encoders.specs use width_bits, width_bytes
+from Rattle.arm64_encoders.types use Width
+from RattleArm64.Step use Registers, all_read, all_write, read_sp, read_xzr, sp_aligned
+from RattleArm64.Words use from_signed, read_le, trunc, write_le
+from RattleFunction.Processor use Cpu, Rights
+from RattleIntegers.Integer use ℤ
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- Label binding updates `labels[label] = Some(pos)` when `label < len(labels)`, leaving others unchanged.
+abbrev pub LabelBound : List (Option ℕ) → (label pos : ℕ) → List (Option ℕ) → Type 0
+LabelBound old label pos new =
+    (length new ≡ length old)
+    × ((i : ℕ) → i < length old → get_elem? new i ≡ cond (eqb i label) (some (some pos)) (get_elem? old i))
+
+-- Emitting an unresolved branch pushes `NOP` and appends a `BranchPatch` pointing to `word_idx = old len`.
+abbrev pub EmittedBranch : CodeBuf → CodeBuf → (label : ℕ) → BranchKind → Type 0
+EmittedBranch old new label kind =
+    (new.words ≡ old.words ++ [ 0xd503201f ])
+    × (new.patches ≡ old.patches ++ [ record { word_idx = length old.words; label = label; kind = kind } ])
+    × (new.labels ≡ old.labels)
+    × (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+
+-- `load_imm(rd, val)`: appends instructions that set `X[rd] = val` and preserve all other state.
+abbrev pub EmitsLoadImm : CodeBuf → CodeBuf → (rd val : ℕ) → Type 0
+EmitsLoadImm old new rd val =
+    (added : List ℕ)
+    × (new.words ≡ old.words ++ added)
+    × (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+    × Execs added (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x rd ≡ val)
+          × Frame (λ i. eqb i rd) false false false before after)
+
+-- `add_const(rd, rn, n)`: appends instructions that set `reg_sp[rd] = trunc 64 (reg_sp[rn] + n)`.
+abbrev pub EmitsAddConst : CodeBuf → CodeBuf → (rd rn n : ℕ) → Type 0
+EmitsAddConst old new rd rn n =
+    (added : List ℕ)
+    × (new.words ≡ old.words ++ added)
+    × (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+    × Execs added (λ _ _. Unit)
+        (λ before after.
+          (read_sp after.registers rd ≡ trunc 64 (read_sp before.registers rn + n))
+          × Frame (λ i. eqb i rd || eqb i 15) (eqb rd 31) false false before after)
+
+-- `sub_const(rd, rn, n)`: appends instructions that set `reg_sp[rd] = trunc 64 (reg_sp[rn] - n mod 2^64)`.
+abbrev pub EmitsSubConst : CodeBuf → CodeBuf → (rd rn n : ℕ) → Type 0
+EmitsSubConst old new rd rn n =
+    (added : List ℕ)
+    × (new.words ≡ old.words ++ added)
+    × (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+    × Execs added (λ _ _. Unit)
+        (λ before after.
+          (read_sp after.registers rd ≡ trunc 64 (read_sp before.registers rn + (2 ^ 64 - n)))
+          × Frame (λ i. eqb i rd || eqb i 15) (eqb rd 31) false false before after)
+
+-- `add_index(base, index, stride)`: appends instructions computing `X[base] += X[index] * stride (mod 2^64)`.
+abbrev pub EmitsAddIndex : CodeBuf → CodeBuf → (base index stride : ℕ) → Type 0
+EmitsAddIndex old new base index stride =
+    (added : List ℕ)
+    × (new.words ≡ old.words ++ added)
+    × (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+    × Execs added (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x base ≡ trunc 64 (before.registers.x base + before.registers.x index * stride))
+          × Frame (λ i. eqb i base || eqb i 12) false false false before after)
+
+-- Frame invariant: when `frame > 0`, `SP ≡ FP - frame (mod 2^64)` and `SP % 16 ≡ 0`.
+abbrev pub HasFrame : (frame : ℕ) → Registers → Type 0
+HasFrame frame r =
+    (0 < frame → (trunc 64 r.sp ≡ trunc 64 (trunc 64 (r.x 29) + (2 ^ 64 - frame))) × (r.sp % 16 ≡ 0))
+
+-- `stack_offset(w, base, off)`: whenever `Some(scaled)` is returned, `SP + scaled * bytes` equals `FP + off`.
+abbrev pub StackOffsetOk : (frame : ℕ) → Width → (base : ℕ) → ℤ → Option ℕ → Type 0
+StackOffsetOk _ _ _ _ none = Unit
+StackOffsetOk frame w base off (some scaled) =
+    (base ≡ 29)
+    × (0 < frame)
+    × (scaled < 4096)
+    × ((r : Registers) → HasFrame frame r
+        → trunc 64 (read_sp r 31 + scaled * width_bytes w)
+          ≡ trunc 64 (read_sp r base + from_signed 64 off))
+
+-- `forwarded(store, w, rt)`: if true, `old.words` ended with `last` matching `store` above bit 4
+-- (after `after_label`), and the appended words zero-extend `last % 32` into `X[rt]`.
+abbrev pub ForwardedOk : CodeBuf → CodeBuf → (store : ℕ) → Width → (rt : ℕ) → Bool → Type 0
+ForwardedOk old new _ _ _ false = new ≡ old
+ForwardedOk old new store w rt true =
+    (last : ℕ) × (added : List ℕ)
+    × (old.after_label < length old.words)
+    × (get_elem? old.words (length old.words - 1) ≡ some last)
+    × (last - last % 32 ≡ store)
+    × (new.words ≡ old.words ++ added)
+    × (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+    × Execs added (λ _ _. Unit)
+        (λ before after.
+          (read_xzr after.registers rt ≡ trunc (8 * width_bytes w) (read_xzr before.registers (last % 32)))
+          × Frame (λ i. eqb i rt) false false false before after)
+
+-- Effective address for `[base + off]`.
+abbrev pub eff_addr : Registers → (base : ℕ) → ℤ → ℕ
+eff_addr r base off = trunc 64 (read_sp r base + from_signed 64 off)
+
+-- `load_at(w, rt, base, off)`: either forwards a matching preceding stack store, or appends
+-- instructions that load `width_bytes w` bytes from `[base + off]` into `X[rt]`.
+abbrev pub EmitsLoadAt : CodeBuf → CodeBuf → Width → (rt base : ℕ) → ℤ → Type 0
+EmitsLoadAt old new w rt base off =
+    (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+    × (
+      ((added : List ℕ)
+        × (new.words ≡ old.words ++ added)
+        × Execs added
+            (λ rights cpu.
+              HasFrame old.frame cpu.registers
+              × (sp_aligned cpu.registers base ≡ true)
+              × (all_read rights (eff_addr cpu.registers base off) (width_bytes w) ≡ true))
+            (λ before after.
+              (after.registers.x rt ≡ read_le (width_bytes w) before.bytes (eff_addr before.registers base off))
+              × Frame (λ i. eqb i rt || eqb i 15) false false false before after))
+      ⊎
+      ((last : ℕ) × (added : List ℕ)
+        × (old.after_label < length old.words)
+        × (get_elem? old.words (length old.words - 1) ≡ some last)
+        × (new.words ≡ old.words ++ added)
+        × (0 < old.frame)
+        × (base ≡ 29)
+        × ((r : Registers) → HasFrame old.frame r
+            → (mode : RattleArm64.Syntax.AddrMode) × (rn : ℕ)
+              × (RattleArm64.Decode.decode last ≡ some (RattleArm64.Syntax.load_store (RattleArm64.Syntax.decode_atomic_size (width_bits w)) RattleArm64.Syntax.store_m mode rn (last % 32)))
+              × ((RattleArm64.Step.addr_of_mode (width_bytes w) mode r rn).0 ≡ eff_addr r base off))
+        × Execs added (λ _ _. Unit)
+            (λ before after.
+              (read_xzr after.registers rt ≡ trunc (8 * width_bytes w) (read_xzr before.registers (last % 32)))
+              × Frame (λ i. eqb i rt) false false false before after))
+    )
+
+-- `store_at(w, rt, base, off)`: appends instructions storing `rt` to `[base + off]`.
+abbrev pub EmitsStoreAt : CodeBuf → CodeBuf → Width → (rt base : ℕ) → ℤ → Type 0
+EmitsStoreAt old new w rt base off =
+    (added : List ℕ)
+    × (new.words ≡ old.words ++ added)
+    × (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+    × Execs added
+        (λ rights cpu.
+          HasFrame old.frame cpu.registers
+          × (sp_aligned cpu.registers base ≡ true)
+          × (all_write rights (eff_addr cpu.registers base off) (width_bytes w) ≡ true))
+        (λ before after.
+          (after.bytes ≡ write_le (width_bytes w) (trunc (cond (eqb (width_bytes w) 8) 64 32) (read_xzr before.registers rt)) (eff_addr before.registers base off) before.bytes)
+          × Frame (λ i. eqb i 15) false false true before after)

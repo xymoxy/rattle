@@ -1,0 +1,830 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Single-instruction execution & framing lemmas on `RattleArm64` for Stage 2 emitters.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Arm64Stage2.Exec use Execs, exec_one
+from RattleArm64.Decode use decode
+from RattleArm64.Step use
+    Registers, all_read, all_write, exec_instr, read_sp, read_xzr, sp_aligned
+from RattleArm64.Syntax use
+    add_sub_ext, add_sub_imm, add_sub_shift, atomic_size_bytes, bitfield, decode_atomic_size,
+    load_store, load_u, logical_shift, mov_wide, movk, movn, movz, mul_add_sub, op_orr, store_m,
+    ubfm, unscaled_off, unsigned_off
+from RattleArm64.Words use bit_not, lsl, read_le, trunc, uxtx, write_le
+from RattleFunction.Processor use Cpu
+from native.Bits use bit_and-two-pow-sub-one, mul-two-pow-bit_and, two-pow-pos
+from native.Bool use eqb
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, true
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Framing predicate: what registers, SP, flags, and memory a sequence leaves untouched.
+pub record Frame (mod_x : ℕ → Bool) (mod_sp mod_nzcv mod_mem : Bool) (before after : Cpu Registers)
+    : Type 0 where
+  pub other_x : (i : ℕ) → mod_x i ≡ false → after.registers.x i ≡ before.registers.x i
+  pub other_sp : mod_sp ≡ false → after.registers.sp ≡ before.registers.sp
+  pub other_nzcv : mod_nzcv ≡ false → after.registers.nzcv ≡ before.registers.nzcv
+  pub other_mem : mod_mem ≡ false → after.bytes ≡ before.bytes
+  pub other_v : after.registers.v ≡ before.registers.v
+  pub other_fpcr : after.registers.fpcr ≡ before.registers.fpcr
+  pub other_fpsr : after.registers.fpsr ≡ before.registers.fpsr
+  pub other_tpidrro : after.registers.tpidrro ≡ before.registers.tpidrro
+  pub other_excl : after.registers.exclusive ≡ before.registers.exclusive
+
+pub frame_refl : {mx : ℕ → Bool} {ms mn mm : Bool} (cpu : Cpu Registers)
+    → Frame mx ms mn mm cpu cpu
+frame_refl cpu = record {
+  other_x = λ _ _. refl;
+  other_sp = λ _. refl;
+  other_nzcv = λ _. refl;
+  other_mem = λ _. refl;
+  other_v = refl;
+  other_fpcr = refl;
+  other_fpsr = refl;
+  other_tpidrro = refl;
+  other_excl = refl;
+}
+
+pub frame_trans : {mx : ℕ → Bool} {ms mn mm : Bool} {a b c : Cpu Registers}
+    → Frame mx ms mn mm a b → Frame mx ms mn mm b c → Frame mx ms mn mm a c
+frame_trans f1 f2 = record {
+  other_x = λ i h. f2.other_x i h ∙ f1.other_x i h;
+  other_sp = λ h. f2.other_sp h ∙ f1.other_sp h;
+  other_nzcv = λ h. f2.other_nzcv h ∙ f1.other_nzcv h;
+  other_mem = λ h. f2.other_mem h ∙ f1.other_mem h;
+  other_v = f2.other_v ∙ f1.other_v;
+  other_fpcr = f2.other_fpcr ∙ f1.other_fpcr;
+  other_fpsr = f2.other_fpsr ∙ f1.other_fpsr;
+  other_tpidrro = f2.other_tpidrro ∙ f1.other_tpidrro;
+  other_excl = f2.other_excl ∙ f1.other_excl;
+}
+
+pub frame_weaken : {mx1 mx2 : ℕ → Bool} {ms1 ms2 mn1 mn2 mm1 mm2 : Bool} {a b : Cpu Registers}
+    → ((i : ℕ) → mx2 i ≡ false → mx1 i ≡ false)
+    → (ms2 ≡ false → ms1 ≡ false)
+    → (mn2 ≡ false → mn1 ≡ false)
+    → (mm2 ≡ false → mm1 ≡ false)
+    → Frame mx1 ms1 mn1 mm1 a b
+    → Frame mx2 ms2 mn2 mm2 a b
+frame_weaken wx ws wn wm f = record {
+  other_x = λ i h. f.other_x i (wx i h);
+  other_sp = λ h. f.other_sp (ws h);
+  other_nzcv = λ h. f.other_nzcv (wn h);
+  other_mem = λ h. f.other_mem (wm h);
+  other_v = f.other_v;
+  other_fpcr = f.other_fpcr;
+  other_fpsr = f.other_fpsr;
+  other_tpidrro = f.other_tpidrro;
+  other_excl = f.other_excl;
+}
+
+-- ---- Move wide immediates (64-bit)
+
+pub exec_movz : (w rd imm16 hw : ℕ) → rd < 31 → imm16 < 65536 → hw < 4
+    → decode w ≡ some (mov_wide true movz hw imm16 rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x rd ≡ imm16 * 2 ^ (hw * 16))
+          × Frame (λ i. eqb i rd) false false false before after)
+exec_movz w rd imm16 hw hrd himm hhw dec =
+    exec_one w (mov_wide true movz hw imm16 rd) dec refl λ rights cpu _.
+      let r1 = record cpu.registers {
+        pc = trunc 64 (cpu.registers.pc + 4);
+        x = λ i. cond (eqb i rd) (trunc 64 (imm16 * 2 ^ (hw * 16))) (cpu.registers.x i);
+      } in
+      let next = record cpu { registers = r1 } in
+      let hne : eqb rd 31 ≡ false = grind_qf only hrd in
+      let hexec : exec_instr rights (mov_wide true movz hw imm16 rd) cpu ≡ some next =
+        grind_qf only hne in
+      let hlt : imm16 * 2 ^ (hw * 16) < 2 ^ 64 =
+        let hs : (hw ≡ 0) ⊎ (hw ≡ 1) ⊎ (hw ≡ 2) ⊎ (hw ≡ 3) = omega only hhw in
+        elim hs [
+          | inl e0 ↦ subst (λ k. imm16 * 2 ^ (k * 16) < 2 ^ 64) (sym e0) (omega only himm)
+          | inr (inl e1) ↦ subst (λ k. imm16 * 2 ^ (k * 16) < 2 ^ 64) (sym e1) (omega only himm)
+          | inr (inr (inl e2)) ↦ subst (λ k. imm16 * 2 ^ (k * 16) < 2 ^ 64) (sym e2) (omega only himm)
+          | inr (inr (inr e3)) ↦ subst (λ k. imm16 * 2 ^ (k * 16) < 2 ^ 64) (sym e3) (omega only himm)
+        ] in
+      let hval : next.registers.x rd ≡ imm16 * 2 ^ (hw * 16) =
+        grind_qf ∙ mod-eq_of_lt hlt in
+      (next, hexec, refl,
+        (hval, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_v = refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+pub exec_movn_zero : (w rd : ℕ) → rd < 31
+    → decode w ≡ some (mov_wide true movn 0 0 rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x rd ≡ 2 ^ 64 - 1)
+          × Frame (λ i. eqb i rd) false false false before after)
+exec_movn_zero w rd hrd dec =
+    exec_one w (mov_wide true movn 0 0 rd) dec refl λ rights cpu _.
+      let r1 = record cpu.registers {
+        pc = trunc 64 (cpu.registers.pc + 4);
+        x = λ i. cond (eqb i rd) (2 ^ 64 - 1) (cpu.registers.x i);
+      } in
+      let next = record cpu { registers = r1 } in
+      let hne : eqb rd 31 ≡ false = grind_qf only hrd in
+      let hexec : exec_instr rights (mov_wide true movn 0 0 rd) cpu ≡ some next =
+        grind_qf only hne in
+      (next, hexec, refl,
+        (grind_qf, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_v = refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+-- When `old < 2 ^ (hw * 16)`, `MOVK rd, #imm16, LSL #(hw * 16)` simply adds `imm16 * 2 ^ (hw * 16)`!
+movk_above_add : (old imm16 hw : ℕ) → hw < 4 → old < 2 ^ (hw * 16) → imm16 < 65536
+    → trunc 64 (bit_or (bit_and (trunc 64 old) (bit_not 64 (0xffff * 2 ^ (hw * 16)))) (imm16 * 2 ^ (hw * 16)))
+      ≡ old + imm16 * 2 ^ (hw * 16)
+movk_above_add old imm16 hw hhw hold himm =
+    let hs : (hw ≡ 0) ⊎ (hw ≡ 1) ⊎ (hw ≡ 2) ⊎ (hw ≡ 3) = omega only hhw in
+    elim hs [
+      | inl e0 ↦
+          let hold0 : old < 1 = subst (λ k. old < 2 ^ (k * 16)) e0 hold in
+          let hz : old ≡ 0 = omega only hold0 in
+          subst (λ k. trunc 64 (bit_or (bit_and (trunc 64 old) (bit_not 64 (0xffff * 2 ^ (k * 16)))) (imm16 * 2 ^ (k * 16))) ≡ old + imm16 * 2 ^ (k * 16))
+            (sym e0)
+            (subst (λ x. trunc 64 (bit_or (bit_and (trunc 64 x) (bit_not 64 0xffff)) (imm16 * 1)) ≡ x + imm16 * 1)
+              (sym hz)
+              (ap (λ t. trunc 64 (bit_or t (imm16 * 1))) (native.Bits.zero-bit_and (bit_not 64 0xffff))
+               ∙ ap (trunc 64) (native.Bits.zero-bit_or (imm16 * 1))
+               ∙ mod-eq_of_lt {m = 2 ^ 64} (omega only himm)
+               ∙ omega))
+      | inr (inl e1) ↦
+          let hlt : old < 65536 = subst (λ k. old < 2 ^ (k * 16)) e1 hold in
+          let h1 : trunc 64 old ≡ old = mod-eq_of_lt (omega only hlt) in
+          let hmask : bit_not 64 (0xffff * 2 ^ 16) ≡ 0xffffffff0000ffff = refl in
+          let hband : bit_and old 0xffffffff0000ffff ≡ old =
+            let hsplit : 0xffffffff0000ffff ≡ 0xffffffff * 2 ^ 32 + 0xffff = refl in
+            let hor : 0xffffffff0000ffff ≡ bit_or (0xffffffff * 2 ^ 32) 0xffff =
+              hsplit ∙ sym (Arm64Stage2.Bits.bit_or_shift_add 0xffffffff 0xffff 32 omega) in
+            let hhi : bit_and old (0xffffffff * 2 ^ 32) ≡ 0 =
+              native.Bits.bit_and_comm old (0xffffffff * 2 ^ 32)
+              ∙ mul-two-pow-bit_and 32 0xffffffff old (omega only hlt) in
+            let hlo : bit_and old 0xffff ≡ old =
+              bit_and-two-pow-sub-one 16 old ∙ mod-eq_of_lt hlt in
+            ap (bit_and old) hor
+            ∙ native.Bits.bit_and-bit_or_distrib_left old (0xffffffff * 2 ^ 32) 0xffff
+            ∙ ap (λ t. bit_or t (bit_and old 0xffff)) hhi
+            ∙ ap (bit_or 0) hlo
+            ∙ native.Bits.zero-bit_or old in
+          let hbor : bit_or old (imm16 * 65536) ≡ old + imm16 * 65536 =
+            native.Bits.bit_or_comm old (imm16 * 65536)
+            ∙ Arm64Stage2.Bits.bit_or_shift_add imm16 old 16 hlt
+            ∙ omega in
+          subst (λ k. trunc 64 (bit_or (bit_and (trunc 64 old) (bit_not 64 (0xffff * 2 ^ (k * 16)))) (imm16 * 2 ^ (k * 16))) ≡ old + imm16 * 2 ^ (k * 16))
+            (sym e1)
+            (ap (λ x. trunc 64 (bit_or (bit_and x 0xffffffff0000ffff) (imm16 * 65536))) h1
+             ∙ ap (λ y. trunc 64 (bit_or y (imm16 * 65536))) hband
+             ∙ ap (trunc 64) hbor
+             ∙ mod-eq_of_lt (omega only (hlt, himm)))
+      | inr (inr (inl e2)) ↦
+          let hlt : old < 2 ^ 32 = subst (λ k. old < 2 ^ (k * 16)) e2 hold in
+          let h1 : trunc 64 old ≡ old = mod-eq_of_lt (omega only hlt) in
+          let hband : bit_and old 0xffff0000ffffffff ≡ old =
+            let hor : 0xffff0000ffffffff ≡ bit_or (0xffff * 2 ^ 48) 0xffffffff =
+              refl ∙ sym (Arm64Stage2.Bits.bit_or_shift_add 0xffff 0xffffffff 48 omega) in
+            let hhi : bit_and old (0xffff * 2 ^ 48) ≡ 0 =
+              native.Bits.bit_and_comm old (0xffff * 2 ^ 48)
+              ∙ mul-two-pow-bit_and 48 0xffff old (omega only hlt) in
+            let hlo : bit_and old 0xffffffff ≡ old =
+              bit_and-two-pow-sub-one 32 old ∙ mod-eq_of_lt hlt in
+            ap (bit_and old) hor
+            ∙ native.Bits.bit_and-bit_or_distrib_left old (0xffff * 2 ^ 48) 0xffffffff
+            ∙ ap (λ t. bit_or t (bit_and old 0xffffffff)) hhi
+            ∙ ap (bit_or 0) hlo
+            ∙ native.Bits.zero-bit_or old in
+          let hbor : bit_or old (imm16 * 2 ^ 32) ≡ old + imm16 * 2 ^ 32 =
+            native.Bits.bit_or_comm old (imm16 * 2 ^ 32)
+            ∙ Arm64Stage2.Bits.bit_or_shift_add imm16 old 32 hlt
+            ∙ omega in
+          subst (λ k. trunc 64 (bit_or (bit_and (trunc 64 old) (bit_not 64 (0xffff * 2 ^ (k * 16)))) (imm16 * 2 ^ (k * 16))) ≡ old + imm16 * 2 ^ (k * 16))
+            (sym e2)
+            (ap (λ x. trunc 64 (bit_or (bit_and x 0xffff0000ffffffff) (imm16 * 2 ^ 32))) h1
+             ∙ ap (λ y. trunc 64 (bit_or y (imm16 * 2 ^ 32))) hband
+             ∙ ap (trunc 64) hbor
+             ∙ mod-eq_of_lt (omega only (hlt, himm)))
+      | inr (inr (inr e3)) ↦
+          let hlt : old < 2 ^ 48 = subst (λ k. old < 2 ^ (k * 16)) e3 hold in
+          let h1 : trunc 64 old ≡ old = mod-eq_of_lt (omega only hlt) in
+          let hband : bit_and old (2 ^ 48 - 1) ≡ old =
+            bit_and-two-pow-sub-one 48 old ∙ mod-eq_of_lt hlt in
+          let hbor : bit_or old (imm16 * 2 ^ 48) ≡ old + imm16 * 2 ^ 48 =
+            native.Bits.bit_or_comm old (imm16 * 2 ^ 48)
+            ∙ Arm64Stage2.Bits.bit_or_shift_add imm16 old 48 hlt
+            ∙ omega in
+          subst (λ k. trunc 64 (bit_or (bit_and (trunc 64 old) (bit_not 64 (0xffff * 2 ^ (k * 16)))) (imm16 * 2 ^ (k * 16))) ≡ old + imm16 * 2 ^ (k * 16))
+            (sym e3)
+            (ap (λ x. trunc 64 (bit_or (bit_and x (2 ^ 48 - 1)) (imm16 * 2 ^ 48))) h1
+             ∙ ap (λ y. trunc 64 (bit_or y (imm16 * 2 ^ 48))) hband
+             ∙ ap (trunc 64) hbor
+             ∙ mod-eq_of_lt (omega only (hlt, himm)))
+    ]
+
+pub exec_movk_above : (w rd imm16 hw : ℕ) → rd < 31 → imm16 < 65536 → hw < 4
+    → decode w ≡ some (mov_wide true movk hw imm16 rd)
+    → Execs [ w ] (λ _ cpu. cpu.registers.x rd < 2 ^ (hw * 16))
+        (λ before after.
+          (after.registers.x rd ≡ before.registers.x rd + imm16 * 2 ^ (hw * 16))
+          × Frame (λ i. eqb i rd) false false false before after)
+exec_movk_above w rd imm16 hw hrd himm hhw dec =
+    exec_one w (mov_wide true movk hw imm16 rd) dec refl λ rights cpu hold.
+      let val = trunc 64 (bit_or (bit_and (trunc 64 (cpu.registers.x rd)) (bit_not 64 (0xffff * 2 ^ (hw * 16)))) (imm16 * 2 ^ (hw * 16))) in
+      let r1 = record cpu.registers {
+        pc = trunc 64 (cpu.registers.pc + 4);
+        x = λ i. cond (eqb i rd) val (cpu.registers.x i);
+      } in
+      let next = record cpu { registers = r1 } in
+      let hne : eqb rd 31 ≡ false = grind_qf only hrd in
+      let hexec : exec_instr rights (mov_wide true movk hw imm16 rd) cpu ≡ some next =
+        grind_qf only hne in
+      let hval : next.registers.x rd ≡ cpu.registers.x rd + imm16 * 2 ^ (hw * 16) =
+        grind_qf ∙ movk_above_add (cpu.registers.x rd) imm16 hw hhw hold himm in
+      (next, hexec, refl,
+        (hval, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_v = refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+-- ---- Add / Sub immediate (64-bit, works with SP!)
+
+pub exec_add_sub_imm : (w sub shift rd rn imm12 : ℕ) → sub < 2 → shift < 2
+    → rd < 32 → rn < 32 → imm12 < 4096
+    → decode w ≡ some (add_sub_imm 1 sub 0 shift imm12 rn rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          let delta = cond (eqb shift 1) (imm12 * 4096) imm12 in
+          let expected = cond (eqb sub 1)
+              (trunc 64 (read_sp before.registers rn + (2 ^ 64 - delta)))
+              (trunc 64 (read_sp before.registers rn + delta)) in
+          (read_sp after.registers rd ≡ expected)
+          × Frame (λ i. eqb i rd) (eqb rd 31) false false before after)
+exec_add_sub_imm w sub shift rd rn imm12 hsub hsh hrd hrn himm dec =
+    exec_one w (add_sub_imm 1 sub 0 shift imm12 rn rd) dec refl λ rights cpu _.
+      let delta = cond (eqb shift 1) (imm12 * 4096) imm12 in
+      let expected = cond (eqb sub 1)
+          (trunc 64 (read_sp cpu.registers rn + (2 ^ 64 - delta)))
+          (trunc 64 (read_sp cpu.registers rn + delta)) in
+      let hdelta : delta < 2 ^ 64 = grind_qf only (hsh, himm) in
+      let r1 = RattleArm64.Step.advance (RattleArm64.Step.write_sp true rd expected cpu.registers) in
+      let next = record cpu { registers = r1 } in
+      let ha_lt : read_sp cpu.registers rn < 2 ^ 64 =
+        grind_qf only (mod-lt cpu.registers.sp (two-pow-pos 64), mod-lt (cpu.registers.x rn) (two-pow-pos 64)) in
+      let ha_mod : trunc 64 (read_sp cpu.registers rn) ≡ read_sp cpu.registers rn = mod-eq_of_lt ha_lt in
+      let hres_eq :
+          (cond (eqb sub 1)
+            (RattleArm64.Words.sub_with_borrow 64 (trunc 64 (read_sp cpu.registers rn)) delta true)
+            (RattleArm64.Words.add_with_carry 64 (trunc 64 (read_sp cpu.registers rn)) delta false)).0
+          ≡ expected =
+        let h_sub : (sub ≡ 0) ⊎ (sub ≡ 1) = omega only hsub in
+        elim h_sub [
+          | inl e0 ↦ grind_qf only (e0, ha_lt, ha_mod, hdelta)
+          | inr e1 ↦ grind_qf only (e1, ha_lt, ha_mod, hdelta)
+        ] in
+      let hexec : exec_instr rights (add_sub_imm 1 sub 0 shift imm12 rn rd) cpu ≡ some next =
+        let h_sub : (sub ≡ 0) ⊎ (sub ≡ 1) = omega only hsub in
+        let hstep : exec_instr rights (add_sub_imm 1 sub 0 shift imm12 rn rd) cpu
+            ≡ some (record cpu {
+                registers = RattleArm64.Step.advance
+                  (RattleArm64.Step.write_sp true rd
+                    (cond (eqb sub 1)
+                      (RattleArm64.Words.sub_with_borrow 64 (trunc 64 (read_sp cpu.registers rn)) delta true)
+                      (RattleArm64.Words.add_with_carry 64 (trunc 64 (read_sp cpu.registers rn)) delta false)).0
+                    cpu.registers);
+              }) =
+          elim h_sub [ | inl e0 ↦ grind_qf only e0 | inr e1 ↦ grind_qf only e1 ] in
+        hstep ∙ ap (λ v. some (record cpu { registers = RattleArm64.Step.advance (RattleArm64.Step.write_sp true rd v cpu.registers) })) hres_eq in
+      let hread : read_sp next.registers rd ≡ expected =
+        let hexp_lt : expected < 2 ^ 64 =
+          let h_sub : (sub ≡ 0) ⊎ (sub ≡ 1) = omega only hsub in
+          elim h_sub [
+            | inl e0 ↦ subst (λ s. cond (eqb s 1) (trunc 64 (read_sp cpu.registers rn + (2 ^ 64 - delta))) (trunc 64 (read_sp cpu.registers rn + delta)) < 2 ^ 64) (sym e0) (mod-lt _ (two-pow-pos 64))
+            | inr e1 ↦ subst (λ s. cond (eqb s 1) (trunc 64 (read_sp cpu.registers rn + (2 ^ 64 - delta))) (trunc 64 (read_sp cpu.registers rn + delta)) < 2 ^ 64) (sym e1) (mod-lt _ (two-pow-pos 64))
+          ] in
+        grind_qf only (mod-eq_of_lt hexp_lt) in
+      (next, hexec, grind_qf,
+        (hread, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_sp = λ hsp. grind_qf only hsp;
+          other_nzcv = λ _. grind_qf;
+          other_mem = λ _. refl;
+          other_v = grind_qf;
+          other_fpcr = grind_qf;
+          other_fpsr = grind_qf;
+          other_tpidrro = grind_qf;
+          other_excl = grind_qf;
+        }))
+
+-- ---- Add / Sub SP extended register (`add_sp_reg` / `sub_sp_reg`)
+
+pub exec_add_sub_sp_reg : (w : ℕ) (is_sub : Bool) (rd rn rm : ℕ)
+    → rd < 32 → rn < 32 → rm < 32
+    → decode w ≡ some (add_sub_ext true is_sub false rm uxtx 0 rn rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          let b = read_xzr before.registers rm in
+          let expected = cond is_sub
+              (trunc 64 (read_sp before.registers rn + (2 ^ 64 - b)))
+              (trunc 64 (read_sp before.registers rn + b)) in
+          (read_sp after.registers rd ≡ expected)
+          × Frame (λ i. eqb i rd) (eqb rd 31) false false before after)
+exec_add_sub_sp_reg w is_sub rd rn rm hrd hrn hrm dec =
+    exec_one w (add_sub_ext true is_sub false rm uxtx 0 rn rd) dec refl λ rights cpu _.
+      let b = read_xzr cpu.registers rm in
+      let expected = cond is_sub
+          (trunc 64 (read_sp cpu.registers rn + (2 ^ 64 - b)))
+          (trunc 64 (read_sp cpu.registers rn + b)) in
+      let r1 = RattleArm64.Step.advance (RattleArm64.Step.write_sp true rd expected cpu.registers) in
+      let next = record cpu { registers = r1 } in
+      let ha_lt : read_sp cpu.registers rn < 2 ^ 64 =
+        grind_qf only (mod-lt cpu.registers.sp (two-pow-pos 64), mod-lt (cpu.registers.x rn) (two-pow-pos 64)) in
+      let hb_lt : b < 2 ^ 64 =
+        grind_qf only (mod-lt (cpu.registers.x rm) (two-pow-pos 64)) in
+      let ha_mod : trunc 64 (read_sp cpu.registers rn) ≡ read_sp cpu.registers rn = mod-eq_of_lt ha_lt in
+      let hres_eq :
+          (cond is_sub
+            (RattleArm64.Words.sub_with_borrow 64 (trunc 64 (read_sp cpu.registers rn)) (RattleArm64.Words.extend_reg 64 uxtx b 0) true)
+            (RattleArm64.Words.add_with_carry 64 (trunc 64 (read_sp cpu.registers rn)) (RattleArm64.Words.extend_reg 64 uxtx b 0) false)).0
+          ≡ expected =
+        elim is_sub as (λ s. (cond s (RattleArm64.Words.sub_with_borrow 64 (trunc 64 (read_sp cpu.registers rn)) (RattleArm64.Words.extend_reg 64 uxtx b 0) true) (RattleArm64.Words.add_with_carry 64 (trunc 64 (read_sp cpu.registers rn)) (RattleArm64.Words.extend_reg 64 uxtx b 0) false)).0 ≡ cond s (trunc 64 (read_sp cpu.registers rn + (2 ^ 64 - b))) (trunc 64 (read_sp cpu.registers rn + b))) [
+          | false ↦ grind_qf only (ha_lt, ha_mod, hb_lt)
+          | true ↦ grind_qf only (ha_lt, ha_mod, hb_lt)
+        ] in
+      let hexec : exec_instr rights (add_sub_ext true is_sub false rm uxtx 0 rn rd) cpu ≡ some next =
+        let hstep : exec_instr rights (add_sub_ext true is_sub false rm uxtx 0 rn rd) cpu
+            ≡ some (record cpu {
+                registers = RattleArm64.Step.advance
+                  (RattleArm64.Step.write_sp true rd
+                    (cond is_sub
+                      (RattleArm64.Words.sub_with_borrow 64 (trunc 64 (read_sp cpu.registers rn)) (RattleArm64.Words.extend_reg 64 uxtx b 0) true)
+                      (RattleArm64.Words.add_with_carry 64 (trunc 64 (read_sp cpu.registers rn)) (RattleArm64.Words.extend_reg 64 uxtx b 0) false)).0
+                    cpu.registers);
+              }) =
+          elim is_sub as (λ s. exec_instr rights (add_sub_ext true s false rm uxtx 0 rn rd) cpu ≡ some (record cpu { registers = RattleArm64.Step.advance (RattleArm64.Step.write_sp true rd (cond s (RattleArm64.Words.sub_with_borrow 64 (trunc 64 (read_sp cpu.registers rn)) (RattleArm64.Words.extend_reg 64 uxtx b 0) true) (RattleArm64.Words.add_with_carry 64 (trunc 64 (read_sp cpu.registers rn)) (RattleArm64.Words.extend_reg 64 uxtx b 0) false)).0 cpu.registers) })) [
+            | false ↦ refl
+            | true ↦ refl
+          ] in
+        hstep ∙ ap (λ v. some (record cpu { registers = RattleArm64.Step.advance (RattleArm64.Step.write_sp true rd v cpu.registers) })) hres_eq in
+      let hread : read_sp next.registers rd ≡ expected =
+        let hexp_lt : expected < 2 ^ 64 =
+          elim is_sub as (λ s. cond s (trunc 64 (read_sp cpu.registers rn + (2 ^ 64 - b))) (trunc 64 (read_sp cpu.registers rn + b)) < 2 ^ 64) [
+            | false ↦ mod-lt _ (two-pow-pos 64)
+            | true ↦ mod-lt _ (two-pow-pos 64)
+          ] in
+        grind_qf only (mod-eq_of_lt hexp_lt) in
+      (next, hexec, grind_qf,
+        (hread, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_sp = λ hsp. grind_qf only hsp;
+          other_nzcv = λ _. grind_qf;
+          other_mem = λ _. refl;
+          other_v = grind_qf;
+          other_fpcr = grind_qf;
+          other_fpsr = grind_qf;
+          other_tpidrro = grind_qf;
+          other_excl = grind_qf;
+        }))
+
+-- ---- Shifted ADD and MADD (for `add_index`)
+
+pub exec_add_reg_lsl : (w rd rn rm shift : ℕ) → rd < 31 → rn < 31 → rm < 31 → shift < 64
+    → decode w ≡ some (add_sub_shift true false false lsl rm shift rn rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x rd ≡ trunc 64 (before.registers.x rn + before.registers.x rm * 2 ^ shift))
+          × Frame (λ i. eqb i rd) false false false before after)
+exec_add_reg_lsl w rd rn rm sh hrd hrn hrm hsh dec =
+    exec_one w (add_sub_shift true false false lsl rm sh rn rd) dec refl λ rights cpu _.
+      let expected = trunc 64 (cpu.registers.x rn + cpu.registers.x rm * 2 ^ sh) in
+      let r1 = record cpu.registers {
+        pc = trunc 64 (cpu.registers.pc + 4);
+        x = λ i. cond (eqb i rd) expected (cpu.registers.x i);
+      } in
+      let next = record cpu { registers = r1 } in
+      let hne_d : eqb rd 31 ≡ false = grind_qf only hrd in
+      let hne_n : eqb rn 31 ≡ false = grind_qf only hrn in
+      let hne_m : eqb rm 31 ≡ false = grind_qf only hrm in
+      let hsh_mod : sh % 64 ≡ sh = mod-eq_of_lt hsh in
+      let hres : trunc 64 (trunc 64 (cpu.registers.x rn) + trunc 64 (trunc 64 (cpu.registers.x rm) * 2 ^ sh) + 0) ≡ expected =
+        let a = cpu.registers.x rn in
+        let b = cpu.registers.x rm in
+        let p = 2 ^ sh in
+        let h1 : (b % 2 ^ 64 * p) % 2 ^ 64 ≡ (b * p) % 2 ^ 64 =
+          let q = b / 2 ^ 64 in
+          let r = b % 2 ^ 64 in
+          let hb : b ≡ r + 2 ^ 64 * q = grind only (native.Nat.div-add-mod b (2 ^ 64)) in
+          let hbp : b * p ≡ r * p + 2 ^ 64 * (q * p) = grind only hb in
+          sym (ap (λ t. t % 2 ^ 64) hbp ∙ native.Nat.add-mul-mod_self_left (r * p) (2 ^ 64) (q * p)) in
+        ap (λ x. (a % 2 ^ 64 + x + 0) % 2 ^ 64) h1 ∙ grind_qf in
+      let hexec : exec_instr rights (add_sub_shift true false false lsl rm sh rn rd) cpu ≡ some next =
+        let hstep : exec_instr rights (add_sub_shift true false false lsl rm sh rn rd) cpu
+            ≡ some (record cpu {
+                registers = record cpu.registers {
+                  pc = trunc 64 (cpu.registers.pc + 4);
+                  x = λ i. cond (eqb i rd)
+                    (trunc 64 (trunc 64 (cpu.registers.x rn) + trunc 64 (trunc 64 (cpu.registers.x rm) * 2 ^ (sh % 64)) + 0))
+                    (cpu.registers.x i);
+                };
+              }) = grind_qf only (hne_d, hne_n, hne_m) in
+        hstep
+        ∙ ap (λ e. some (record cpu { registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4); x = λ i. cond (eqb i rd) (trunc 64 (trunc 64 (cpu.registers.x rn) + trunc 64 (trunc 64 (cpu.registers.x rm) * 2 ^ e) + 0)) (cpu.registers.x i) } })) hsh_mod
+        ∙ ap (λ v. some (record cpu { registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4); x = λ i. cond (eqb i rd) v (cpu.registers.x i) } })) hres in
+      (next, hexec, refl,
+        (grind_qf, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_v = refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+pub exec_madd : (w rd rn rm ra : ℕ) → rd < 31 → rn < 31 → rm < 31 → ra < 31
+    → decode w ≡ some (mul_add_sub true false rm ra rn rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x rd ≡ trunc 64 (before.registers.x ra + before.registers.x rn * before.registers.x rm))
+          × Frame (λ i. eqb i rd) false false false before after)
+exec_madd w rd rn rm ra hrd hrn hrm hra dec =
+    exec_one w (mul_add_sub true false rm ra rn rd) dec refl λ rights cpu _.
+      let expected = trunc 64 (cpu.registers.x ra + cpu.registers.x rn * cpu.registers.x rm) in
+      let r1 = record cpu.registers {
+        pc = trunc 64 (cpu.registers.pc + 4);
+        x = λ i. cond (eqb i rd) expected (cpu.registers.x i);
+      } in
+      let next = record cpu { registers = r1 } in
+      let hne_d : eqb rd 31 ≡ false = grind_qf only hrd in
+      let hne_n : eqb rn 31 ≡ false = grind_qf only hrn in
+      let hne_m : eqb rm 31 ≡ false = grind_qf only hrm in
+      let hne_a : eqb ra 31 ≡ false = grind_qf only hra in
+      let hres : trunc 64 (trunc 64 (cpu.registers.x ra) + trunc 64 (cpu.registers.x rn) * trunc 64 (cpu.registers.x rm)) ≡ expected =
+        let a = cpu.registers.x ra in
+        let b = cpu.registers.x rn in
+        let c = cpu.registers.x rm in
+        let h1 : (b % 2 ^ 64 * (c % 2 ^ 64)) % 2 ^ 64 ≡ (b * c) % 2 ^ 64 =
+          let qb = b / 2 ^ 64 in let rb = b % 2 ^ 64 in
+          let qc = c / 2 ^ 64 in let rc = c % 2 ^ 64 in
+          let hb : b ≡ rb + 2 ^ 64 * qb = grind only (native.Nat.div-add-mod b (2 ^ 64)) in
+          let hc : c ≡ rc + 2 ^ 64 * qc = grind only (native.Nat.div-add-mod c (2 ^ 64)) in
+          let hbc : b * c ≡ rb * rc + 2 ^ 64 * (rb * qc + qb * rc + 2 ^ 64 * qb * qc) = grind only (hb, hc) in
+          sym (ap (λ t. t % 2 ^ 64) hbc ∙ native.Nat.add-mul-mod_self_left (rb * rc) (2 ^ 64) (rb * qc + qb * rc + 2 ^ 64 * qb * qc)) in
+        let h2 : (a % 2 ^ 64 + (b % 2 ^ 64 * (c % 2 ^ 64))) % 2 ^ 64 ≡ (a % 2 ^ 64 + (b % 2 ^ 64 * (c % 2 ^ 64)) % 2 ^ 64) % 2 ^ 64 =
+          grind_qf in
+        h2 ∙ ap (λ x. (a % 2 ^ 64 + x) % 2 ^ 64) h1 ∙ grind_qf in
+      let hexec : exec_instr rights (mul_add_sub true false rm ra rn rd) cpu ≡ some next =
+        let hstep : exec_instr rights (mul_add_sub true false rm ra rn rd) cpu
+            ≡ some (record cpu {
+                registers = record cpu.registers {
+                  pc = trunc 64 (cpu.registers.pc + 4);
+                  x = λ i. cond (eqb i rd)
+                    (trunc 64 (trunc 64 (cpu.registers.x ra) + trunc 64 (cpu.registers.x rn) * trunc 64 (cpu.registers.x rm)))
+                    (cpu.registers.x i);
+                };
+              }) = grind_qf only (hne_d, hne_n, hne_m, hne_a) in
+        hstep ∙ ap (λ v. some (record cpu { registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4); x = λ i. cond (eqb i rd) v (cpu.registers.x i) } })) hres in
+      (next, hexec, refl,
+        (grind_qf, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_v = refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+-- ---- Move register & Zero-extend (`mov_reg`, `ubfm64` for `uxt`)
+
+pub exec_mov_reg : (w rd rm : ℕ) → rd < 31 → rm < 32
+    → decode w ≡ some (logical_shift true op_orr false lsl rm 0 31 rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x rd ≡ read_xzr before.registers rm)
+          × Frame (λ i. eqb i rd) false false false before after)
+exec_mov_reg w rd rm hrd hrm dec =
+    exec_one w (logical_shift true op_orr false lsl rm 0 31 rd) dec refl λ rights cpu _.
+      let expected = read_xzr cpu.registers rm in
+      let r1 = record cpu.registers {
+        pc = trunc 64 (cpu.registers.pc + 4);
+        x = λ i. cond (eqb i rd) expected (cpu.registers.x i);
+      } in
+      let next = record cpu { registers = r1 } in
+      let hne : eqb rd 31 ≡ false = grind_qf only hrd in
+      let hexp_lt : expected < 2 ^ 64 =
+        grind_qf only (mod-lt (cpu.registers.x rm) (two-pow-pos 64)) in
+      let hbit : trunc 64 (bit_or 0 (trunc 64 (trunc 64 expected * 1))) ≡ expected =
+        ap (λ v. trunc 64 (bit_or 0 v)) (grind_qf only (mod-eq_of_lt hexp_lt))
+        ∙ ap (trunc 64) (native.Bits.zero-bit_or expected)
+        ∙ mod-eq_of_lt hexp_lt in
+      let hexec : exec_instr rights (logical_shift true op_orr false lsl rm 0 31 rd) cpu ≡ some next =
+        let hstep : exec_instr rights (logical_shift true op_orr false lsl rm 0 31 rd) cpu
+            ≡ some (record cpu {
+                registers = record cpu.registers {
+                  pc = trunc 64 (cpu.registers.pc + 4);
+                  x = λ i. cond (eqb i rd) (trunc 64 (bit_or 0 (trunc 64 (trunc 64 expected * 1)))) (cpu.registers.x i);
+                };
+              }) = grind_qf only hne in
+        hstep ∙ ap (λ v. some (record cpu { registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4); x = λ i. cond (eqb i rd) v (cpu.registers.x i) } })) hbit in
+      (next, hexec, refl,
+        (grind_qf, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_v = refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+pub exec_ubfm_low : (w rd rn imms : ℕ) → rd < 31 → rn < 32 → imms < 64
+    → decode w ≡ some (bitfield true ubfm 0 imms rn rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x rd ≡ trunc (suc imms) (read_xzr before.registers rn))
+          × Frame (λ i. eqb i rd) false false false before after)
+exec_ubfm_low w rd rn imms hrd hrn his dec =
+    exec_one w (bitfield true ubfm 0 imms rn rd) dec refl λ rights cpu _.
+      let expected = trunc (suc imms) (read_xzr cpu.registers rn) in
+      let r1 = record cpu.registers {
+        pc = trunc 64 (cpu.registers.pc + 4);
+        x = λ i. cond (eqb i rd) expected (cpu.registers.x i);
+      } in
+      let next = record cpu { registers = r1 } in
+      let hne : eqb rd 31 ≡ false = grind_qf only hrd in
+      let hs_mod : imms % 64 ≡ imms = mod-eq_of_lt his in
+      let hsrc_lt : read_xzr cpu.registers rn < 2 ^ 64 =
+        grind_qf only (mod-lt (cpu.registers.x rn) (two-pow-pos 64)) in
+      let hexp_lt : expected < 2 ^ 64 =
+        omega only (mod-lt (read_xzr cpu.registers rn) (two-pow-pos (suc imms)),
+          native.Bits.two-pow-le-two-pow (suc imms) 64 (omega only his)) in
+      let hres : trunc 64 (trunc 64 ((trunc 64 (read_xzr cpu.registers rn) / 1) % 2 ^ suc (imms - 0))) ≡ expected =
+        ap (λ x. trunc 64 (trunc 64 ((x / 1) % 2 ^ suc (imms - 0)))) (mod-eq_of_lt hsrc_lt)
+        ∙ ap (λ y. trunc 64 (trunc 64 y)) (grind_qf)
+        ∙ ap (trunc 64) (mod-eq_of_lt hexp_lt)
+        ∙ mod-eq_of_lt hexp_lt in
+      let hexec : exec_instr rights (bitfield true ubfm 0 imms rn rd) cpu ≡ some next =
+        let hstep : exec_instr rights (bitfield true ubfm 0 imms rn rd) cpu
+            ≡ some (record cpu {
+                registers = record cpu.registers {
+                  pc = trunc 64 (cpu.registers.pc + 4);
+                  x = λ i. cond (eqb i rd) (trunc 64 (trunc 64 ((trunc 64 (read_xzr cpu.registers rn) / 1) % 2 ^ suc (imms % 64 - 0)))) (cpu.registers.x i);
+                };
+              }) = grind_qf only hne in
+        hstep
+        ∙ ap (λ s. some (record cpu { registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4); x = λ i. cond (eqb i rd) (trunc 64 (trunc 64 ((trunc 64 (read_xzr cpu.registers rn) / 1) % 2 ^ suc (s - 0)))) (cpu.registers.x i) } })) hs_mod
+        ∙ ap (λ v. some (record cpu { registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4); x = λ i. cond (eqb i rd) v (cpu.registers.x i) } })) hres in
+      (next, hexec, refl,
+        (grind_qf, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_v = refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+-- ---- Loads and Stores (`ldr_uoff`, `str_uoff`, `ldur`, `stur`)
+
+read_le_lt : (n : ℕ) (bytes : ℕ → ℕ) (ea : ℕ) → read_le n bytes ea < 2 ^ (8 * n)
+read_le_lt zero bytes ea = omega
+read_le_lt (suc n) bytes ea =
+    let ih = read_le_lt n bytes (suc ea) in
+    let h1 : bytes ea % 256 < 256 = mod-lt (bytes ea) omega in
+    let he : 8 * suc n ≡ 8 + 8 * n = omega in
+    let hpow : 2 ^ (8 * suc n) ≡ 256 * 2 ^ (8 * n) =
+      ap (λ e. 2 ^ e) he ∙ native.Nat.pow-add 2 8 (8 * n) in
+    omega only (ih, h1, hpow)
+
+pub exec_ldr_uoff : (w sz rt rn imm12 : ℕ) → sz < 4 → rt < 31 → rn < 32
+    → decode w ≡ some (load_store (decode_atomic_size sz) load_u (unsigned_off imm12) rn rt)
+    → Execs [ w ]
+        (λ rights cpu.
+          let nbytes = atomic_size_bytes (decode_atomic_size sz) in
+          let ea = trunc 64 (read_sp cpu.registers rn + imm12 * nbytes) in
+          (sp_aligned cpu.registers rn ≡ true) × (all_read rights ea nbytes ≡ true))
+        (λ before after.
+          let nbytes = atomic_size_bytes (decode_atomic_size sz) in
+          let ea = trunc 64 (read_sp before.registers rn + imm12 * nbytes) in
+          (after.registers.x rt ≡ read_le nbytes before.bytes ea)
+          × Frame (λ i. eqb i rt) false false false before after)
+exec_ldr_uoff w sz rt rn imm12 hsz hrt hrn dec =
+    exec_one w (load_store (decode_atomic_size sz) load_u (unsigned_off imm12) rn rt) dec refl
+      λ rights cpu (hsp, hrd_ok).
+        let nbytes = atomic_size_bytes (decode_atomic_size sz) in
+        let ea = trunc 64 (read_sp cpu.registers rn + imm12 * nbytes) in
+        let val = read_le nbytes cpu.bytes ea in
+        let r1 = record cpu.registers {
+          pc = trunc 64 (cpu.registers.pc + 4);
+          x = λ i. cond (eqb i rt) val (cpu.registers.x i);
+        } in
+        let next = record cpu { registers = r1 } in
+        let hne : eqb rt 31 ≡ false = grind_qf only hrt in
+        let hval_mod : trunc (cond (eqb nbytes 8) 64 32) val ≡ val =
+          let hs : (sz ≡ 0) ⊎ (sz ≡ 1) ⊎ (sz ≡ 2) ⊎ (sz ≡ 3) = omega only hsz in
+          elim hs [
+            | inl e0 ↦
+                let hlt : read_le 1 cpu.bytes ea < 2 ^ 32 = omega only (read_le_lt 1 cpu.bytes ea) in
+                subst (λ s. trunc (cond (eqb (atomic_size_bytes (decode_atomic_size s)) 8) 64 32) (read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes (trunc 64 (read_sp cpu.registers rn + imm12 * atomic_size_bytes (decode_atomic_size s)))) ≡ read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes (trunc 64 (read_sp cpu.registers rn + imm12 * atomic_size_bytes (decode_atomic_size s)))) (sym e0) (mod-eq_of_lt (subst (λ a. read_le 1 cpu.bytes a < 2 ^ 32) (ap (λ s. trunc 64 (read_sp cpu.registers rn + imm12 * atomic_size_bytes (decode_atomic_size s))) e0) hlt))
+            | inr (inl e1) ↦
+                let hlt : read_le 2 cpu.bytes ea < 2 ^ 32 = omega only (read_le_lt 2 cpu.bytes ea) in
+                subst (λ s. trunc (cond (eqb (atomic_size_bytes (decode_atomic_size s)) 8) 64 32) (read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes (trunc 64 (read_sp cpu.registers rn + imm12 * atomic_size_bytes (decode_atomic_size s)))) ≡ read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes (trunc 64 (read_sp cpu.registers rn + imm12 * atomic_size_bytes (decode_atomic_size s)))) (sym e1) (mod-eq_of_lt (subst (λ a. read_le 2 cpu.bytes a < 2 ^ 32) (ap (λ s. trunc 64 (read_sp cpu.registers rn + imm12 * atomic_size_bytes (decode_atomic_size s))) e1) hlt))
+            | inr (inr (inl e2)) ↦
+                let hlt : read_le 4 cpu.bytes ea < 2 ^ 32 = omega only (read_le_lt 4 cpu.bytes ea) in
+                subst (λ s. trunc (cond (eqb (atomic_size_bytes (decode_atomic_size s)) 8) 64 32) (read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes (trunc 64 (read_sp cpu.registers rn + imm12 * atomic_size_bytes (decode_atomic_size s)))) ≡ read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes (trunc 64 (read_sp cpu.registers rn + imm12 * atomic_size_bytes (decode_atomic_size s)))) (sym e2) (mod-eq_of_lt (subst (λ a. read_le 4 cpu.bytes a < 2 ^ 32) (ap (λ s. trunc 64 (read_sp cpu.registers rn + imm12 * atomic_size_bytes (decode_atomic_size s))) e2) hlt))
+            | inr (inr (inr e3)) ↦
+                let hlt : read_le 8 cpu.bytes ea < 2 ^ 64 = omega only (read_le_lt 8 cpu.bytes ea) in
+                subst (λ s. trunc (cond (eqb (atomic_size_bytes (decode_atomic_size s)) 8) 64 32) (read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes (trunc 64 (read_sp cpu.registers rn + imm12 * atomic_size_bytes (decode_atomic_size s)))) ≡ read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes (trunc 64 (read_sp cpu.registers rn + imm12 * atomic_size_bytes (decode_atomic_size s)))) (sym e3) (mod-eq_of_lt (subst (λ a. read_le 8 cpu.bytes a < 2 ^ 64) (ap (λ s. trunc 64 (read_sp cpu.registers rn + imm12 * atomic_size_bytes (decode_atomic_size s))) e3) hlt))
+          ] in
+        let hexec : exec_instr rights (load_store (decode_atomic_size sz) load_u (unsigned_off imm12) rn rt) cpu ≡ some next =
+          let hstep : exec_instr rights (load_store (decode_atomic_size sz) load_u (unsigned_off imm12) rn rt) cpu
+              ≡ some (record cpu {
+                  registers = record cpu.registers {
+                    pc = trunc 64 (cpu.registers.pc + 4);
+                    x = λ i. cond (eqb i rt) (trunc (cond (eqb nbytes 8) 64 32) val) (cpu.registers.x i);
+                  };
+                }) = grind_qf only (hsp, hrd_ok, hne) in
+          hstep ∙ ap (λ v. some (record cpu { registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4); x = λ i. cond (eqb i rt) v (cpu.registers.x i) } })) hval_mod in
+        (next, hexec, refl,
+          (grind_qf, record {
+            other_x = λ i hi. grind_qf only hi;
+            other_sp = λ _. refl;
+            other_nzcv = λ _. refl;
+            other_mem = λ _. refl;
+            other_v = refl;
+            other_fpcr = refl;
+            other_fpsr = refl;
+            other_tpidrro = refl;
+            other_excl = refl;
+          }))
+
+pub exec_str_uoff : (w sz rt rn imm12 : ℕ) → sz < 4 → rt < 32 → rn < 32
+    → decode w ≡ some (load_store (decode_atomic_size sz) store_m (unsigned_off imm12) rn rt)
+    → Execs [ w ]
+        (λ rights cpu.
+          let nbytes = atomic_size_bytes (decode_atomic_size sz) in
+          let ea = trunc 64 (read_sp cpu.registers rn + imm12 * nbytes) in
+          (sp_aligned cpu.registers rn ≡ true) × (all_write rights ea nbytes ≡ true))
+        (λ before after.
+          let nbytes = atomic_size_bytes (decode_atomic_size sz) in
+          let ea = trunc 64 (read_sp before.registers rn + imm12 * nbytes) in
+          (after.bytes ≡ write_le nbytes (trunc (cond (eqb nbytes 8) 64 32) (read_xzr before.registers rt)) ea before.bytes)
+          × Frame (λ _. false) false false true before after)
+exec_str_uoff w sz rt rn imm12 hsz hrt hrn dec =
+    exec_one w (load_store (decode_atomic_size sz) store_m (unsigned_off imm12) rn rt) dec refl
+      λ rights cpu (hsp, hwr_ok).
+        let nbytes = atomic_size_bytes (decode_atomic_size sz) in
+        let ea = trunc 64 (read_sp cpu.registers rn + imm12 * nbytes) in
+        let next : Cpu Registers = record {
+          registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4) };
+          bytes = write_le nbytes (trunc (cond (eqb nbytes 8) 64 32) (read_xzr cpu.registers rt)) ea cpu.bytes;
+        } in
+        let hexec : exec_instr rights (load_store (decode_atomic_size sz) store_m (unsigned_off imm12) rn rt) cpu ≡ some next =
+          grind_qf only (hsp, hwr_ok) in
+        (next, hexec, refl,
+          (refl, record {
+            other_x = λ _ _. refl;
+            other_sp = λ _. refl;
+            other_nzcv = λ _. refl;
+            other_mem = λ h. absurd (std.Bool.true≢false h);
+            other_v = refl;
+            other_fpcr = refl;
+            other_fpsr = refl;
+            other_tpidrro = refl;
+            other_excl = refl;
+          }))
+
+pub exec_ldur : (w sz rt rn simm : ℕ) → sz < 4 → rt < 31 → rn < 32
+    → decode w ≡ some (load_store (decode_atomic_size sz) load_u (unscaled_off simm) rn rt)
+    → Execs [ w ]
+        (λ rights cpu.
+          let nbytes = atomic_size_bytes (decode_atomic_size sz) in
+          let ea = trunc 64 (read_sp cpu.registers rn + simm) in
+          (sp_aligned cpu.registers rn ≡ true) × (all_read rights ea nbytes ≡ true))
+        (λ before after.
+          let nbytes = atomic_size_bytes (decode_atomic_size sz) in
+          let ea = trunc 64 (read_sp before.registers rn + simm) in
+          (after.registers.x rt ≡ read_le nbytes before.bytes ea)
+          × Frame (λ i. eqb i rt) false false false before after)
+exec_ldur w sz rt rn simm hsz hrt hrn dec =
+    exec_one w (load_store (decode_atomic_size sz) load_u (unscaled_off simm) rn rt) dec refl
+      λ rights cpu (hsp, hrd_ok).
+        let nbytes = atomic_size_bytes (decode_atomic_size sz) in
+        let ea = trunc 64 (read_sp cpu.registers rn + simm) in
+        let val = read_le nbytes cpu.bytes ea in
+        let r1 = record cpu.registers {
+          pc = trunc 64 (cpu.registers.pc + 4);
+          x = λ i. cond (eqb i rt) val (cpu.registers.x i);
+        } in
+        let next = record cpu { registers = r1 } in
+        let hne : eqb rt 31 ≡ false = grind_qf only hrt in
+        let hval_mod : trunc (cond (eqb nbytes 8) 64 32) val ≡ val =
+          let hs : (sz ≡ 0) ⊎ (sz ≡ 1) ⊎ (sz ≡ 2) ⊎ (sz ≡ 3) = omega only hsz in
+          elim hs [
+            | inl e0 ↦
+                subst (λ s. trunc (cond (eqb (atomic_size_bytes (decode_atomic_size s)) 8) 64 32) (read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes ea) ≡ read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes ea)
+                  (sym e0) (mod-eq_of_lt (omega only (read_le_lt 1 cpu.bytes ea)))
+            | inr (inl e1) ↦
+                subst (λ s. trunc (cond (eqb (atomic_size_bytes (decode_atomic_size s)) 8) 64 32) (read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes ea) ≡ read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes ea)
+                  (sym e1) (mod-eq_of_lt (omega only (read_le_lt 2 cpu.bytes ea)))
+            | inr (inr (inl e2)) ↦
+                subst (λ s. trunc (cond (eqb (atomic_size_bytes (decode_atomic_size s)) 8) 64 32) (read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes ea) ≡ read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes ea)
+                  (sym e2) (mod-eq_of_lt (omega only (read_le_lt 4 cpu.bytes ea)))
+            | inr (inr (inr e3)) ↦
+                subst (λ s. trunc (cond (eqb (atomic_size_bytes (decode_atomic_size s)) 8) 64 32) (read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes ea) ≡ read_le (atomic_size_bytes (decode_atomic_size s)) cpu.bytes ea)
+                  (sym e3) (mod-eq_of_lt (omega only (read_le_lt 8 cpu.bytes ea)))
+          ] in
+        let hexec : exec_instr rights (load_store (decode_atomic_size sz) load_u (unscaled_off simm) rn rt) cpu ≡ some next =
+          let hstep : exec_instr rights (load_store (decode_atomic_size sz) load_u (unscaled_off simm) rn rt) cpu
+              ≡ some (record cpu {
+                  registers = record cpu.registers {
+                    pc = trunc 64 (cpu.registers.pc + 4);
+                    x = λ i. cond (eqb i rt) (trunc (cond (eqb nbytes 8) 64 32) val) (cpu.registers.x i);
+                  };
+                }) = grind_qf only (hsp, hrd_ok, hne) in
+          hstep ∙ ap (λ v. some (record cpu { registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4); x = λ i. cond (eqb i rt) v (cpu.registers.x i) } })) hval_mod in
+        (next, hexec, refl,
+          (grind_qf, record {
+            other_x = λ i hi. grind_qf only hi;
+            other_sp = λ _. refl;
+            other_nzcv = λ _. refl;
+            other_mem = λ _. refl;
+            other_v = refl;
+            other_fpcr = refl;
+            other_fpsr = refl;
+            other_tpidrro = refl;
+            other_excl = refl;
+          }))
+
+pub exec_stur : (w sz rt rn simm : ℕ) → sz < 4 → rt < 32 → rn < 32
+    → decode w ≡ some (load_store (decode_atomic_size sz) store_m (unscaled_off simm) rn rt)
+    → Execs [ w ]
+        (λ rights cpu.
+          let nbytes = atomic_size_bytes (decode_atomic_size sz) in
+          let ea = trunc 64 (read_sp cpu.registers rn + simm) in
+          (sp_aligned cpu.registers rn ≡ true) × (all_write rights ea nbytes ≡ true))
+        (λ before after.
+          let nbytes = atomic_size_bytes (decode_atomic_size sz) in
+          let ea = trunc 64 (read_sp before.registers rn + simm) in
+          (after.bytes ≡ write_le nbytes (trunc (cond (eqb nbytes 8) 64 32) (read_xzr before.registers rt)) ea before.bytes)
+          × Frame (λ _. false) false false true before after)
+exec_stur w sz rt rn simm hsz hrt hrn dec =
+    exec_one w (load_store (decode_atomic_size sz) store_m (unscaled_off simm) rn rt) dec refl
+      λ rights cpu (hsp, hwr_ok).
+        let nbytes = atomic_size_bytes (decode_atomic_size sz) in
+        let ea = trunc 64 (read_sp cpu.registers rn + simm) in
+        let next : Cpu Registers = record {
+          registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4) };
+          bytes = write_le nbytes (trunc (cond (eqb nbytes 8) 64 32) (read_xzr cpu.registers rt)) ea cpu.bytes;
+        } in
+        let hexec : exec_instr rights (load_store (decode_atomic_size sz) store_m (unscaled_off simm) rn rt) cpu ≡ some next =
+          grind_qf only (hsp, hwr_ok) in
+        (next, hexec, refl,
+          (refl, record {
+            other_x = λ _ _. refl;
+            other_sp = λ _. refl;
+            other_nzcv = λ _. refl;
+            other_mem = λ h. absurd (std.Bool.true≢false h);
+            other_v = refl;
+            other_fpcr = refl;
+            other_fpsr = refl;
+            other_tpidrro = refl;
+            other_excl = refl;
+          }))
