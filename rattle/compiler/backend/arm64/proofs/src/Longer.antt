@@ -6,21 +6,22 @@
 
 from Arm64Ops.Bitwise use shl_bits, shr_bits
 from Arm64Ops.Bytes use rev64_all
-from Arm64Ops.Counts use leading, mirrored, mirrored-lt, trailing, leading_mirrored
+from Arm64Ops.Counts use leading, mirrored, mirrored-lt, trailing, leading_mirrored, cnt8, addv8
 from Arm64Ops.Facts use not_ltb
-from Arm64Ops.Instructions use does_9a030021, does_9a1f00e7, does_ba030025, does_ba0b00c6, does_ba0c00c6, does_8b0a0121, does_8b0b0021, does_91010000, does_ab020000, does_ab020004, does_ab0900a5, does_ab0a00a5, does_8a020000, does_8a030021, does_8a09000a, does_8a09002b, does_8a090042, does_8a09004a, does_8a09006b, does_9ac22820, does_9ac22821, does_14000003, does_14000004, does_14000006, does_1400000f, does_54000060, does_54000062, does_54000063, does_54000069, does_5400006a, does_540000c0, does_540000c3, does_540000c8, does_540000cb, does_540000cc, does_540000e1, does_54000102, does_54000162, does_54000167, does_540001aa, does_b4000069, does_b4000142, does_b400018a, does_b40001a2, does_b4000362, does_b40003a2, does_b50000a1, does_b50000c0, does_b5000140, does_dac01000, does_dac01020, does_eb02001f, does_eb03003f, does_eb09003f, does_f100003f, does_f100007f, does_f100013f, does_f101005f, does_9a8aa124, does_9a8aa125, does_9a9f07e0, does_9a9f17e0, does_9a9f27e0, does_9a9f27e5, does_9a9f37e0, does_9a9f87e0, does_9a9f97e0, does_9a9f97e4, does_9a9fa7e0, does_9a9fa7e5, does_9a9fd7e0, does_9a9fd7e4, does_ca020000, does_ca020009, does_ca030021, does_ca030029, does_ca03002a, does_ca0900ca, does_ca0900eb, does_9ac22000, does_9ac22001, does_9ac22004, does_9ac22021, does_9ac22025, does_9ac9202a, does_9ac22400, does_9ac22420, does_9ac22421, does_9ac92406, does_9ac9240a, does_9ac92425, does_aa0003e4, does_aa0103e0, does_aa0203e0, does_aa0203e1, does_aa0303e1, does_aa0403e0, does_aa0403e1, does_aa0503e1, does_f2bfffe1, does_f2bfffe9, does_f2bfffea, does_f2dfffe1, does_f2dfffe9, does_f2dfffea, does_f2efffe1, does_f2efffe9, does_f2efffea, does_92800000, does_92800004, does_92800005, does_92800009, does_9280000a, does_d2800000, does_d2800001, does_d2800004, does_d2800005, does_d2800009, does_d280000a, does_d2800809, does_d2800fe9, does_d2801009, does_d29fffe1, does_d29fffe9, does_d29fffea, does_d2f00009, does_d2f0000a, does_9b027c00, does_9b027c04, does_9b027c2a, does_9b027c2b, does_9b037c09, does_9b037c0a, does_9b037c2c, does_aa2003e0, does_aa2103e1, does_aa020000, does_aa030021, does_aa050084, does_aa0600a1, does_aa0700c9, does_aa0a0000, does_aa0a0021, does_aa0a0129, does_aa0b014a, does_dac00000, does_dac00002, does_dac00020, does_dac00c02, does_dac00c20, does_da0103e1, does_da030021, does_da0b00e7, does_fa030025, does_937ffc21, does_937ffc29, does_937ffc69, does_937ffca9, does_cb020122, does_cb020129, does_cb050080, does_d1010042, does_eb0003e0, does_eb020000, does_eb020004, does_eb0a00c6, does_9bc27c05, does_9bc27c09, does_9bc27c2b, does_9bc37c06, does_9bc37c27, does_d3401c00
-from Arm64Ops.Long use equal_u128, high_u128, low_u128, equal_i128, high_i128, low_i128, no_long_carry_u128, no_long_borrow_u128, no_long_carry_i128, no_long_borrow_i128, long_end_add_u128, long_end_sub_u128, long_end_add_i128, long_end_sub_i128, long_add_u128, long_sub_u128, long_neg_u128, long_mul_u128, long_and_u128, long_or_u128, long_xor_u128, long_nand_u128, long_not_u128, long_swap_u128, long_mirror_u128, long_lead_u128, long_trail_u128, long_add_i128, long_sub_i128, long_neg_i128, long_mul_i128, long_and_i128, long_or_i128, long_xor_i128, long_nand_i128, long_not_i128, long_swap_i128, long_mirror_i128, long_lead_i128, long_trail_i128, not_negative, magnitude_is, least_long, negated_least, differ_bits
+from Arm64Ops.Instructions use does_9a030021, does_9a1f00e7, does_ba030025, does_ba0b00c6, does_ba0c00c6, does_8b030040, does_8b0a0121, does_8b0b0021, does_91010000, does_ab020000, does_ab020004, does_ab0900a5, does_ab0a00a5, does_0e31b800, does_8a020000, does_8a030021, does_8a09000a, does_8a09002b, does_8a090042, does_8a09004a, does_8a09006b, does_9ac22820, does_9ac22821, does_14000003, does_14000004, does_14000006, does_1400000f, does_54000060, does_54000062, does_54000063, does_54000069, does_5400006a, does_540000c0, does_540000c3, does_540000c8, does_540000cb, does_540000cc, does_540000e1, does_54000102, does_54000162, does_54000167, does_540001aa, does_b4000069, does_b4000142, does_b400018a, does_b40001a2, does_b4000362, does_b40003a2, does_b50000a1, does_b50000c0, does_b5000140, does_dac01000, does_dac01020, does_eb02001f, does_eb03003f, does_eb09003f, does_f100003f, does_f100007f, does_f100013f, does_f101005f, does_0e205800, does_9a8aa124, does_9a8aa125, does_9a9f07e0, does_9a9f17e0, does_9a9f27e0, does_9a9f27e5, does_9a9f37e0, does_9a9f87e0, does_9a9f97e0, does_9a9f97e4, does_9a9fa7e0, does_9a9fa7e5, does_9a9fd7e0, does_9a9fd7e4, does_ca020000, does_ca020009, does_ca030021, does_ca030029, does_ca03002a, does_ca0900ca, does_ca0900eb, does_9e670000, does_9e670020, does_9ac22000, does_9ac22001, does_9ac22004, does_9ac22021, does_9ac22025, does_9ac9202a, does_9ac22400, does_9ac22420, does_9ac22421, does_9ac92406, does_9ac9240a, does_9ac92425, does_aa0003e4, does_aa0103e0, does_aa0203e0, does_aa0203e1, does_aa0303e1, does_aa0403e0, does_aa0403e1, does_aa0503e1, does_f2bfffe1, does_f2bfffe9, does_f2bfffea, does_f2dfffe1, does_f2dfffe9, does_f2dfffea, does_f2efffe1, does_f2efffe9, does_f2efffea, does_92800000, does_92800004, does_92800005, does_92800009, does_9280000a, does_d2800000, does_d2800001, does_d2800004, does_d2800005, does_d2800009, does_d280000a, does_d2800809, does_d2800fe9, does_d2801009, does_d29fffe1, does_d29fffe9, does_d29fffea, does_d2f00009, does_d2f0000a, does_9b027c00, does_9b027c04, does_9b027c2a, does_9b027c2b, does_9b037c09, does_9b037c0a, does_9b037c2c, does_aa2003e0, does_aa2103e1, does_aa020000, does_aa030021, does_aa050084, does_aa0600a1, does_aa0700c9, does_aa0a0000, does_aa0a0021, does_aa0a0129, does_aa0b014a, does_dac00000, does_dac00002, does_dac00020, does_dac00c02, does_dac00c20, does_da0103e1, does_da030021, does_da0b00e7, does_fa030025, does_937ffc21, does_937ffc29, does_937ffc69, does_937ffca9, does_cb020122, does_cb020129, does_cb050080, does_d1010042, does_eb0003e0, does_eb020000, does_eb020004, does_eb0a00c6, does_0e013c02, does_0e013c03, does_9bc27c05, does_9bc27c09, does_9bc27c2b, does_9bc37c06, does_9bc37c27, does_d3401c00
+from Arm64Ops.Long use equal_u128, high_u128, low_u128, equal_i128, high_i128, low_i128, no_long_carry_u128, no_long_borrow_u128, no_long_carry_i128, no_long_borrow_i128, long_end_add_u128, long_end_sub_u128, long_end_add_i128, long_end_sub_i128, long_add_u128, long_sub_u128, long_neg_u128, long_mul_u128, long_and_u128, long_or_u128, long_xor_u128, long_nand_u128, long_not_u128, long_swap_u128, long_mirror_u128, long_lead_u128, long_trail_u128, long_add_i128, long_sub_i128, long_neg_i128, long_mul_i128, long_and_i128, long_or_i128, long_xor_i128, long_nand_i128, long_not_i128, long_swap_i128, long_mirror_i128, long_lead_i128, long_trail_i128, not_negative, magnitude_is, least_long, negated_least, differ_bits, long_ones_u128, long_ones_i128
 from Arm64Ops.LongProduct use triple, triple_plus, umulh_is, four_words, saturated_product_u128, signed_high, signed_end, saturated_signed, both_zero, masked_word, taken_once, signed_is, repeats_word, when_fits, when_over
 from Arm64Ops.LongShift use left_below, right_below, left_above, right_above, signed_word, signed_below, signed_above, turns_below, turns_above, turns_half, long_amount, few_bits, lsl_is, lsr_is, asr_is, floor_by_one, floor_natural
 from Arm64Ops.Order use compared
 from Arm64Ops.Results use CorrectLong, CorrectLongShift, CorrectLongTest, CorrectLongUnary, long
 from Arm64Ops.Rotate use turned, right_bits, left_bits, turned_by_zero, zero_of
-from Arm64Ops.Run use jump, put, set_flags, skip, x
+from Arm64Ops.Run use jump, put, put_v, set_flags, skip, x
 from Arm64Ops.Spec use arrived, by_cases, fetch_at, step
 from Arm64Ops.TwoResults use sign_of, sign_is
 from Arm64Ops.Values use encoded-strict, encoded-wrapping, encoded_some
 from Arm64Ops.Wide use clamp_fits
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleArm64.Simd use get_lane
 from RattleArm64.Words use add_with_carry, cc, cond_holds, cs, eq, ge, gt, hi, le, ls, lt, ne, rev64_op, sbfm_op, shift_asr, shift_lsl, shift_lsr, sub_with_borrow, trunc, umulh_op, vc
 from RattleIntegers.Integer use floor_div, magnitude, modulo, neg_ℤ, pos, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
 from RattleLanguage.Bits use bytes_swapped
@@ -640,6 +641,52 @@ reverse_bits_u128 a v fit gives image rights cpu start code held =
       same_tpidrro = refl;
       same_exclusive = refl;
     }))))
+
+pub count_ones_u128 : CorrectLongUnary S.count_ones u128 [ 0x9e670000, 0x0e205800, 0x0e31b800, 0x0e013c02, 0x9e670020, 0x0e205800, 0x0e31b800, 0x0e013c03, 0x8b030040, 0xd2800001 ]
+count_ones_u128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 64) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9e670000 c1 (fetch_at code 0 0x9e670000 refl p0) refl (does_9e670000 rights cpu) (
+    let c2 = put_v 0 (cnt8 (c1.registers.v 0)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x0e205800 c2 (fetch_at code 1 0x0e205800 refl p1) refl (does_0e205800 rights c1) (
+    let c3 = put_v 0 (addv8 (c2.registers.v 0)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x0e31b800 c3 (fetch_at code 2 0x0e31b800 refl p2) refl (does_0e31b800 rights c2) (
+    let c4 = put 2 (get_lane 8 (c3.registers.v 0) 0) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x0e013c02 c4 (fetch_at code 3 0x0e013c02 refl p3) refl (does_0e013c02 rights c3) (
+    let c5 = put_v 0 (x c4 1 % 2 ^ 64 % 2 ^ 64) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x9e670020 c5 (fetch_at code 4 0x9e670020 refl p4) refl (does_9e670020 rights c4) (
+    let c6 = put_v 0 (cnt8 (c5.registers.v 0)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x0e205800 c6 (fetch_at code 5 0x0e205800 refl p5) refl (does_0e205800 rights c5) (
+    let c7 = put_v 0 (addv8 (c6.registers.v 0)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x0e31b800 c7 (fetch_at code 6 0x0e31b800 refl p6) refl (does_0e31b800 rights c6) (
+    let c8 = put 3 (get_lane 8 (c7.registers.v 0) 0) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0x0e013c03 c8 (fetch_at code 7 0x0e013c03 refl p7) refl (does_0e013c03 rights c7) (
+    let c9 = put 0 (x c8 2 + x c8 3) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0x8b030040 c9 (fetch_at code 8 0x8b030040 refl p8) refl (does_8b030040 rights c8) (
+    let c10 = put 1 (0) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0xd2800001 c10 (fetch_at code 9 0xd2800001 refl p9) refl (does_d2800001 rights c9) (
+    arrived (record {
+      result = long_ones_u128 (x cpu 0) (x cpu 1) (c1.registers.v 0) (c5.registers.v 0) a v held gives omega omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p10;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))))
 
 pub leading_zeros_u128 : CorrectLongUnary S.leading_zeros u128 [ 0xb50000a1, 0xdac01000, 0x91010000, 0xd2800001, 0x14000003, 0xdac01020, 0xd2800001 ]
 leading_zeros_u128 a v fit gives image rights cpu start code held =
@@ -2945,6 +2992,52 @@ reverse_bits_i128 a v fit gives image rights cpu start code held =
       same_tpidrro = refl;
       same_exclusive = refl;
     }))))
+
+pub count_ones_i128 : CorrectLongUnary S.count_ones i128 [ 0x9e670000, 0x0e205800, 0x0e31b800, 0x0e013c02, 0x9e670020, 0x0e205800, 0x0e31b800, 0x0e013c03, 0x8b030040, 0xd2800001 ]
+count_ones_i128 a v fit gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 64) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9e670000 c1 (fetch_at code 0 0x9e670000 refl p0) refl (does_9e670000 rights cpu) (
+    let c2 = put_v 0 (cnt8 (c1.registers.v 0)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x0e205800 c2 (fetch_at code 1 0x0e205800 refl p1) refl (does_0e205800 rights c1) (
+    let c3 = put_v 0 (addv8 (c2.registers.v 0)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x0e31b800 c3 (fetch_at code 2 0x0e31b800 refl p2) refl (does_0e31b800 rights c2) (
+    let c4 = put 2 (get_lane 8 (c3.registers.v 0) 0) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x0e013c02 c4 (fetch_at code 3 0x0e013c02 refl p3) refl (does_0e013c02 rights c3) (
+    let c5 = put_v 0 (x c4 1 % 2 ^ 64 % 2 ^ 64) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x9e670020 c5 (fetch_at code 4 0x9e670020 refl p4) refl (does_9e670020 rights c4) (
+    let c6 = put_v 0 (cnt8 (c5.registers.v 0)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x0e205800 c6 (fetch_at code 5 0x0e205800 refl p5) refl (does_0e205800 rights c5) (
+    let c7 = put_v 0 (addv8 (c6.registers.v 0)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x0e31b800 c7 (fetch_at code 6 0x0e31b800 refl p6) refl (does_0e31b800 rights c6) (
+    let c8 = put 3 (get_lane 8 (c7.registers.v 0) 0) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0x0e013c03 c8 (fetch_at code 7 0x0e013c03 refl p7) refl (does_0e013c03 rights c7) (
+    let c9 = put 0 (x c8 2 + x c8 3) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0x8b030040 c9 (fetch_at code 8 0x8b030040 refl p8) refl (does_8b030040 rights c8) (
+    let c10 = put 1 (0) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0xd2800001 c10 (fetch_at code 9 0xd2800001 refl p9) refl (does_d2800001 rights c9) (
+    arrived (record {
+      result = long_ones_i128 (x cpu 0) (x cpu 1) (c1.registers.v 0) (c5.registers.v 0) a v held gives omega omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p10;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))))
 
 pub leading_zeros_i128 : CorrectLongUnary S.leading_zeros i128 [ 0xb50000a1, 0xdac01000, 0x91010000, 0xd2800001, 0x14000003, 0xdac01020, 0xd2800001 ]
 leading_zeros_i128 a v fit gives image rights cpu start code held =

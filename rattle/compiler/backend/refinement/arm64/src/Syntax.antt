@@ -61,7 +61,7 @@ pub data TrapKind : Type 0 where
   brk udf : TrapKind
 
 pub data FpBinOp : Type 0 where
-  fadd fsub fmul fdiv fminnm fmaxnm : FpBinOp
+  fadd fsub fmul fdiv fmax fmin fminnm fmaxnm : FpBinOp
 
 pub data FpMulAddOp : Type 0 where
   fmadd fmsub fnmadd fnmsub : FpMulAddOp
@@ -146,6 +146,8 @@ pub data Instr : Type 0 where
   vec_rev : (group_bits elem_bits rn rd : ℕ) → Instr
   vec_fp_bin : (fmt : Format) (op : VecFpBinOp) (rm rn rd : ℕ) → Instr
   vec_fp_sqrt : (fmt : Format) (rn rd : ℕ) → Instr
+  vec_cnt : (is_q : Bool) (rn rd : ℕ) → Instr
+  vec_addv : (is_q : Bool) (elem_bits rn rd : ℕ) → Instr
 
 abbrev pub atomic_size_bytes : AtomicSize → ℕ
 atomic_size_bytes a1 = 1

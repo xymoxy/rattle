@@ -6,8 +6,10 @@
 from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Arm64Ops.Bytes use rev16_low, rev32_low, rev64_all
 from Arm64Ops.Counts use
-    is_above, is_under, leading, leading_mirrored, leading_moved, leading_places, leading_zero, mirrored,
-    mirrored_places, mirrored_wide, trailing, trailing_guarded, trailing_places
+    addv8, cnt8, count_ones_64, count_places_small, is_above, is_under, leading, leading_mirrored,
+    leading_moved, leading_places, leading_zero, mirrored, mirrored_places, mirrored_wide,
+    trailing, trailing_guarded, trailing_places
+from RattleArm64.Simd use get_lane
 from Arm64Ops.Order use compared
 from Arm64Ops.Spec use encoded
 from Arm64Ops.Values use encoded-strict, encoded-wrapping, encoded_some, to_bits-from_bits, to_bits-lt
@@ -614,4 +616,101 @@ pub is_turned_i64 : (r : ℕ) (a : ℤ) → fits i64 a ≡ true → r % 2 ^ 64 �
 unfolding xor
 is_turned_i64 r (pos a) fit held is = absurd (std.Bool.false≢true (grind_qf only (fit, held, is)))
 is_turned_i64 r (negsuc a) fit held is = (grind_qf, grind_qf, grind_qf)
+
+-- ---- Count ones
+
+ones_narrow : (width more r : ℕ) → r < 2 ^ width → width + more ≡ 64
+    → get_lane 8 (addv8 (cnt8 r % 2 ^ 128) % 2 ^ 128) 0 ≡ count_places width (bit_at r)
+ones_narrow width more r small sum =
+    count_ones_64 r
+    ∙ ap (λ n. count_places n (bit_at r)) (sym sum)
+    ∙ count_places_small width more r small
+
+pub ones_u8 : (r n : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 8 ≡ to_bits u8 a
+    → unary_value S.count_ones (int u8 a) ≡ some v → n ≡ r % 2 ^ 8
+    → get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 % 2 ^ 64 % 2 ^ 64 ≡ encoded v
+ones_u8 r n a v held gives is =
+    let few : count_places 8 (bit_at (to_bits u8 a)) ≤ 8 = few_places 8 (bit_at (to_bits u8 a)) in
+    let val : get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 ≡ count_places 8 (bit_at (to_bits u8 a)) =
+      ap (λ k. get_lane 8 (addv8 (cnt8 k % 2 ^ 128) % 2 ^ 128) 0) is
+      ∙ ones_narrow 8 56 (r % 2 ^ 8) omega refl
+      ∙ ap (λ b. count_places 8 (bit_at b)) held in
+    omega only (val, few, ap encoded_some gives)
+
+pub ones_u16 : (r n : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 16 ≡ to_bits u16 a
+    → unary_value S.count_ones (int u16 a) ≡ some v → n ≡ r % 2 ^ 16
+    → get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 % 2 ^ 64 % 2 ^ 64 ≡ encoded v
+ones_u16 r n a v held gives is =
+    let few : count_places 16 (bit_at (to_bits u16 a)) ≤ 16 = few_places 16 (bit_at (to_bits u16 a)) in
+    let val : get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 ≡ count_places 16 (bit_at (to_bits u16 a)) =
+      ap (λ k. get_lane 8 (addv8 (cnt8 k % 2 ^ 128) % 2 ^ 128) 0) is
+      ∙ ones_narrow 16 48 (r % 2 ^ 16) omega refl
+      ∙ ap (λ b. count_places 16 (bit_at b)) held in
+    omega only (val, few, ap encoded_some gives)
+
+pub ones_u32 : (r n : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 32 ≡ to_bits u32 a
+    → unary_value S.count_ones (int u32 a) ≡ some v → n ≡ r % 2 ^ 32
+    → get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 % 2 ^ 64 % 2 ^ 64 ≡ encoded v
+ones_u32 r n a v held gives is =
+    let few : count_places 32 (bit_at (to_bits u32 a)) ≤ 32 = few_places 32 (bit_at (to_bits u32 a)) in
+    let val : get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 ≡ count_places 32 (bit_at (to_bits u32 a)) =
+      ap (λ k. get_lane 8 (addv8 (cnt8 k % 2 ^ 128) % 2 ^ 128) 0) is
+      ∙ ones_narrow 32 32 (r % 2 ^ 32) omega refl
+      ∙ ap (λ b. count_places 32 (bit_at b)) held in
+    omega only (val, few, ap encoded_some gives)
+
+pub ones_u64 : (r n : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 64 ≡ to_bits u64 a
+    → unary_value S.count_ones (int u64 a) ≡ some v → n ≡ r % 2 ^ 64
+    → get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 % 2 ^ 64 % 2 ^ 64 ≡ encoded v
+ones_u64 r n a v held gives is =
+    let few : count_places 64 (bit_at (to_bits u64 a)) ≤ 64 = few_places 64 (bit_at (to_bits u64 a)) in
+    let val : get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 ≡ count_places 64 (bit_at (to_bits u64 a)) =
+      ap (λ k. get_lane 8 (addv8 (cnt8 k % 2 ^ 128) % 2 ^ 128) 0) is
+      ∙ count_ones_64 (r % 2 ^ 64)
+      ∙ ap (λ b. count_places 64 (bit_at b)) held in
+    omega only (val, few, ap encoded_some gives)
+
+pub ones_i8 : (r n : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 8 ≡ to_bits i8 a
+    → unary_value S.count_ones (int i8 a) ≡ some v → n ≡ r % 2 ^ 8
+    → get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 % 2 ^ 64 % 2 ^ 64 ≡ encoded v
+ones_i8 r n a v held gives is =
+    let few : count_places 8 (bit_at (to_bits i8 a)) ≤ 8 = few_places 8 (bit_at (to_bits i8 a)) in
+    let val : get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 ≡ count_places 8 (bit_at (to_bits i8 a)) =
+      ap (λ k. get_lane 8 (addv8 (cnt8 k % 2 ^ 128) % 2 ^ 128) 0) is
+      ∙ ones_narrow 8 56 (r % 2 ^ 8) omega refl
+      ∙ ap (λ b. count_places 8 (bit_at b)) held in
+    omega only (val, few, ap encoded_some gives)
+
+pub ones_i16 : (r n : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 16 ≡ to_bits i16 a
+    → unary_value S.count_ones (int i16 a) ≡ some v → n ≡ r % 2 ^ 16
+    → get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 % 2 ^ 64 % 2 ^ 64 ≡ encoded v
+ones_i16 r n a v held gives is =
+    let few : count_places 16 (bit_at (to_bits i16 a)) ≤ 16 = few_places 16 (bit_at (to_bits i16 a)) in
+    let val : get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 ≡ count_places 16 (bit_at (to_bits i16 a)) =
+      ap (λ k. get_lane 8 (addv8 (cnt8 k % 2 ^ 128) % 2 ^ 128) 0) is
+      ∙ ones_narrow 16 48 (r % 2 ^ 16) omega refl
+      ∙ ap (λ b. count_places 16 (bit_at b)) held in
+    omega only (val, few, ap encoded_some gives)
+
+pub ones_i32 : (r n : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 32 ≡ to_bits i32 a
+    → unary_value S.count_ones (int i32 a) ≡ some v → n ≡ r % 2 ^ 32
+    → get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 % 2 ^ 64 % 2 ^ 64 ≡ encoded v
+ones_i32 r n a v held gives is =
+    let few : count_places 32 (bit_at (to_bits i32 a)) ≤ 32 = few_places 32 (bit_at (to_bits i32 a)) in
+    let val : get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 ≡ count_places 32 (bit_at (to_bits i32 a)) =
+      ap (λ k. get_lane 8 (addv8 (cnt8 k % 2 ^ 128) % 2 ^ 128) 0) is
+      ∙ ones_narrow 32 32 (r % 2 ^ 32) omega refl
+      ∙ ap (λ b. count_places 32 (bit_at b)) held in
+    omega only (val, few, ap encoded_some gives)
+
+pub ones_i64 : (r n : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 64 ≡ to_bits i64 a
+    → unary_value S.count_ones (int i64 a) ≡ some v → n ≡ r % 2 ^ 64
+    → get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 % 2 ^ 64 % 2 ^ 64 ≡ encoded v
+ones_i64 r n a v held gives is =
+    let few : count_places 64 (bit_at (to_bits i64 a)) ≤ 64 = few_places 64 (bit_at (to_bits i64 a)) in
+    let val : get_lane 8 (addv8 (cnt8 n % 2 ^ 128) % 2 ^ 128) 0 ≡ count_places 64 (bit_at (to_bits i64 a)) =
+      ap (λ k. get_lane 8 (addv8 (cnt8 k % 2 ^ 128) % 2 ^ 128) 0) is
+      ∙ count_ones_64 (r % 2 ^ 64)
+      ∙ ap (λ b. count_places 64 (bit_at b)) held in
+    omega only (val, few, ap encoded_some gives)
 

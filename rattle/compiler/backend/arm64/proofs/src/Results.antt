@@ -61,6 +61,15 @@ CorrectUnary op ty words =
     → Computes words is_scratch 0 (λ cpu. Holds ty (x cpu 0) a)
         (λ after. x after 0 % 2 ^ 64 ≡ encoded v)
 
+-- One integer operand in X0, using V0 as scratch.
+abbrev pub CorrectUnaryVec : (IntTy → ℤ → Option Value) → IntTy → List ℕ → Type 0
+CorrectUnaryVec op ty words =
+    (a : ℤ) (v : Value)
+    → fits ty a ≡ true
+    → op ty a ≡ some v
+    → Computes words is_scratch 1 (λ cpu. Holds ty (x cpu 0) a)
+        (λ after. x after 0 % 2 ^ 64 ≡ encoded v)
+
 -- A `bool` is read from a register's low byte, and a result is stored from there.
 abbrev pub IsBool : ℕ → Bool → Type 0
 IsBool register b = register % 2 ^ 8 ≡ cond b 1 0

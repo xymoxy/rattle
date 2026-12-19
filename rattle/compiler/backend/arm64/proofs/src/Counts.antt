@@ -4,6 +4,7 @@
 -- `clz` and `rbit`, against the language's counts and moves of single places.
 
 from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleArm64.Simd use get_lane, pack_lanes, popcount_bits, vec_addv, vec_cnt
 from RattleArm64.Words use clz_op, rbit_op
 from RattleLanguage.Bits use bit_at, bits_reversed, count_places, sum_places
 from RattleLemmas.Proofs.Numbers use div-two-pow-suc, mod-two-pow-suc
@@ -12,6 +13,7 @@ from native.Bits use
 from native.Bool use eqb, leb
 from native.Nat use div-eq_of_lt, mul_assoc, pow-add, pow-suc
 from std.Bool use Bool, cond, false, true
+from std.List use [], ◌∷◌
 from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
 
 -- The model's loops, with their width as an argument.
@@ -328,3 +330,114 @@ mirrored_pair (suc count) more h l small =
     ∙ rw (bit_, half, rest, mirrored_step count l, pow-add 2 count more)
         (omega only (mul_assoc (l % 2) (2 ^ count) (2 ^ more),
           native.Nat.add-mul (l % 2 * 2 ^ count) (mirrored count (l / 2) 0) (2 ^ more)))
+
+-- ---- Counting ones (`cnt` + `addv`)
+
+unfoldable pub cnt8 : ℕ → ℕ
+cnt8 v = vec_cnt 8 v
+
+unfoldable pub addv8 : ℕ → ℕ
+addv8 v = vec_addv 8 8 v
+
+bit_at_suc : (v place : ℕ) → bit_at v (suc place) ≡ bit_at (v / 2) place
+bit_at_suc v place = rw (div-two-pow-suc v place) refl
+
+bit_at_zero : (v : ℕ) → cond {A = ℕ} (bit_at v 0) 1 0 ≡ v % 2
+bit_at_zero v = grind_qf
+
+pub popcount_places : (k v : ℕ) → popcount_bits k v ≡ count_places k (bit_at v)
+popcount_places zero v = refl
+popcount_places (suc k) v =
+    ap₂ ◌+◌ (sym (bit_at_zero v)) (popcount_places k (v / 2))
+    ∙ sym (from_lowest k (bit_at v) (bit_at (v / 2)) (bit_at_suc v))
+
+pub popcount_le : (k v : ℕ) → popcount_bits k v ≤ k
+popcount_le zero v = omega
+popcount_le (suc k) v = omega only (popcount_le k (v / 2))
+
+pub count_places_mod : (k v : ℕ) → count_places k (bit_at (v % 2 ^ k)) ≡ count_places k (bit_at v)
+count_places_mod zero v = refl
+count_places_mod (suc k) v =
+    let low = v % 2 ^ suc k in
+    let same_bit : low % 2 ≡ v % 2 = omega only (mod-two-pow-suc v k) in
+    let same_half : low / 2 ≡ v / 2 % 2 ^ k = omega only (mod-two-pow-suc v k) in
+    from_lowest k (bit_at low) (bit_at (low / 2)) (bit_at_suc low)
+    ∙ ap₂ ◌+◌ (bit_at_zero low ∙ same_bit ∙ sym (bit_at_zero v))
+        (ap (λ n. count_places k (bit_at n)) same_half ∙ count_places_mod k (v / 2))
+    ∙ sym (from_lowest k (bit_at v) (bit_at (v / 2)) (bit_at_suc v))
+
+pub count_places_split : (a b v : ℕ)
+    → count_places (a + b) (bit_at v) ≡ count_places a (bit_at v) + count_places b (bit_at (v / 2 ^ a))
+count_places_split zero b v =
+    let e : 0 + b ≡ b = omega in
+    let d : v / 2 ^ 0 ≡ v = omega in
+    rw (e, d) omega
+count_places_split (suc a) b v =
+    let step : suc a + b ≡ suc (a + b) = omega in
+    ap (λ n. count_places n (bit_at v)) step
+    ∙ from_lowest (a + b) (bit_at v) (bit_at (v / 2)) (bit_at_suc v)
+    ∙ ap₂ ◌+◌ refl (count_places_split a b (v / 2) ∙ ap₂ ◌+◌ refl (ap (λ n. count_places b (bit_at n)) (sym (div-two-pow-suc v a))))
+    ∙ omega only (from_lowest a (bit_at v) (bit_at (v / 2)) (bit_at_suc v))
+
+count_zero_bits : (k : ℕ) → count_places k (bit_at 0) ≡ 0
+count_zero_bits zero = refl
+count_zero_bits (suc k) =
+    let z : bit_at 0 k ≡ false = grind_qf only (native.Nat.zero-div (2 ^ k)) in
+    rw (z, count_zero_bits k) refl
+
+pub count_places_small : (k more v : ℕ) → v < 2 ^ k
+    → count_places (k + more) (bit_at v) ≡ count_places k (bit_at v)
+count_places_small k more v small =
+    count_places_split k more v
+    ∙ ap (λ n. count_places k (bit_at v) + count_places more (bit_at n)) (div-eq_of_lt small)
+    ∙ rw (count_zero_bits more) omega
+
+byte_popcount : (v : ℕ) → popcount_bits 8 (v % 256) ≡ count_places 8 (bit_at v)
+byte_popcount v = popcount_places 8 (v % 256) ∙ count_places_mod 8 v
+
+sum_packed_8 : (c0 c1 c2 c3 c4 c5 c6 c7 : ℕ)
+    → c0 ≤ 8 → c1 ≤ 8 → c2 ≤ 8 → c3 ≤ 8 → c4 ≤ 8 → c5 ≤ 8 → c6 ≤ 8 → c7 ≤ 8
+    → get_lane 8 (vec_addv 8 8 (pack_lanes 8 [ c0, c1, c2, c3, c4, c5, c6, c7 ] % 2 ^ 128) % 2 ^ 128) 0
+      ≡ c0 + (c1 + (c2 + (c3 + (c4 + (c5 + (c6 + c7))))))
+sum_packed_8 c0 c1 c2 c3 c4 c5 c6 c7 h0 h1 h2 h3 h4 h5 h6 h7 = omega
+
+add_byte : (k w : ℕ)
+    → popcount_bits 8 (w % 256) + count_places k (bit_at (w / 256)) ≡ count_places (8 + k) (bit_at w)
+add_byte k w = ap₂ ◌+◌ (byte_popcount w) refl ∙ sym (count_places_split 8 k w)
+
+pub count_ones_64 : (v : ℕ) → get_lane 8 (addv8 (cnt8 v % 2 ^ 128) % 2 ^ 128) 0 ≡ count_places 64 (bit_at v)
+unfolding cnt8 addv8
+count_ones_64 v =
+    let w0 = v in
+    let w1 = w0 / 256 in
+    let w2 = w1 / 256 in
+    let w3 = w2 / 256 in
+    let w4 = w3 / 256 in
+    let w5 = w4 / 256 in
+    let w6 = w5 / 256 in
+    let w7 = w6 / 256 in
+    let flat = sum_packed_8
+      (popcount_bits 8 (w0 % 256)) (popcount_bits 8 (w1 % 256))
+      (popcount_bits 8 (w2 % 256)) (popcount_bits 8 (w3 % 256))
+      (popcount_bits 8 (w4 % 256)) (popcount_bits 8 (w5 % 256))
+      (popcount_bits 8 (w6 % 256)) (popcount_bits 8 (w7 % 256))
+      (popcount_le 8 (w0 % 256)) (popcount_le 8 (w1 % 256))
+      (popcount_le 8 (w2 % 256)) (popcount_le 8 (w3 % 256))
+      (popcount_le 8 (w4 % 256)) (popcount_le 8 (w5 % 256))
+      (popcount_le 8 (w6 % 256)) (popcount_le 8 (w7 % 256)) in
+    let p7 : popcount_bits 8 (w7 % 256) ≡ count_places 8 (bit_at w7) = byte_popcount w7 in
+    let p6 : popcount_bits 8 (w6 % 256) + popcount_bits 8 (w7 % 256) ≡ count_places 16 (bit_at w6) =
+      ap₂ ◌+◌ refl p7 ∙ add_byte 8 w6 in
+    let p5 : popcount_bits 8 (w5 % 256) + (popcount_bits 8 (w6 % 256) + popcount_bits 8 (w7 % 256))
+             ≡ count_places 24 (bit_at w5) = ap₂ ◌+◌ refl p6 ∙ add_byte 16 w5 in
+    let p4 : popcount_bits 8 (w4 % 256) + (popcount_bits 8 (w5 % 256) + (popcount_bits 8 (w6 % 256) + popcount_bits 8 (w7 % 256)))
+             ≡ count_places 32 (bit_at w4) = ap₂ ◌+◌ refl p5 ∙ add_byte 24 w4 in
+    let p3 : popcount_bits 8 (w3 % 256) + (popcount_bits 8 (w4 % 256) + (popcount_bits 8 (w5 % 256) + (popcount_bits 8 (w6 % 256) + popcount_bits 8 (w7 % 256))))
+             ≡ count_places 40 (bit_at w3) = ap₂ ◌+◌ refl p4 ∙ add_byte 32 w3 in
+    let p2 : popcount_bits 8 (w2 % 256) + (popcount_bits 8 (w3 % 256) + (popcount_bits 8 (w4 % 256) + (popcount_bits 8 (w5 % 256) + (popcount_bits 8 (w6 % 256) + popcount_bits 8 (w7 % 256)))))
+             ≡ count_places 48 (bit_at w2) = ap₂ ◌+◌ refl p3 ∙ add_byte 40 w2 in
+    let p1 : popcount_bits 8 (w1 % 256) + (popcount_bits 8 (w2 % 256) + (popcount_bits 8 (w3 % 256) + (popcount_bits 8 (w4 % 256) + (popcount_bits 8 (w5 % 256) + (popcount_bits 8 (w6 % 256) + popcount_bits 8 (w7 % 256))))))
+             ≡ count_places 56 (bit_at w1) = ap₂ ◌+◌ refl p2 ∙ add_byte 48 w1 in
+    let p0 : popcount_bits 8 (w0 % 256) + (popcount_bits 8 (w1 % 256) + (popcount_bits 8 (w2 % 256) + (popcount_bits 8 (w3 % 256) + (popcount_bits 8 (w4 % 256) + (popcount_bits 8 (w5 % 256) + (popcount_bits 8 (w6 % 256) + popcount_bits 8 (w7 % 256)))))))
+             ≡ count_places 64 (bit_at w0) = ap₂ ◌+◌ refl p1 ∙ add_byte 56 w0 in
+    flat ∙ p0

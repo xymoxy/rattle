@@ -11,7 +11,7 @@ from Arm64Ops.Results use Computes
 from Arm64Ops.Run use x
 from Arm64Ops.Spec use by_cases, encoded, is_scratch
 from Arm64Ops.Values use encoded_some
-from RattleArm64.Simd use fp_abs, fp_bits, fp_load, fp_maxnm, fp_minnm, fp_neg, fp_rint, fp_sqrt
+from RattleArm64.Simd use fp_abs, fp_bits, fp_load, fp_max, fp_min, fp_neg, fp_rint, fp_sqrt
 use RattleIeee.Arithmetic
 from RattleIeee.Arithmetic use
     Rounding, ties_away, ties_even, toward_negative, toward_positive, toward_zero
@@ -24,7 +24,7 @@ from RattleIeee.Convert use rounded
 from RattleIeee.Round use odd, round, size
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Floats use FloatTy, as_float, float_result, float_value
-from RattleLanguage.Operators use binary_value, float_binary, float_unary, unary_value
+from RattleLanguage.Operators use binary_value, extreme, float_binary, float_unary, unary_value
 from RattleLanguage.Options use bind, only_if
 from RattleLanguage.Syntax use BinaryOp, Mode, UnaryOp, any_nan, saturating, strict, wrapping
 use RattleLanguage.Syntax as S
@@ -34,7 +34,7 @@ use RattleSep.Proofs.Ieee.Fits
 from RattleSep.Proofs.Ieee.Nearest use div_same
 from RattleSep.Proofs.Ieee.Signs use with_sign-round
 from native.Bool use eqb, leb
-from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, beq, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
 from std.List use List
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -344,27 +344,21 @@ holds_nan mode format r pq p x v one is gives =
     holds_result mode format r pq canonical_nan v it (is ∙ native.Nat.mod-eq_of_lt it.small)
       (any_two_nans mode format pq x one v (sym (result_seen mode format pq p x) ∙ gives))
 
--- Only the two zeros are equal and have different patterns.
-pub SameIfLevel : Format → (r0 r1 : ℕ) → Type 0
-SameIfLevel format r0 r1 =
-    Compare.eq (in_register format r0) (in_register format r1) ≡ true
-    → r0 % 2 ^ fp_bits format ≡ r1 % 2 ^ fp_bits format
-
 -- Whether the first operand is the one, for numbers, and how the model's comparison is the other way round.
 compared : (x y : Float)
     → (is_nan x ≡ true → Compare.lt y x ≡ false × Compare.lt x y ≡ false)
       × (is_nan y ≡ true → Compare.lt y x ≡ false × Compare.lt x y ≡ false)
-      × (Compare.lt x y ≡ true → Compare.lt y x ≡ false)
+      × (Compare.lt x y ≡ true → Compare.lt y x ≡ false × Compare.eq x y ≡ false)
       × (is_nan x ≡ false → is_nan y ≡ false → Compare.lt x y ≡ false → Compare.lt y x ≡ false → Compare.eq x y ≡ true)
-compared (nan s p m) (nan t q n) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
-compared (nan s p m) (inf t) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
-compared (nan s p m) (fin t n d) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
-compared (inf s) (nan t q n) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
-compared (inf s) (inf t) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
-compared (inf s) (fin t n d) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
-compared (fin s m e) (nan t q n) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
-compared (fin s m e) (inf t) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
-compared (fin s m e) (fin t n d) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. grind_qf only is, λ a b c d. grind_qf only (a, b, c, d))
+compared (nan s p m) (nan t q n) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. (grind_qf only is, grind_qf only is), λ a b c d. grind_qf only (a, b, c, d))
+compared (nan s p m) (inf t) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. (grind_qf only is, grind_qf only is), λ a b c d. grind_qf only (a, b, c, d))
+compared (nan s p m) (fin t n d) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. (grind_qf only is, grind_qf only is), λ a b c d. grind_qf only (a, b, c, d))
+compared (inf s) (nan t q n) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. (grind_qf only is, grind_qf only is), λ a b c d. grind_qf only (a, b, c, d))
+compared (inf s) (inf t) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. (grind_qf only is, grind_qf only is), λ a b c d. grind_qf only (a, b, c, d))
+compared (inf s) (fin t n d) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. (grind_qf only is, grind_qf only is), λ a b c d. grind_qf only (a, b, c, d))
+compared (fin s m e) (nan t q n) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. (grind_qf only is, grind_qf only is), λ a b c d. grind_qf only (a, b, c, d))
+compared (fin s m e) (inf t) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. (grind_qf only is, grind_qf only is), λ a b c d. grind_qf only (a, b, c, d))
+compared (fin s m e) (fin t n d) = (λ nan_. (grind_qf only nan_, grind_qf only nan_), λ nan_. (grind_qf only nan_, grind_qf only nan_), λ is. (grind_qf only is, grind_qf only is), λ a b c d. grind_qf only (a, b, c, d))
 
 min_seen : (p q : Bool) (x y : Float)
     → (is_nan (seen p x) || Compare.lt (seen q y) (seen p x)) ≡ (is_nan x || Compare.lt y x)
@@ -405,12 +399,12 @@ min_seen false false (fin _ _ _) (nan _ _ _) = refl
 min_seen false false (fin _ _ _) (inf _) = refl
 min_seen false false (fin _ _ _) (fin _ _ _) = refl
 
-pub min_holds : (mode : Mode) (format : Format) (r0 r1 r : ℕ) {a b : Value} (v : Value) → SameIfLevel format r0 r1
+pub min_holds : (mode : Mode) (format : Format) (r0 r1 r : ℕ) {a b : Value} (v : Value)
     → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value (S.min mode) a b ≡ some v
-    → r % 2 ^ fp_bits format ≡ fp_minnm format r0 r1
+    → r % 2 ^ fp_bits format ≡ cond (is_nan (in_register format r0)) (r1 % 2 ^ fp_bits format)
+        (cond (Compare.lt (in_register format r1) (in_register format r0)) (r1 % 2 ^ fp_bits format) (r0 % 2 ^ fp_bits format))
     → HoldsFloat format r v
-unfolding SameIfLevel
-min_holds mode format r0 r1 r v level held_a held_b gives is =
+min_holds mode format r0 r1 r v held_a held_b gives is =
     let x = in_register format r0 in
     let y = in_register format r1 in
     let (p, q, result) = on_registers (S.min mode) format r0 r1 refl held_a held_b gives in
@@ -421,21 +415,11 @@ min_holds mode format r0 r1 r v level held_a held_b gives is =
       holds_operand mode format r r0 (p || q) p v here (ap taken (sym c) ∙ asked) in
     let second = λ (here : r % 2 ^ fp_bits format ≡ r1 % 2 ^ fp_bits format) (c : (is_nan x || Compare.lt y x) ≡ true).
       holds_operand mode format r r1 (p || q) q v here (ap taken (sym c) ∙ asked) in
-    let (x_nan, y_nan, before, tied) = compared x y in
-    let (x_nan', y_nan', before', tied') = compared y x in
     by_cases (is_nan x)
-      (λ nx. by_cases (is_nan y)
-        (λ ny. holds_nan mode format r (p || q) q y v ny (is ∙ grind_qf only (nx, ny))
-          (ap taken {x = true} (grind_qf only nx) ∙ asked))
-        (λ ny. second (is ∙ grind_qf only (nx, ny)) (grind_qf only nx)))
-      (λ nx. by_cases (is_nan y)
-        (λ ny. first (is ∙ grind_qf only (nx, ny)) (grind_qf only (nx, (y_nan ny).0, (y_nan ny).1)))
-        (λ ny. by_cases (Compare.lt x y)
-          (λ less. first (is ∙ grind_qf only (nx, ny, less)) (grind_qf only (nx, before less)))
-          (λ not_less. by_cases (Compare.lt y x)
-            (λ more. second (is ∙ grind_qf only (nx, ny, not_less)) (grind_qf only more))
-            (λ not_more. first (is ∙ grind_qf only (nx, ny, not_less) ∙ sym (level (tied nx ny not_less not_more)))
-              (grind_qf only (nx, not_more))))))
+      (λ nx. second (is ∙ grind_qf only nx) (grind_qf only nx))
+      (λ nx. by_cases (Compare.lt y x)
+        (λ less. second (is ∙ grind_qf only (nx, less)) (grind_qf only less))
+        (λ not_less. first (is ∙ grind_qf only (nx, not_less)) (grind_qf only (nx, not_less))))
 
 max_seen : (p q : Bool) (x y : Float)
     → (is_nan (seen p x) || Compare.lt (seen p x) (seen q y)) ≡ (is_nan x || Compare.lt x y)
@@ -476,12 +460,12 @@ max_seen false false (fin _ _ _) (nan _ _ _) = refl
 max_seen false false (fin _ _ _) (inf _) = refl
 max_seen false false (fin _ _ _) (fin _ _ _) = refl
 
-pub max_holds : (mode : Mode) (format : Format) (r0 r1 r : ℕ) {a b : Value} (v : Value) → SameIfLevel format r0 r1
+pub max_holds : (mode : Mode) (format : Format) (r0 r1 r : ℕ) {a b : Value} (v : Value)
     → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value (S.max mode) a b ≡ some v
-    → r % 2 ^ fp_bits format ≡ fp_maxnm format r0 r1
+    → r % 2 ^ fp_bits format ≡ cond (is_nan (in_register format r0)) (r1 % 2 ^ fp_bits format)
+        (cond (Compare.lt (in_register format r0) (in_register format r1)) (r1 % 2 ^ fp_bits format) (r0 % 2 ^ fp_bits format))
     → HoldsFloat format r v
-unfolding SameIfLevel
-max_holds mode format r0 r1 r v level held_a held_b gives is =
+max_holds mode format r0 r1 r v held_a held_b gives is =
     let x = in_register format r0 in
     let y = in_register format r1 in
     let (p, q, result) = on_registers (S.max mode) format r0 r1 refl held_a held_b gives in
@@ -492,21 +476,135 @@ max_holds mode format r0 r1 r v level held_a held_b gives is =
       holds_operand mode format r r0 (p || q) p v here (ap taken (sym c) ∙ asked) in
     let second = λ (here : r % 2 ^ fp_bits format ≡ r1 % 2 ^ fp_bits format) (c : (is_nan x || Compare.lt x y) ≡ true).
       holds_operand mode format r r1 (p || q) q v here (ap taken (sym c) ∙ asked) in
-    let (x_nan, y_nan, before, tied) = compared x y in
-    let (x_nan', y_nan', before', tied') = compared y x in
     by_cases (is_nan x)
-      (λ nx. by_cases (is_nan y)
-        (λ ny. holds_nan mode format r (p || q) q y v ny (is ∙ grind_qf only (nx, ny))
-          (ap taken {x = true} (grind_qf only nx) ∙ asked))
-        (λ ny. second (is ∙ grind_qf only (nx, ny)) (grind_qf only nx)))
-      (λ nx. by_cases (is_nan y)
-        (λ ny. first (is ∙ grind_qf only (nx, ny)) (grind_qf only (nx, (y_nan ny).0, (y_nan ny).1)))
-        (λ ny. by_cases (Compare.lt y x)
-          (λ less. first (is ∙ grind_qf only (nx, ny, less)) (grind_qf only (nx, before' less)))
-          (λ not_less. by_cases (Compare.lt x y)
-            (λ more. second (is ∙ grind_qf only (nx, ny, not_less)) (grind_qf only more))
-            (λ not_more. first (is ∙ grind_qf only (nx, ny, not_less) ∙ sym (level (tied nx ny not_more not_less)))
-              (grind_qf only (nx, not_more))))))
+      (λ nx. second (is ∙ grind_qf only nx) (grind_qf only nx))
+      (λ nx. by_cases (Compare.lt x y)
+        (λ less. second (is ∙ grind_qf only (nx, less)) (grind_qf only less))
+        (λ not_less. first (is ∙ grind_qf only (nx, not_less)) (grind_qf only (nx, not_less))))
+
+extreme_seen : (wants_least p q : Bool) (x y : Float)
+    → extreme wants_least (seen p x) (seen q y) ≡ extreme wants_least x y
+extreme_seen _ true true (nan _ _ _) (nan _ _ _) = refl
+extreme_seen _ true true (nan _ _ _) (inf _) = refl
+extreme_seen _ true true (nan _ _ _) (fin _ _ _) = refl
+extreme_seen _ true true (inf _) (nan _ _ _) = refl
+extreme_seen _ true true (inf _) (inf _) = refl
+extreme_seen _ true true (inf _) (fin _ _ _) = refl
+extreme_seen _ true true (fin _ _ _) (nan _ _ _) = refl
+extreme_seen _ true true (fin _ _ _) (inf _) = refl
+extreme_seen _ true true (fin _ _ _) (fin _ _ _) = refl
+extreme_seen _ true false (nan _ _ _) (nan _ _ _) = refl
+extreme_seen _ true false (nan _ _ _) (inf _) = refl
+extreme_seen _ true false (nan _ _ _) (fin _ _ _) = refl
+extreme_seen _ true false (inf _) (nan _ _ _) = refl
+extreme_seen _ true false (inf _) (inf _) = refl
+extreme_seen _ true false (inf _) (fin _ _ _) = refl
+extreme_seen _ true false (fin _ _ _) (nan _ _ _) = refl
+extreme_seen _ true false (fin _ _ _) (inf _) = refl
+extreme_seen _ true false (fin _ _ _) (fin _ _ _) = refl
+extreme_seen _ false true (nan _ _ _) (nan _ _ _) = refl
+extreme_seen _ false true (nan _ _ _) (inf _) = refl
+extreme_seen _ false true (nan _ _ _) (fin _ _ _) = refl
+extreme_seen _ false true (inf _) (nan _ _ _) = refl
+extreme_seen _ false true (inf _) (inf _) = refl
+extreme_seen _ false true (inf _) (fin _ _ _) = refl
+extreme_seen _ false true (fin _ _ _) (nan _ _ _) = refl
+extreme_seen _ false true (fin _ _ _) (inf _) = refl
+extreme_seen _ false true (fin _ _ _) (fin _ _ _) = refl
+extreme_seen _ false false (nan _ _ _) (nan _ _ _) = refl
+extreme_seen _ false false (nan _ _ _) (inf _) = refl
+extreme_seen _ false false (nan _ _ _) (fin _ _ _) = refl
+extreme_seen _ false false (inf _) (nan _ _ _) = refl
+extreme_seen _ false false (inf _) (inf _) = refl
+extreme_seen _ false false (inf _) (fin _ _ _) = refl
+extreme_seen _ false false (fin _ _ _) (nan _ _ _) = refl
+extreme_seen _ false false (fin _ _ _) (inf _) = refl
+extreme_seen _ false false (fin _ _ _) (fin _ _ _) = refl
+
+not_nan_seen : (p : Bool) (x : Float) → is_nan x ≡ false → seen p x ≡ x
+not_nan_seen true (nan _ _ _) bad = absurd (false≢true (sym bad))
+not_nan_seen true (inf _) _ = refl
+not_nan_seen true (fin _ _ _) _ = refl
+not_nan_seen false x _ = refl
+
+pub minimum_holds : (mode : Mode) (format : Format) (r0 r1 r : ℕ) {a b : Value} (v : Value)
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value (S.minimum mode) a b ≡ some v
+    → r % 2 ^ fp_bits format ≡ fp_min format r0 r1
+    → HoldsFloat format r v
+minimum_holds mode format r0 r1 r v held_a held_b gives is =
+    let x = in_register format r0 in
+    let y = in_register format r1 in
+    let (p, q, result) = on_registers (S.minimum mode) format r0 r1 refl held_a held_b gives in
+    let ty = float_type format (p || q) in
+    let asked : float_result mode ty (extreme true x y) ≡ some v =
+      ap (float_result mode ty) (sym (extreme_seen true p q x y)) ∙ result in
+    by_cases (is_nan x || is_nan y)
+      (λ either.
+        let it = in_format format canonical_nan (Fits.nan-fits format) in
+        holds_result mode format r (p || q) canonical_nan v it
+          (is ∙ grind_qf only either ∙ native.Nat.mod-eq_of_lt it.small)
+          (ap (float_result mode ty) (grind_qf only either) ∙ asked))
+      (λ neither.
+        let nx : is_nan x ≡ false = grind_qf only neither in
+        let ny : is_nan y ≡ false = grind_qf only neither in
+        let c = Compare.lt x y || Compare.eq x y && is_sign_negative x in
+        by_cases c
+          (λ take_x.
+            holds_operand mode format r r0 (p || q) p v (is ∙ grind_qf only (neither, take_x))
+              (ap (float_result mode ty) (not_nan_seen p x nx) ∙ ap (float_result mode ty) (grind_qf only (neither, take_x)) ∙ asked))
+          (λ take_y.
+            holds_operand mode format r r1 (p || q) q v (is ∙ grind_qf only (neither, take_y))
+              (ap (float_result mode ty) (not_nan_seen q y ny) ∙ ap (float_result mode ty) (grind_qf only (neither, take_y)) ∙ asked)))
+
+eq_sym : (x y : Float) → Compare.eq x y ≡ Compare.eq y x
+eq_sym (nan _ _ _) (nan _ _ _) = refl
+eq_sym (nan _ _ _) (inf _) = refl
+eq_sym (nan _ _ _) (fin _ _ _) = refl
+eq_sym (inf _) (nan _ _ _) = refl
+eq_sym (inf s) (inf t) = grind_qf
+eq_sym (inf _) (fin _ _ _) = refl
+eq_sym (fin _ _ _) (nan _ _ _) = refl
+eq_sym (fin _ _ _) (inf _) = refl
+eq_sym (fin s m e) (fin t n d) = grind_qf
+
+pub maximum_holds : (mode : Mode) (format : Format) (r0 r1 r : ℕ) {a b : Value} (v : Value)
+    → HoldsFloat format r0 a → HoldsFloat format r1 b → binary_value (S.maximum mode) a b ≡ some v
+    → r % 2 ^ fp_bits format ≡ fp_max format r0 r1
+    → HoldsFloat format r v
+maximum_holds mode format r0 r1 r v held_a held_b gives is =
+    let x = in_register format r0 in
+    let y = in_register format r1 in
+    let (p, q, result) = on_registers (S.maximum mode) format r0 r1 refl held_a held_b gives in
+    let ty = float_type format (p || q) in
+    let asked : float_result mode ty (extreme false x y) ≡ some v =
+      ap (float_result mode ty) (sym (extreme_seen false p q x y)) ∙ result in
+    let (_, _, before, tied) = compared x y in
+    let (_, _, before', _) = compared y x in
+    by_cases (is_nan x || is_nan y)
+      (λ either.
+        let it = in_format format canonical_nan (Fits.nan-fits format) in
+        holds_result mode format r (p || q) canonical_nan v it
+          (is ∙ grind_qf only either ∙ native.Nat.mod-eq_of_lt it.small)
+          (ap (float_result mode ty) (grind_qf only either) ∙ asked))
+      (λ neither.
+        let nx : is_nan x ≡ false = grind_qf only neither in
+        let ny : is_nan y ≡ false = grind_qf only neither in
+        let same_cond : (Compare.lt y x || Compare.eq x y && not (is_sign_negative x))
+              ≡ beq (Compare.lt x y || Compare.eq x y && is_sign_negative x) false =
+          by_cases (Compare.lt x y)
+            (λ lt_xy. grind_qf only (lt_xy, (before lt_xy).0, (before lt_xy).1))
+            (λ nlt_xy. by_cases (Compare.lt y x)
+              (λ lt_yx. grind_qf only (nlt_xy, lt_yx, (before' lt_yx).1, eq_sym x y))
+              (λ nlt_yx. grind_qf only (nlt_xy, nlt_yx, tied nx ny nlt_xy nlt_yx))) in
+        by_cases (Compare.lt y x || Compare.eq x y && not (is_sign_negative x))
+          (λ take_x.
+            let take_x' : beq (Compare.lt x y || Compare.eq x y && is_sign_negative x) false ≡ true = sym same_cond ∙ take_x in
+            holds_operand mode format r r0 (p || q) p v (is ∙ grind_qf only (neither, take_x))
+              (ap (float_result mode ty) (not_nan_seen p x nx) ∙ ap (float_result mode ty) (grind_qf only (neither, take_x')) ∙ asked))
+          (λ take_y.
+            let take_y' : beq (Compare.lt x y || Compare.eq x y && is_sign_negative x) false ≡ false = sym same_cond ∙ take_y in
+            holds_operand mode format r r1 (p || q) q v (is ∙ grind_qf only (neither, take_y))
+              (ap (float_result mode ty) (not_nan_seen q y ny) ∙ ap (float_result mode ty) (grind_qf only (neither, take_y')) ∙ asked)))
 
 -- ---- The sign of one float and the size of another
 
@@ -574,23 +672,6 @@ copy_holds binary32 r0 r1 r v (if_number _ _) (if_number bits is_b) gives is = a
 copy_holds binary64 r0 r1 r v (exactly _ _) (if_number bits is_b) gives is = absurd (none-ne-some v gives)
 copy_holds binary64 r0 r1 r v (if_number _ _) (if_number bits is_b) gives is = absurd (none-ne-some v gives)
 
-pub tie_moved : (format : Format) (r0 r1 s0 s1 : ℕ)
-    → s0 % 2 ^ fp_bits format ≡ r0 % 2 ^ fp_bits format → s1 % 2 ^ fp_bits format ≡ r1 % 2 ^ fp_bits format
-    → SameIfLevel format r0 r1 → SameIfLevel format s0 s1
-unfolding SameIfLevel
-tie_moved format r0 r1 s0 s1 one two level tied =
-    one ∙ level (ap₂ (λ m n. Compare.eq (of_bits format m) (of_bits format n)) (sym one) (sym two) ∙ tied) ∙ sym two
-
--- Where the operands are zeros with different signs, the instruction gives the second one, and the
--- language asks for the first. So the theorems about `min` and `max` leave that case out.
-abbrev pub CorrectFloatExtreme : BinaryOp → Format → List ℕ → Type 0
-CorrectFloatExtreme op format words =
-    (a b v : Value)
-    → binary_value op a b ≡ some v
-    → Computes words is_scratch 2
-        (λ cpu. HoldsFloat format (x cpu 0) a × HoldsFloat format (x cpu 1) b × SameIfLevel format (x cpu 0) (x cpu 1))
-        (λ after. HoldsFloat format (x after 0) v)
-
 -- ---- The instructions leave the rest of the register clear
 
 pub neg-lt : (format : Format) (r : ℕ) → fp_neg format r < 2 ^ fp_bits format
@@ -601,13 +682,13 @@ pub abs-lt : (format : Format) (r : ℕ) → fp_abs format r < 2 ^ fp_bits forma
 abs-lt binary32 r = omega only (native.Bits.bit_and-le_left (r % 2 ^ 32) (RattleArm64.Words.ones 31))
 abs-lt binary64 r = omega only (native.Bits.bit_and-le_left (r % 2 ^ 64) (RattleArm64.Words.ones 63))
 
-pub min-lt : (format : Format) (r s : ℕ) → fp_minnm format r s < 2 ^ fp_bits format
-min-lt binary32 r s = grind_qf
-min-lt binary64 r s = grind_qf
+pub minimum-lt : (format : Format) (r s : ℕ) → fp_min format r s < 2 ^ fp_bits format
+minimum-lt binary32 r s = grind_qf
+minimum-lt binary64 r s = grind_qf
 
-pub max-lt : (format : Format) (r s : ℕ) → fp_maxnm format r s < 2 ^ fp_bits format
-max-lt binary32 r s = grind_qf
-max-lt binary64 r s = grind_qf
+pub maximum-lt : (format : Format) (r s : ℕ) → fp_max format r s < 2 ^ fp_bits format
+maximum-lt binary32 r s = grind_qf
+maximum-lt binary64 r s = grind_qf
 
 -- ---- Equal floats have the same pattern
 

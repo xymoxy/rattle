@@ -10,7 +10,7 @@ def X(i): return "0" if i==31 else f"x cpu {i}"
 def signed(v,bits): return v+2**64-2**bits if v>>(bits-1) else v
 FMT={0:("binary32",32),1:("binary64",64)}
 def put_v(d,v): return f"put_v {d} ({v}) cpu"
-FP2={2:"fp_add",3:"fp_sub",0:"fp_mul",1:"fp_div",7:"fp_minnm",6:"fp_maxnm"}  # the model has no `fmin` and no `fmax`
+FP2={2:"fp_add",3:"fp_sub",0:"fp_mul",1:"fp_div",4:"fp_max",5:"fp_min",6:"fp_maxnm",7:"fp_minnm"}
 WAY={8:"ties_even",9:"toward_positive",10:"toward_negative",11:"toward_zero",12:"ties_away"}
 def desc_float(w):
     d,n,m=f(w,0,5),f(w,5,5),f(w,16,5); ty=f(w,22,2)
@@ -43,6 +43,9 @@ def desc(w):
     d,n,m=f(w,0,5),f(w,5,5),f(w,16,5)
     top=w>>21
     if desc_float(w): return desc_float(w)
+    if w>>10==0x0E205800>>10: return "cnt_8b",put_v(d,f"cnt8 (cpu.registers.v {n})")
+    if w>>10==0x0E31B800>>10: return "addv_8b",put_v(d,f"addv8 (cpu.registers.v {n})")
+    if w>>10==0x0E013C00>>10: return "umov_b0",put(d,f"get_lane 8 (cpu.registers.v {n}) 0")
     if w>>26==5: return "b",f"jump true {signed(f(w,0,26),26)} cpu"
     c="cond cpu.registers.nzcv.c 1 0"
     for base,k in ((0x9A000000,"adc"),(0xBA000000,"adcs"),(0xDA000000,"sbc"),(0xFA000000,"sbcs")):

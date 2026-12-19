@@ -4,14 +4,14 @@
 -- Operations on floats.
 -- Written by `extract/extract.py` from the words that the emitter gave.
 
-from Arm64Ops.FloatSigns use neg_holds, abs_holds, sqrt_holds, whole_holds, is_nan_gives, canonical_holds, min_holds, max_holds, joined_word, copy_holds, tie_moved, CorrectFloatExtreme, neg-lt, abs-lt, min-lt, max-lt
+from Arm64Ops.FloatSigns use neg_holds, abs_holds, sqrt_holds, whole_holds, is_nan_gives, canonical_holds, min_holds, max_holds, minimum_holds, maximum_holds, joined_word, copy_holds, neg-lt, abs-lt, minimum-lt, maximum-lt
 from Arm64Ops.FloatValues use in_register, add_holds, sub_holds, mul_holds, div_holds, eq_gives, ne_gives, lt_gives, le_gives, gt_gives, ge_gives, moved, CorrectFloat, CorrectFloatTest, CorrectFloatUnary, CorrectIsNan, float_flags, gt_flag, ge_flag
-from Arm64Ops.Instructions use does_8a090000, does_8a0a0021, does_9a897000, does_9a9f07e0, does_9a9f17e0, does_9a9f57e0, does_9a9f77e0, does_9a9f87e0, does_9a9fb7e0, does_9a9fd7e0, does_1e20c000, does_1e60c000, does_1e202000, does_1e212000, does_1e602000, does_1e612000, does_1e270000, does_1e270021, does_9e670000, does_9e670021, does_1e260000, does_9e660000, does_1e214000, does_1e614000, does_1e212800, does_1e612800, does_1e211800, does_1e611800, does_1e216800, does_1e616800, does_1e217800, does_1e617800, does_1e210800, does_1e610800, does_1e213800, does_1e613800, does_1e244000, does_1e24c000, does_1e254000, does_1e25c000, does_1e264000, does_1e644000, does_1e64c000, does_1e654000, does_1e65c000, does_1e664000, does_1e21c000, does_1e61c000, does_f2afffe9, does_f2bfffe9, does_f2dfffe9, does_f2efffe9, does_d29fffe9, does_d2aff809, does_d2b0000a, does_d2efff09, does_d2f0000a, does_aa010000
+from Arm64Ops.Instructions use does_8a090000, does_8a0a0021, does_9a804020, does_9a806020, does_9a80c020, does_9a897000, does_9a9f07e0, does_9a9f17e0, does_9a9f57e0, does_9a9f77e0, does_9a9f87e0, does_9a9fb7e0, does_9a9fd7e0, does_1e20c000, does_1e60c000, does_1e202000, does_1e212000, does_1e602000, does_1e612000, does_1e270000, does_1e270021, does_9e670000, does_9e670021, does_1e260000, does_9e660000, does_1e214000, does_1e614000, does_1e212800, does_1e612800, does_1e211800, does_1e611800, does_1e214800, does_1e614800, does_1e215800, does_1e615800, does_1e210800, does_1e610800, does_1e213800, does_1e613800, does_1e244000, does_1e24c000, does_1e254000, does_1e25c000, does_1e264000, does_1e644000, does_1e64c000, does_1e654000, does_1e65c000, does_1e664000, does_1e21c000, does_1e61c000, does_f2afffe9, does_f2bfffe9, does_f2dfffe9, does_f2efffe9, does_d29fffe9, does_d2aff809, does_d2b0000a, does_d2efff09, does_d2f0000a, does_aa010000
 from Arm64Ops.Run use put, put_v, set_flags, skip, x
 from Arm64Ops.Spec use arrived, fetch_at, step
 from Prim.Native.Nat use bit_and, bit_or, ◌%◌, ◌*◌, ◌+◌, ◌^◌
-from RattleArm64.Simd use fp_abs, fp_add, fp_cmp, fp_div, fp_maxnm, fp_minnm, fp_mul, fp_neg, fp_rint, fp_sqrt, fp_sub
-from RattleArm64.Words use cond_holds, eq, ge, gt, hi, le, lt, ne, pl, trunc, vc
+from RattleArm64.Simd use fp_abs, fp_add, fp_cmp, fp_div, fp_max, fp_min, fp_mul, fp_neg, fp_rint, fp_sqrt, fp_sub
+from RattleArm64.Words use cond_holds, eq, ge, gt, hi, le, lt, mi, ne, pl, trunc, vc, vs
 from RattleIeee.Arithmetic use ties_away, ties_even, toward_negative, toward_positive, toward_zero
 from RattleIeee.Float use binary32, binary64, is_nan
 from RattleLanguage.Syntax use strict
@@ -554,7 +554,7 @@ ge_f32 a b v gives image rights cpu start code held =
       same_exclusive = refl;
     })))))
 
-pub min_strict_f32 : CorrectFloatExtreme (S.min strict) binary32 [ 0x1e270000, 0x1e270021, 0x1e217800, 0x1e260000 ]
+pub min_strict_f32 : CorrectFloat (S.min strict) binary32 [ 0x1e270000, 0x1e270021, 0x1e212000, 0x9a80c020, 0x1e202000, 0x9a806020 ]
 min_strict_f32 a b v gives image rights cpu start code held =
     let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
     let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 32) cpu in
@@ -563,14 +563,82 @@ min_strict_f32 a b v gives image rights cpu start code held =
     let c2 = put_v 1 (x c1 1 % 2 ^ 64 % 2 ^ 32) c1 in
     let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
     step 0x1e270021 c2 (fetch_at code 1 0x1e270021 refl p1) refl (does_1e270021 rights c1) (
-    let c3 = put_v 0 (fp_minnm binary32 (c2.registers.v 0) (c2.registers.v 1)) c2 in
+    let c3 = skip (set_flags (fp_cmp binary32 (c2.registers.v 0) (c2.registers.v 1)) c2) in
     let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
-    step 0x1e217800 c3 (fetch_at code 2 0x1e217800 refl p2) refl (does_1e217800 rights c2) (
+    step 0x1e212000 c3 (fetch_at code 2 0x1e212000 refl p2) refl (does_1e212000 rights c2) (
+    let c4 = put 0 (cond (cond_holds gt c3.registers.nzcv) (x c3 1) (x c3 0)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9a80c020 c4 (fetch_at code 3 0x9a80c020 refl p3) refl (does_9a80c020 rights c3) (
+    let c5 = skip (set_flags (fp_cmp binary32 (c4.registers.v 0) (c4.registers.v 0)) c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x1e202000 c5 (fetch_at code 4 0x1e202000 refl p4) refl (does_1e202000 rights c4) (
+    let c6 = put 0 (cond (cond_holds vs c5.registers.nzcv) (x c5 1) (x c5 0)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x9a806020 c6 (fetch_at code 5 0x9a806020 refl p5) refl (does_9a806020 rights c5) (
+    arrived (record {
+      result = min_holds strict binary32 (x cpu 0) (x cpu 1) (x c6 0) v held.0 held.1 gives (grind_qf only ((float_flags binary32 (c2.registers.v 0) (c2.registers.v 1)).3, (float_flags binary32 (c2.registers.v 0) (c2.registers.v 0)).5));
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))
+
+pub max_strict_f32 : CorrectFloat (S.max strict) binary32 [ 0x1e270000, 0x1e270021, 0x1e212000, 0x9a804020, 0x1e202000, 0x9a806020 ]
+max_strict_f32 a b v gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x1e270000 c1 (fetch_at code 0 0x1e270000 refl p0) refl (does_1e270000 rights cpu) (
+    let c2 = put_v 1 (x c1 1 % 2 ^ 64 % 2 ^ 32) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x1e270021 c2 (fetch_at code 1 0x1e270021 refl p1) refl (does_1e270021 rights c1) (
+    let c3 = skip (set_flags (fp_cmp binary32 (c2.registers.v 0) (c2.registers.v 1)) c2) in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x1e212000 c3 (fetch_at code 2 0x1e212000 refl p2) refl (does_1e212000 rights c2) (
+    let c4 = put 0 (cond (cond_holds mi c3.registers.nzcv) (x c3 1) (x c3 0)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9a804020 c4 (fetch_at code 3 0x9a804020 refl p3) refl (does_9a804020 rights c3) (
+    let c5 = skip (set_flags (fp_cmp binary32 (c4.registers.v 0) (c4.registers.v 0)) c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x1e202000 c5 (fetch_at code 4 0x1e202000 refl p4) refl (does_1e202000 rights c4) (
+    let c6 = put 0 (cond (cond_holds vs c5.registers.nzcv) (x c5 1) (x c5 0)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x9a806020 c6 (fetch_at code 5 0x9a806020 refl p5) refl (does_9a806020 rights c5) (
+    arrived (record {
+      result = max_holds strict binary32 (x cpu 0) (x cpu 1) (x c6 0) v held.0 held.1 gives (grind_qf only ((float_flags binary32 (c2.registers.v 0) (c2.registers.v 1)).1, (float_flags binary32 (c2.registers.v 0) (c2.registers.v 0)).5));
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))
+
+pub minimum_strict_f32 : CorrectFloat (S.minimum strict) binary32 [ 0x1e270000, 0x1e270021, 0x1e215800, 0x1e260000 ]
+minimum_strict_f32 a b v gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x1e270000 c1 (fetch_at code 0 0x1e270000 refl p0) refl (does_1e270000 rights cpu) (
+    let c2 = put_v 1 (x c1 1 % 2 ^ 64 % 2 ^ 32) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x1e270021 c2 (fetch_at code 1 0x1e270021 refl p1) refl (does_1e270021 rights c1) (
+    let c3 = put_v 0 (fp_min binary32 (c2.registers.v 0) (c2.registers.v 1)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x1e215800 c3 (fetch_at code 2 0x1e215800 refl p2) refl (does_1e215800 rights c2) (
     let c4 = put 0 (c3.registers.v 0 % 2 ^ 32) c3 in
     let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
     step 0x1e260000 c4 (fetch_at code 3 0x1e260000 refl p3) refl (does_1e260000 rights c3) (
     arrived (record {
-      result = min_holds strict binary32 (c2.registers.v 0) (c2.registers.v 1) (x c4 0) v (tie_moved binary32 (x cpu 0) (x cpu 1) (c2.registers.v 0) (c2.registers.v 1) omega omega held.2) (moved binary32 (x cpu 0) (c2.registers.v 0) omega held.0) (moved binary32 (x cpu 1) (c2.registers.v 1) omega held.1) gives (omega only (min-lt binary32 (c2.registers.v 0) (c2.registers.v 1)));
+      result = minimum_holds strict binary32 (c2.registers.v 0) (c2.registers.v 1) (x c4 0) v (moved binary32 (x cpu 0) (c2.registers.v 0) omega held.0) (moved binary32 (x cpu 1) (c2.registers.v 1) omega held.1) gives (omega only (minimum-lt binary32 (c2.registers.v 0) (c2.registers.v 1)));
       untouched = λ i other. grind_qf only other;
       untouched_v = λ i other. grind_qf only other;
       next = p4;
@@ -582,8 +650,8 @@ min_strict_f32 a b v gives image rights cpu start code held =
       same_exclusive = refl;
     })))))
 
-pub max_strict_f32 : CorrectFloatExtreme (S.max strict) binary32 [ 0x1e270000, 0x1e270021, 0x1e216800, 0x1e260000 ]
-max_strict_f32 a b v gives image rights cpu start code held =
+pub maximum_strict_f32 : CorrectFloat (S.maximum strict) binary32 [ 0x1e270000, 0x1e270021, 0x1e214800, 0x1e260000 ]
+maximum_strict_f32 a b v gives image rights cpu start code held =
     let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
     let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 32) cpu in
     let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
@@ -591,14 +659,14 @@ max_strict_f32 a b v gives image rights cpu start code held =
     let c2 = put_v 1 (x c1 1 % 2 ^ 64 % 2 ^ 32) c1 in
     let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
     step 0x1e270021 c2 (fetch_at code 1 0x1e270021 refl p1) refl (does_1e270021 rights c1) (
-    let c3 = put_v 0 (fp_maxnm binary32 (c2.registers.v 0) (c2.registers.v 1)) c2 in
+    let c3 = put_v 0 (fp_max binary32 (c2.registers.v 0) (c2.registers.v 1)) c2 in
     let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
-    step 0x1e216800 c3 (fetch_at code 2 0x1e216800 refl p2) refl (does_1e216800 rights c2) (
+    step 0x1e214800 c3 (fetch_at code 2 0x1e214800 refl p2) refl (does_1e214800 rights c2) (
     let c4 = put 0 (c3.registers.v 0 % 2 ^ 32) c3 in
     let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
     step 0x1e260000 c4 (fetch_at code 3 0x1e260000 refl p3) refl (does_1e260000 rights c3) (
     arrived (record {
-      result = max_holds strict binary32 (c2.registers.v 0) (c2.registers.v 1) (x c4 0) v (tie_moved binary32 (x cpu 0) (x cpu 1) (c2.registers.v 0) (c2.registers.v 1) omega omega held.2) (moved binary32 (x cpu 0) (c2.registers.v 0) omega held.0) (moved binary32 (x cpu 1) (c2.registers.v 1) omega held.1) gives (omega only (max-lt binary32 (c2.registers.v 0) (c2.registers.v 1)));
+      result = maximum_holds strict binary32 (c2.registers.v 0) (c2.registers.v 1) (x c4 0) v (moved binary32 (x cpu 0) (c2.registers.v 0) omega held.0) (moved binary32 (x cpu 1) (c2.registers.v 1) omega held.1) gives (omega only (maximum-lt binary32 (c2.registers.v 0) (c2.registers.v 1)));
       untouched = λ i other. grind_qf only other;
       untouched_v = λ i other. grind_qf only other;
       next = p4;
@@ -1178,7 +1246,7 @@ ge_f64 a b v gives image rights cpu start code held =
       same_exclusive = refl;
     })))))
 
-pub min_strict_f64 : CorrectFloatExtreme (S.min strict) binary64 [ 0x9e670000, 0x9e670021, 0x1e617800, 0x9e660000 ]
+pub min_strict_f64 : CorrectFloat (S.min strict) binary64 [ 0x9e670000, 0x9e670021, 0x1e612000, 0x9a80c020, 0x1e602000, 0x9a806020 ]
 min_strict_f64 a b v gives image rights cpu start code held =
     let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
     let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 64) cpu in
@@ -1187,14 +1255,82 @@ min_strict_f64 a b v gives image rights cpu start code held =
     let c2 = put_v 1 (x c1 1 % 2 ^ 64 % 2 ^ 64) c1 in
     let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
     step 0x9e670021 c2 (fetch_at code 1 0x9e670021 refl p1) refl (does_9e670021 rights c1) (
-    let c3 = put_v 0 (fp_minnm binary64 (c2.registers.v 0) (c2.registers.v 1)) c2 in
+    let c3 = skip (set_flags (fp_cmp binary64 (c2.registers.v 0) (c2.registers.v 1)) c2) in
     let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
-    step 0x1e617800 c3 (fetch_at code 2 0x1e617800 refl p2) refl (does_1e617800 rights c2) (
+    step 0x1e612000 c3 (fetch_at code 2 0x1e612000 refl p2) refl (does_1e612000 rights c2) (
+    let c4 = put 0 (cond (cond_holds gt c3.registers.nzcv) (x c3 1) (x c3 0)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9a80c020 c4 (fetch_at code 3 0x9a80c020 refl p3) refl (does_9a80c020 rights c3) (
+    let c5 = skip (set_flags (fp_cmp binary64 (c4.registers.v 0) (c4.registers.v 0)) c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x1e602000 c5 (fetch_at code 4 0x1e602000 refl p4) refl (does_1e602000 rights c4) (
+    let c6 = put 0 (cond (cond_holds vs c5.registers.nzcv) (x c5 1) (x c5 0)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x9a806020 c6 (fetch_at code 5 0x9a806020 refl p5) refl (does_9a806020 rights c5) (
+    arrived (record {
+      result = min_holds strict binary64 (x cpu 0) (x cpu 1) (x c6 0) v held.0 held.1 gives (grind_qf only ((float_flags binary64 (c2.registers.v 0) (c2.registers.v 1)).3, (float_flags binary64 (c2.registers.v 0) (c2.registers.v 0)).5));
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))
+
+pub max_strict_f64 : CorrectFloat (S.max strict) binary64 [ 0x9e670000, 0x9e670021, 0x1e612000, 0x9a804020, 0x1e602000, 0x9a806020 ]
+max_strict_f64 a b v gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 64) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9e670000 c1 (fetch_at code 0 0x9e670000 refl p0) refl (does_9e670000 rights cpu) (
+    let c2 = put_v 1 (x c1 1 % 2 ^ 64 % 2 ^ 64) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e670021 c2 (fetch_at code 1 0x9e670021 refl p1) refl (does_9e670021 rights c1) (
+    let c3 = skip (set_flags (fp_cmp binary64 (c2.registers.v 0) (c2.registers.v 1)) c2) in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x1e612000 c3 (fetch_at code 2 0x1e612000 refl p2) refl (does_1e612000 rights c2) (
+    let c4 = put 0 (cond (cond_holds mi c3.registers.nzcv) (x c3 1) (x c3 0)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9a804020 c4 (fetch_at code 3 0x9a804020 refl p3) refl (does_9a804020 rights c3) (
+    let c5 = skip (set_flags (fp_cmp binary64 (c4.registers.v 0) (c4.registers.v 0)) c4) in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0x1e602000 c5 (fetch_at code 4 0x1e602000 refl p4) refl (does_1e602000 rights c4) (
+    let c6 = put 0 (cond (cond_holds vs c5.registers.nzcv) (x c5 1) (x c5 0)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x9a806020 c6 (fetch_at code 5 0x9a806020 refl p5) refl (does_9a806020 rights c5) (
+    arrived (record {
+      result = max_holds strict binary64 (x cpu 0) (x cpu 1) (x c6 0) v held.0 held.1 gives (grind_qf only ((float_flags binary64 (c2.registers.v 0) (c2.registers.v 1)).1, (float_flags binary64 (c2.registers.v 0) (c2.registers.v 0)).5));
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p6;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))
+
+pub minimum_strict_f64 : CorrectFloat (S.minimum strict) binary64 [ 0x9e670000, 0x9e670021, 0x1e615800, 0x9e660000 ]
+minimum_strict_f64 a b v gives image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 64) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9e670000 c1 (fetch_at code 0 0x9e670000 refl p0) refl (does_9e670000 rights cpu) (
+    let c2 = put_v 1 (x c1 1 % 2 ^ 64 % 2 ^ 64) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e670021 c2 (fetch_at code 1 0x9e670021 refl p1) refl (does_9e670021 rights c1) (
+    let c3 = put_v 0 (fp_min binary64 (c2.registers.v 0) (c2.registers.v 1)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x1e615800 c3 (fetch_at code 2 0x1e615800 refl p2) refl (does_1e615800 rights c2) (
     let c4 = put 0 (c3.registers.v 0 % 2 ^ 64) c3 in
     let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
     step 0x9e660000 c4 (fetch_at code 3 0x9e660000 refl p3) refl (does_9e660000 rights c3) (
     arrived (record {
-      result = min_holds strict binary64 (c2.registers.v 0) (c2.registers.v 1) (x c4 0) v (tie_moved binary64 (x cpu 0) (x cpu 1) (c2.registers.v 0) (c2.registers.v 1) omega omega held.2) (moved binary64 (x cpu 0) (c2.registers.v 0) omega held.0) (moved binary64 (x cpu 1) (c2.registers.v 1) omega held.1) gives (omega only (min-lt binary64 (c2.registers.v 0) (c2.registers.v 1)));
+      result = minimum_holds strict binary64 (c2.registers.v 0) (c2.registers.v 1) (x c4 0) v (moved binary64 (x cpu 0) (c2.registers.v 0) omega held.0) (moved binary64 (x cpu 1) (c2.registers.v 1) omega held.1) gives (omega only (minimum-lt binary64 (c2.registers.v 0) (c2.registers.v 1)));
       untouched = λ i other. grind_qf only other;
       untouched_v = λ i other. grind_qf only other;
       next = p4;
@@ -1206,8 +1342,8 @@ min_strict_f64 a b v gives image rights cpu start code held =
       same_exclusive = refl;
     })))))
 
-pub max_strict_f64 : CorrectFloatExtreme (S.max strict) binary64 [ 0x9e670000, 0x9e670021, 0x1e616800, 0x9e660000 ]
-max_strict_f64 a b v gives image rights cpu start code held =
+pub maximum_strict_f64 : CorrectFloat (S.maximum strict) binary64 [ 0x9e670000, 0x9e670021, 0x1e614800, 0x9e660000 ]
+maximum_strict_f64 a b v gives image rights cpu start code held =
     let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
     let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 64) cpu in
     let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
@@ -1215,14 +1351,14 @@ max_strict_f64 a b v gives image rights cpu start code held =
     let c2 = put_v 1 (x c1 1 % 2 ^ 64 % 2 ^ 64) c1 in
     let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
     step 0x9e670021 c2 (fetch_at code 1 0x9e670021 refl p1) refl (does_9e670021 rights c1) (
-    let c3 = put_v 0 (fp_maxnm binary64 (c2.registers.v 0) (c2.registers.v 1)) c2 in
+    let c3 = put_v 0 (fp_max binary64 (c2.registers.v 0) (c2.registers.v 1)) c2 in
     let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
-    step 0x1e616800 c3 (fetch_at code 2 0x1e616800 refl p2) refl (does_1e616800 rights c2) (
+    step 0x1e614800 c3 (fetch_at code 2 0x1e614800 refl p2) refl (does_1e614800 rights c2) (
     let c4 = put 0 (c3.registers.v 0 % 2 ^ 64) c3 in
     let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
     step 0x9e660000 c4 (fetch_at code 3 0x9e660000 refl p3) refl (does_9e660000 rights c3) (
     arrived (record {
-      result = max_holds strict binary64 (c2.registers.v 0) (c2.registers.v 1) (x c4 0) v (tie_moved binary64 (x cpu 0) (x cpu 1) (c2.registers.v 0) (c2.registers.v 1) omega omega held.2) (moved binary64 (x cpu 0) (c2.registers.v 0) omega held.0) (moved binary64 (x cpu 1) (c2.registers.v 1) omega held.1) gives (omega only (max-lt binary64 (c2.registers.v 0) (c2.registers.v 1)));
+      result = maximum_holds strict binary64 (c2.registers.v 0) (c2.registers.v 1) (x c4 0) v (moved binary64 (x cpu 0) (c2.registers.v 0) omega held.0) (moved binary64 (x cpu 1) (c2.registers.v 1) omega held.1) gives (omega only (maximum-lt binary64 (c2.registers.v 0) (c2.registers.v 1)));
       untouched = λ i other. grind_qf only other;
       untouched_v = λ i other. grind_qf only other;
       next = p4;

@@ -11,7 +11,8 @@ from RattleArm64.Syntax use
     add_sub_carry, add_sub_ext, add_sub_imm, add_sub_shift, adr, atomic_cas, atomic_rmw,
     atomic_size_code, bfm, bit_op1, bitfield, blr, br, branch_cond, branch_imm, branch_reg, brk,
     clrex, clz, compare_branch, cond_compare, cond_select, csel, csinc, csinv, csneg,
-    decode_atomic_size, div, dmb, extr, fabs, fadd, fdiv, fmadd, fmaxnm, fminnm, fmov, fmsub, fmul,
+    decode_atomic_size, div, dmb, extr, fabs, fadd, fdiv, fmadd, fmax, fmaxnm, fmin, fminnm, fmov,
+    fmsub, fmul,
     fneg, fnmadd, fnmsub, fp_bin, fp_cmp, fp_cvt, fp_from_int, fp_mov_gpr, fp_mul_add, fp_rint,
     fp_to_int, fp_un, fsqrt, fsub, hint, isb, ish, ishld, ishst, ldadd, ldclr, ldeor, ldset, ldsmax,
     ldsmin, ldumax, ldumin, load_acquire, load_exclusive, load_s32, load_s64, load_store,
@@ -19,8 +20,9 @@ from RattleArm64.Syntax use
     movz, mrs_tpidrro, mul_add_sub, mul_high, nop, op_and, op_ands, op_eor, op_orr, pair_offset,
     pair_post, pair_pre, post_index, pre_index, rbit, reg_off, ret, rev16, rev32, rev64, sbfm,
     shift_var, store_exclusive, store_m, store_release, swp, test_branch, trap, ubfm, udf,
-    unscaled_off, unsigned_off, vadd, vand, vbic, vbsl, vcmeq, vcmge, vcmgt, vcmhi, vcmhs, vec_bit,
-    vec_dup_gpr, vec_ext, vec_fp_bin, vec_fp_sqrt, vec_ins_gpr, vec_int_bin, vec_int_neg,
+    unscaled_off, unsigned_off, vadd, vand, vbic, vbsl, vcmeq, vcmge, vcmgt, vcmhi, vcmhs,
+    vec_addv, vec_bit, vec_cnt, vec_dup_gpr, vec_ext, vec_fp_bin, vec_fp_sqrt, vec_ins_gpr,
+    vec_int_bin, vec_int_neg,
     vec_mov_gpr, vec_mvn, vec_rev, vec_shift, vec_tbl, veor, vfadd, vfcmeq, vfcmge, vfcmgt, vfdiv,
     vfmul, vfsub, vmul, vorn, vorr, vshl, vsshr, vsub, vushr, vuzp1, vuzp2, vzip1, vzip2, yield
 from RattleArm64.Words use
@@ -405,7 +407,17 @@ encode (mrs_tpidrro rt) = only_if (ltb rt 32) (0xd53bd060 + rt)
 encode (trap brk imm16) = only_if (ltb imm16 65536) (0xd4200000 + imm16 * 32)
 encode (trap udf imm16) = only_if (ltb imm16 65536) imm16
 encode (fp_bin fmt op rm rn rd) =
-    let opc : ℕ = elim op [ fmul ↦ 0 | fdiv ↦ 1 | fadd ↦ 2 | fsub ↦ 3 | fmaxnm ↦ 6 | fminnm ↦ 7 ] in
+    let opc : ℕ =
+      elim op [
+        | fmul ↦ 0
+        | fdiv ↦ 1
+        | fadd ↦ 2
+        | fsub ↦ 3
+        | fmax ↦ 4
+        | fmin ↦ 5
+        | fmaxnm ↦ 6
+        | fminnm ↦ 7
+      ] in
     only_if (ltb rm 32 && ltb rn 32 && ltb rd 32)
       (0x1e200800 + fmt_code fmt * 2 ^ 22 + rm * 2 ^ 16 + opc * 2 ^ 12 + rn * 32 + rd)
 encode (fp_mul_add fmt op rm ra rn rd) =
@@ -580,6 +592,17 @@ encode (vec_fp_bin fmt op rm rn rd) =
     ])
 encode (vec_fp_sqrt fmt rn rd) =
     only_if (ltb rn 32 && ltb rd 32) (0x6ea1f800 + fmt_code fmt * 2 ^ 22 + rn * 32 + rd)
+encode (vec_cnt is_q rn rd) =
+    only_if (ltb rn 32 && ltb rd 32) (0x0e205800 + b2n is_q * 2 ^ 30 + rn * 32 + rd)
+encode (vec_addv is_q elem_bits rn rd) =
+    let sz_opt : Option ℕ = cond (eqb elem_bits 8) (some 0) (
+      cond (eqb elem_bits 16) (some 1) (cond (is_q && eqb elem_bits 32) (some 2) none)) in
+    elim sz_opt [
+      | none ↦ none
+      | some sz ↦
+          only_if (ltb rn 32 && ltb rd 32)
+            (0x0e31b800 + b2n is_q * 2 ^ 30 + sz * 2 ^ 22 + rn * 32 + rd)
+    ]
 
 -- ## Decode
 
@@ -820,8 +843,10 @@ decode_fp_neon w =
               let op_opt : Option FpBinOp = cond (eqb opc 0) (some fmul) (
                 cond (eqb opc 1) (some fdiv) (
                   cond (eqb opc 2) (some fadd) (
-                    cond (eqb opc 3) (some fsub)
-                      (cond (eqb opc 6) (some fmaxnm) (cond (eqb opc 7) (some fminnm) none))))) in
+                    cond (eqb opc 3) (some fsub) (
+                      cond (eqb opc 4) (some fmax) (
+                        cond (eqb opc 5) (some fmin)
+                          (cond (eqb opc 6) (some fmaxnm) (cond (eqb opc 7) (some fminnm) none))))))) in
               elim op_opt [ some op ↦ some (fp_bin fmt op rm rn rd) | none ↦ none ]
         ])
         -- Scalar FP unary/rint/cmp/cvt/int/mov
@@ -882,7 +907,22 @@ decode_fp_neon w =
                         (eqb (field w 24 8) 0x6e && eqb (field w 21 1) 1 && eqb (field w 10 6) 7)
                         (some (vec_bit (cond (eqb (field w 22 2) 0) veor vbsl) rm rn rd))
                         (cond (eqb (field w 10 22) (0x6e205800 / 1024)) (some (vec_mvn rn rd)) (
-                          cond
+                          cond (eqb (field w 10 22) (0x0e205800 / 1024)) (some (vec_cnt false rn rd)) (
+                            cond (eqb (field w 10 22) (0x4e205800 / 1024)) (some (vec_cnt true rn rd)) (
+                              cond
+                                (eqb (field w 31 1) 0
+                                  && eqb (field w 24 6) 0x0e
+                                  && eqb (field w 10 12) 0xc6e)
+                                (let sz = field w 22 2 in
+                                  let is_q = bit_set w 30 in
+                                  let bits_opt : Option ℕ = cond (eqb sz 0) (some 8) (
+                                    cond (eqb sz 1) (some 16)
+                                      (cond (is_q && eqb sz 2) (some 32) none)) in
+                                  elim bits_opt [
+                                    | some b ↦ some (vec_addv is_q b rn rd)
+                                    | none ↦ none
+                                  ])
+                                (cond
                             (eqb (field w 24 8) 0x4e
                               && eqb (field w 21 3) 0
                               && eqb (field w 10 6) 0)
@@ -1025,7 +1065,7 @@ decode_fp_neon w =
                                                             none))
                                                             none)))))))
                                             ])
-                                          none))))))))))))))))))
+                                          none)))))))))))))))))))))
 
 abbrev pub decode : ℕ → Option Instr
 decode w = cond (not (ltb w (2 ^ 32)) || is_svc_word w) none (elim (decode_branch_sys w) [

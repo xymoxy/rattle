@@ -535,18 +535,6 @@ def main():
                 wrong |= got & mask != value
         if not wrong:
             continue
-        if op in ("min:strict", "max:strict") and t in FORMATS:
-            top, quiet = 1 << FORMATS[t][0] - 1, 1 << FORMATS[t][1] - 2
-            operands = [r % (2 * top) for r in registers[:2]]
-            if all(r % top == 0 for r in operands):
-                why = "gives the second of two zeros with different signs, where the language asks for the first"
-            elif any(is_nan(t, r) and not r & quiet for r in operands):
-                why = "gives a NaN for a number and a signaling NaN, where the language asks for the number"
-            else:
-                why = None
-            if why:
-                known[op, t, why] = known.get((op, t, why), 0) + 1
-                continue
         bad.setdefault((op, t), []).append((registers, memory, list(run.x[:3]), list(run.memory), results))
     for (op, t), list_ in bad.items():
         registers, memory, x, after, results = list_[0]

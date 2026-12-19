@@ -20,12 +20,13 @@ def write_unary(W):
     names |= {"reverse_bits": "S.reverse_bits", "count_ones": "S.count_ones"}
     names |= {f"abs:{m}": f"(S.abs {m})" for m in ("strict", "wrapping", "saturating")}
 
-    def theorem(key, ty, value, extra=(), decide=None):
+    def theorem(key, ty, value, extra=(), decide=None, vectors=0):
         ws, name = W[key, ty], key.replace(":", "_") + "_" + ty
-        s = f"pub {name} : CorrectUnary (λ ty a. unary_value {names[key]} (int ty a)) {ty}\n"
+        stmt = "CorrectUnaryVec" if vectors else "CorrectUnary"
+        s = f"pub {name} : {stmt} (λ ty a. unary_value {names[key]} (int ty a)) {ty}\n"
         s += f"    {words_list(ws)}\n"
         s += f"{name} a v fit gives image rights cpu start code held =\n"
-        out.append(s + proof(ws, value, extra, decide, done(0)) + "\n")
+        out.append(s + proof(ws, value, extra, decide, done(vectors)) + "\n")
 
     read = "% 2 ^ 64 % 2 ^ 64 % 2 ^ 64"
     for t, w in BITS.items():
@@ -83,6 +84,8 @@ def write_unary(W):
             ))
         c = "cpu" if w == 64 else "c1"
         theorem("reverse_bits", t, "omega only all", (f"let all = mirror_{t} (x cpu 0) a v held gives (x {c} 0 {read}) omega in",))
+        cv = "c1" if w == 64 else "c2"
+        theorem("count_ones", t, f"ones_{t} (x cpu 0) ({cv}.registers.v 0) a v held gives omega", (), None, 1)
     write_module("Unary", "Operations with one operand.", out, uses=["RattleLanguage.Syntax as S"])
     return ["Unary"]
 
@@ -438,6 +441,8 @@ def write_long(W):
                 f"omega only (turned0, turned1, long_mirror_{t} (x cpu 0) (x cpu 1) a v held gives)", tuple(
                     f"let turned{i} : mirrored 64 (x cpu {i} % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0 ≡ mirrored 64 (x cpu {i} % 2 ^ 64) 0 ="
                     f" ap (λ n. mirrored 64 n 0) omega in" for i in (0, 1)))
+        theorem("count_ones", t, "CorrectLongUnary", "S.count_ones",
+                f"long_ones_{t} (x cpu 0) (x cpu 1) (c1.registers.v 0) (c5.registers.v 0) a v held gives omega omega")
         def value(tags, t=t):
             i = 1 if tags[0] else 0
             found = f"let found : leading 64 (x cpu {i} % 2 ^ 64 % 2 ^ 64 % 2 ^ 64) ≡ leading 64 (x cpu {i} % 2 ^ 64) = ap (leading 64) omega in"
@@ -951,10 +956,13 @@ def write_floats(W):
             theorem(o, t, "CorrectFloatTest", f"S.{o}",
                     f"{o}_flag {fmt} {x0} {x1} ∙ sym ({o}_gives {fmt} {x0} {x1} v {two} gives)" if o in ("gt", "ge") else
                     f"grind_qf only (float_flags {fmt} {x0} {x1}, {o}_gives {fmt} {x0} {x1} v {two} gives)", 2)
-        for o in ("min", "max"):
-            theorem(f"{o}:strict", t, "CorrectFloatExtreme", f"(S.{o} strict)",
-                    f"{o}_holds strict {fmt} {x0} {x1} (x c4 0) v (tie_moved {fmt} (x cpu 0) (x cpu 1) {x0} {x1} omega omega held.2)"
-                    f" (moved {fmt} (x cpu 0) {x0} omega held.0) (moved {fmt} (x cpu 1) {x1} omega held.1) gives (omega only ({o}-lt {fmt} {x0} {x1}))", 2)
+        for o, idx in (("min", 3), ("max", 1)):
+            theorem(f"{o}:strict", t, "CorrectFloat", f"(S.{o} strict)",
+                    f"{o}_holds strict {fmt} (x cpu 0) (x cpu 1) (x c6 0) v held.0 held.1 gives"
+                    f" (grind_qf only ((float_flags {fmt} {x0} {x1}).{idx}, (float_flags {fmt} {x0} {x0}).5))", 2)
+        for o in ("minimum", "maximum"):
+            theorem(f"{o}:strict", t, "CorrectFloat", f"(S.{o} strict)",
+                    f"{o}_holds strict {fmt} {x0} {x1} (x c4 0) v {two} gives (omega only ({o}-lt {fmt} {x0} {x1}))", 2)
         last = len(W["copy_sign", t])
         theorem("copy_sign", t, "CorrectFloat", "S.copy_sign",
                 f"copy_holds {fmt} (x cpu 0) (x cpu 1) (x c{last} 0) v held.0 held.1 gives"

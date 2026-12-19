@@ -11,12 +11,12 @@ from RattleIeee.Arithmetic use
 from RattleIeee.Bits use of_bits, to_bits
 from RattleIeee.Compare use eq, lt
 from RattleIeee.Float use
-    Float, Format, binary32, binary64, canonical_nan, fin, inf, is_nan, nan, neg
+    Float, Format, binary32, binary64, canonical_nan, fin, inf, is_nan, is_sign_negative, nan, neg
 from RattleIeee.Round use round
 from RattleIntegers.Integer use pos
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or, take
-from std.Bool use cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 
 -- ## 128-bit lane packing and unpacking
@@ -106,23 +106,45 @@ fp_neg fmt a = let bits = fp_bits fmt in bit_xor (trunc bits a) (2 ^ (bits - 1))
 abbrev pub fp_abs : Format → ℕ → ℕ
 fp_abs fmt a = let bits = fp_bits fmt in bit_and (trunc bits a) (ones (bits - 1))
 
+abbrev pub is_snan : Float → Bool
+is_snan (nan _ false _) = true
+is_snan _ = false
+
+abbrev pub fp_min : Format → ℕ → ℕ → ℕ
+fp_min fmt a b =
+    let fa = fp_load fmt a in
+    let fb = fp_load fmt b in
+    cond (is_nan fa || is_nan fb) (fp_store fmt canonical_nan) (
+      cond (lt fa fb || eq fa fb && is_sign_negative fa) (trunc (fp_bits fmt) a)
+        (trunc (fp_bits fmt) b))
+
+abbrev pub fp_max : Format → ℕ → ℕ → ℕ
+fp_max fmt a b =
+    let fa = fp_load fmt a in
+    let fb = fp_load fmt b in
+    cond (is_nan fa || is_nan fb) (fp_store fmt canonical_nan) (
+      cond (lt fb fa || eq fa fb && not (is_sign_negative fa)) (trunc (fp_bits fmt) a)
+        (trunc (fp_bits fmt) b))
+
 abbrev pub fp_minnm : Format → ℕ → ℕ → ℕ
 fp_minnm fmt a b =
     let fa = fp_load fmt a in
     let fb = fp_load fmt b in
-    cond (is_nan fa && is_nan fb) (fp_store fmt canonical_nan) (
+    cond (is_snan fa || is_snan fb || is_nan fa && is_nan fb) (fp_store fmt canonical_nan) (
       cond (is_nan fa) (trunc (fp_bits fmt) b) (
         cond (is_nan fb) (trunc (fp_bits fmt) a)
-          (cond (lt fa fb) (trunc (fp_bits fmt) a) (trunc (fp_bits fmt) b))))
+          (cond (lt fa fb || eq fa fb && is_sign_negative fa) (trunc (fp_bits fmt) a)
+            (trunc (fp_bits fmt) b))))
 
 abbrev pub fp_maxnm : Format → ℕ → ℕ → ℕ
 fp_maxnm fmt a b =
     let fa = fp_load fmt a in
     let fb = fp_load fmt b in
-    cond (is_nan fa && is_nan fb) (fp_store fmt canonical_nan) (
+    cond (is_snan fa || is_snan fb || is_nan fa && is_nan fb) (fp_store fmt canonical_nan) (
       cond (is_nan fa) (trunc (fp_bits fmt) b) (
         cond (is_nan fb) (trunc (fp_bits fmt) a)
-          (cond (lt fb fa) (trunc (fp_bits fmt) a) (trunc (fp_bits fmt) b))))
+          (cond (lt fb fa || eq fa fb && not (is_sign_negative fa)) (trunc (fp_bits fmt) a)
+            (trunc (fp_bits fmt) b))))
 
 abbrev pub fp_rint : Rounding → Format → ℕ → ℕ
 fp_rint Rounding.toward_zero fmt a =
@@ -308,3 +330,17 @@ vec_fp_zip fmt count f = zip_lanes (fp_bits fmt) count f
 
 abbrev pub vec_fp_map : Format → (count : ℕ) → (ℕ → ℕ) → ℕ → ℕ
 vec_fp_map fmt count f = map_lanes (fp_bits fmt) count f
+
+abbrev pub popcount_bits : ℕ → ℕ → ℕ
+popcount_bits zero _ = 0
+popcount_bits (suc k) n = n % 2 + popcount_bits k (n / 2)
+
+abbrev pub vec_cnt : (count : ℕ) → ℕ → ℕ
+vec_cnt count = map_lanes 8 count (popcount_bits 8)
+
+abbrev pub sum_lanes : List ℕ → ℕ
+sum_lanes [] = 0
+sum_lanes (x ∷ rest) = x + sum_lanes rest
+
+abbrev pub vec_addv : (bits count : ℕ) → ℕ → ℕ
+vec_addv bits count vec = trunc bits (sum_lanes (unpack_lanes bits count vec))

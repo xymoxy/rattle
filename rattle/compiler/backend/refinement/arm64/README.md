@@ -13,3 +13,9 @@ Assumptions:
 - Little-endian 64-bit user-space execution (`EL0`), default IEEE-754 rounding (round-to-nearest-even, no trapping FP exceptions), and `TPIDRRO_EL0` read-only thread pointer supplied by Darwin.
 - Unaligned `SP` used as a load/store base faults and is rejected by `MayRun`.
 - Raw supervisor calls (`svc`) are rejected by `decode` and `MayRun`; OS services enter through `dyld`-bound `libSystem.B.dylib` trampolines modeled in `RattleDarwinProcess`.
+
+## Local changes from anthropics/rattle#3 (`8e51fed9a`)
+
+- Added scalar `fmin` and `fmax` (`FpBinOp`, `Decode`, `Simd`, `Step`, `tests`) with IEEE-754 / ARMv8-A signed-zero and NaN semantics.
+- Added NEON `cnt` (`vec_cnt`, 8B and 16B) and `addv` (`vec_addv`, 8B/16B/4H/8H/4S) to `Syntax`, `Decode`, `Simd`, `Step`, and `tests`.
+- Fixed `fp_minnm` and `fp_maxnm` in `Simd.antt` to match the ARMv8-A manual: signaling NaNs return a quiet NaN (instead of the other operand), and ties between `+0.0` and `-0.0` return `-0.0` for `fminnm` and `+0.0` for `fmaxnm`.

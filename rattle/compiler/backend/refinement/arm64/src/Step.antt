@@ -10,7 +10,8 @@ from RattleArm64.Syntax use
     AddrMode, AtomicRmwOp, Instr, LogicalOp, PairMode, add_sub_carry, add_sub_ext, add_sub_imm,
     add_sub_shift, adr, atomic_cas, atomic_rmw, atomic_size_bits, atomic_size_bytes, bfm, bit_op1,
     bitfield, blr, branch_cond, branch_imm, branch_reg, clrex, clz, compare_branch, cond_compare,
-    cond_select, csel, csinc, csinv, csneg, div, dmb, extr, fabs, fadd, fdiv, fmadd, fmaxnm, fminnm,
+    cond_select, csel, csinc, csinv, csneg, div, dmb, extr, fabs, fadd, fdiv, fmadd, fmax, fmaxnm,
+    fmin, fminnm,
     fmov, fmsub, fmul, fneg, fnmadd, fnmsub, fp_bin, fp_cmp, fp_cvt, fp_from_int, fp_mov_gpr,
     fp_mul_add, fp_rint, fp_to_int, fp_un, fsqrt, fsub, hint, isb, ldadd, ldclr, ldeor, ldset,
     ldsmax, ldsmin, ldumax, ldumin, load_acquire, load_exclusive, load_s32, load_s64, load_store,
@@ -18,7 +19,8 @@ from RattleArm64.Syntax use
     movz, mrs_tpidrro, mul_add_sub, mul_high, op_and, op_ands, op_eor, op_orr, pair_offset,
     pair_post, pair_pre, post_index, pre_index, rbit, reg_off, rev16, rev32, rev64, sbfm, shift_var,
     store_exclusive, store_m, store_release, swp, test_branch, trap, ubfm, unscaled_off,
-    unsigned_off, vadd, vand, vbic, vbsl, vcmeq, vcmge, vcmgt, vcmhi, vcmhs, vec_bit, vec_dup_gpr,
+    unsigned_off, vadd, vand, vbic, vbsl, vcmeq, vcmge, vcmgt, vcmhi, vcmhs, vec_addv, vec_bit,
+    vec_cnt, vec_dup_gpr,
     vec_ext, vec_fp_bin, vec_fp_sqrt, vec_ins_gpr, vec_int_bin, vec_int_neg, vec_mov_gpr, vec_mvn,
     vec_rev, vec_shift, vec_tbl, veor, vfadd, vfcmeq, vfcmge, vfcmgt, vfdiv, vfmul, vfsub, vmul,
     vorn, vorr, vshl, vsshr, vsub, vushr, vuzp1, vuzp2, vzip1, vzip2
@@ -528,6 +530,8 @@ exec_instr _ (fp_bin fmt op rm rn rd) cpu =
       | fsub ↦ Sm.fp_sub fmt a b
       | fmul ↦ Sm.fp_mul fmt a b
       | fdiv ↦ Sm.fp_div fmt a b
+      | fmax ↦ Sm.fp_max fmt a b
+      | fmin ↦ Sm.fp_min fmt a b
       | fminnm ↦ Sm.fp_minnm fmt a b
       | fmaxnm ↦ Sm.fp_maxnm fmt a b
     ] in
@@ -689,6 +693,15 @@ exec_instr _ (vec_fp_sqrt fmt rn rd) cpu = some (record cpu {
       write_vec rd (Sm.vec_fp_map fmt (128 / Sm.fp_bits fmt) (Sm.fp_sqrt fmt) (cpu.registers.v rn))
         cpu.registers);
 })
+exec_instr _ (vec_cnt is_q rn rd) cpu = some (record cpu {
+  registers =
+      advance (write_vec rd (Sm.vec_cnt (cond is_q 16 8) (cpu.registers.v rn)) cpu.registers);
+})
+exec_instr _ (vec_addv is_q bits rn rd) cpu =
+    let count = cond is_q 128 64 / bits in
+    some (record cpu {
+      registers = advance (write_vec rd (Sm.vec_addv bits count (cpu.registers.v rn)) cpu.registers);
+    })
 
 -- Spurious failure of `stxr`/`stlxr`: clears monitor and sets Ws = 1 without writing memory.
 abbrev pub is_stxr_fail : Instr → Cpu Registers → Cpu Registers → Type 0

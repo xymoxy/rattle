@@ -12,13 +12,15 @@ from RattleArm64.Step use MayRun, Registers, Step, exec_instr, fetch_word, is_st
 from RattleArm64.Syntax use
     Instr, a1, a2, a4, a8, add_sub_ext, add_sub_imm, add_sub_shift, adr, atomic_cas, atomic_rmw,
     bit_op1, bitfield, blr, br, branch_cond, branch_imm, branch_reg, clrex, clz, compare_branch,
-    cond_select, csel, csinc, div, dmb, extr, fadd, fmadd, fmul, fp_bin, fp_cmp, fp_cvt,
+    cond_select, csel, csinc, div, dmb, extr, fadd, fmadd, fmax, fmaxnm, fmin, fminnm, fmul,
+    fp_bin, fp_cmp, fp_cvt,
     fp_from_int, fp_mov_gpr, fp_mul_add, fp_rint, fp_to_int, fp_un, fsqrt, hint, ish, ldadd,
     load_acquire, load_exclusive, load_s32, load_s64, load_store, load_store_pair, load_u,
     logical_imm, logical_shift, mov_wide, movk, movn, movz, mrs_tpidrro, mul_add_sub, mul_high, nop,
     op_and, op_orr, pair_post, pair_pre, post_index, pre_index, rbit, reg_off, ret, rev64, sbfm,
     store_exclusive, store_m, store_release, swp, test_branch, ubfm, unscaled_off, unsigned_off,
-    vadd, vand, vbsl, vcmeq, vec_bit, vec_dup_gpr, vec_fp_bin, vec_fp_sqrt, vec_ins_gpr,
+    vadd, vand, vbsl, vcmeq, vec_addv, vec_bit, vec_cnt, vec_dup_gpr, vec_fp_bin, vec_fp_sqrt,
+    vec_ins_gpr,
     vec_int_bin, vec_mov_gpr, vec_shift, vec_tbl, veor, vfadd, vfmul, vmul, vshl, vsshr, vushr,
     vzip1
 from RattleArm64.Words use empty_flags, eq, lsl, ne, smulh_op, trunc, umulh_op, uxtw
@@ -304,6 +306,30 @@ rt_vfmul = refl
 pub rt_vfsqrt : round_trip (vec_fp_sqrt binary32 0 1)
 rt_vfsqrt = refl
 
+pub rt_fmin_d : round_trip (fp_bin binary64 fmin 1 0 2)
+rt_fmin_d = refl
+
+pub rt_fmax_s : round_trip (fp_bin binary32 fmax 1 0 2)
+rt_fmax_s = refl
+
+pub rt_cnt_8b : round_trip (vec_cnt false 0 0)
+rt_cnt_8b = refl
+
+pub rt_cnt_16b : round_trip (vec_cnt true 2 3)
+rt_cnt_16b = refl
+
+pub rt_addv_8b : round_trip (vec_addv false 8 0 0)
+rt_addv_8b = refl
+
+pub rt_addv_16b : round_trip (vec_addv true 8 1 2)
+rt_addv_16b = refl
+
+pub rt_addv_4h : round_trip (vec_addv false 16 1 2)
+rt_addv_4h = refl
+
+pub rt_addv_4s : round_trip (vec_addv true 32 1 2)
+rt_addv_4s = refl
+
 -- ## Safety rejections
 
 pub svc_0x80_rejected : decode 0xd4001001 ≡ none
@@ -422,6 +448,32 @@ pub neon_vfadd_4xf32 :
     let c : ℕ = Sm.vec_fp_zip binary32 4 (Sm.fp_add binary32) a b in
     (Sm.get_lane 32 c 0 ≡ f3) × (Sm.get_lane 32 c 3 ≡ f3)
 neon_vfadd_4xf32 = (refl, refl)
+
+pub neon_cnt_addv_8b :
+    let counted : ℕ = Sm.vec_cnt 8 0xf0a500ff0103070f in
+    Sm.vec_addv 8 8 counted ≡ 26
+neon_cnt_addv_8b = refl
+
+pub fp_min_max_signed_zeros_and_nans :
+    let pz : ℕ = 0x0000000000000000 in
+    let nz : ℕ = 0x8000000000000000 in
+    let one : ℕ = 0x3ff0000000000000 in
+    let qnan : ℕ = 0x7ff8000000000000 in
+    let snan : ℕ = 0x7ff0000000000001 in
+    (Sm.fp_min binary64 pz nz ≡ nz)
+    × (Sm.fp_min binary64 nz pz ≡ nz)
+    × (Sm.fp_max binary64 pz nz ≡ pz)
+    × (Sm.fp_max binary64 nz pz ≡ pz)
+    × (Sm.fp_min binary64 one qnan ≡ qnan)
+    × (Sm.fp_minnm binary64 one qnan ≡ one)
+    × (Sm.fp_minnm binary64 one snan ≡ qnan)
+    × (Sm.fp_minnm binary64 snan one ≡ qnan)
+    × (Sm.fp_maxnm binary64 one qnan ≡ one)
+    × (Sm.fp_maxnm binary64 one snan ≡ qnan)
+    × (Sm.fp_minnm binary64 pz nz ≡ nz)
+    × (Sm.fp_maxnm binary64 nz pz ≡ pz)
+fp_min_max_signed_zeros_and_nans =
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
 
 -- ## Non-vacuous `RattleFunction.Implements (arm64 test_abi) setting 0`
 

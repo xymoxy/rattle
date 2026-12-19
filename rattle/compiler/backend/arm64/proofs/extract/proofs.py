@@ -15,11 +15,11 @@ H="""-- Copyright 2026 Anthropic PBC
 -- What each instruction that the emitter gives for an integer operation does.
 
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
-from Arm64Ops.Counts use leading, mirrored
+from Arm64Ops.Counts use addv8, cnt8, leading, mirrored
 from Arm64Ops.Run use jump, put, put_v, run_word, set_flags, skip, x
 from RattleArm64.Simd use
-    fcvtzs, fcvtzu, fp_abs, fp_add, fp_cmp, fp_cvt, fp_div, fp_maxnm, fp_minnm, fp_mul, fp_neg, fp_rint,
-    fp_sqrt, fp_sub, scvtf, ucvtf
+    fcvtzs, fcvtzu, fp_abs, fp_add, fp_cmp, fp_cvt, fp_div, fp_max, fp_maxnm, fp_min, fp_minnm,
+    fp_mul, fp_neg, fp_rint, fp_sqrt, fp_sub, get_lane, scvtf, ucvtf, vec_addv, vec_cnt
 from RattleArm64.Step use Registers
 from RattleArm64.Words use
     Condition, add_with_carry, al, cc, clz_op, cond_holds, cs, eq, ge, gt, hi, le, ls, lt, mi, msub_op, ne,
@@ -55,10 +55,10 @@ def instruction_proof(k,w):
     if k in BY_MODEL or k.startswith("fp_"): return "refl"
     return "grind_qf"
 
-UNFOLDS = {"clz": "unfolding leading\n", "rbit": "unfolding mirrored\n"}
+UNFOLDS = {"clz": "unfolding leading\n", "rbit": "unfolding mirrored\n", "cnt_8b": "unfolding cnt8\n", "addv_8b": "unfolding addv8\n"}
 
 # What these compute is written as the model writes it.
-BY_MODEL = set("rbit clz rev64 fmov_to_v fmov_to_x scvtf ucvtf fcvtzs fcvtzu fcmp fabs fneg fsqrt fcvt frint".split())
+BY_MODEL = set("rbit clz rev64 fmov_to_v fmov_to_x scvtf ucvtf fcvtzs fcvtzu fcmp fabs fneg fsqrt fcvt frint cnt_8b addv_8b".split())
 
 # The language gives `shl` and `shr` no saturating form.
 LEFT_OUT = {"shl:saturating", "shr:saturating"}
@@ -185,13 +185,13 @@ NAMES = {
     "Prim.Native.Nat": "suc bit_and bit_or bit_xor ℕ ◌%◌ ◌*◌ ◌+◌ ◌-◌ ◌/◌ ◌<◌ ◌^◌ ◌≤◌",
     "Arm64Ops.Run": "jump put put_v set_flags skip x",
     "Arm64Ops.Spec": "Correct Holds is_scratch arrived by_cases encoded fetch_at step",
-    "Arm64Ops.Results": "CorrectBool CorrectCarryless CorrectFromBool CorrectLong CorrectLongShift CorrectLongTest CorrectLongUnary CorrectOverflowing CorrectUnary CorrectWidening Computes carry HoldsLong TwoResults fourth is_wide_scratch long third",
+    "Arm64Ops.Results": "CorrectBool CorrectCarryless CorrectFromBool CorrectLong CorrectLongShift CorrectLongTest CorrectLongUnary CorrectOverflowing CorrectUnary CorrectUnaryVec CorrectWidening Computes carry HoldsLong TwoResults fourth is_wide_scratch long third",
     "Arm64Ops.Bitwise": "shl_bits shr_bits",
     "Arm64Ops.Values": "to_bits-lt encoded-strict encoded-wrapping encoded_some to_bits-from_bits",
     "RattleArm64.Words": "add_with_carry al cc clz_op cond_holds cs eq ge gt hi le ls lt mi msub_op ne nv pl rbit_op rev16_op rev32_op rev64_op sbfm_op sdiv_op shift_asr shift_lsl shift_lsr shift_ror sign_extend smulh_op sub_with_borrow trunc ubfm_op udiv_op umulh_op vc vs",
     "Arm64Ops.Rounds": ROUNDS,
     "Arm64Ops.Casts": " ".join(f"{how}_{f}_{t}" for how in ("cast", "saturated") for f in ("i64", "u64") for t in BITS),
-    "RattleArm64.Simd": "fp_bits fcvtzs fcvtzu fp_abs fp_add fp_cmp fp_cvt fp_div fp_maxnm fp_minnm fp_mul fp_neg fp_rint fp_sqrt fp_sub scvtf ucvtf",
+    "RattleArm64.Simd": "fp_bits fcvtzs fcvtzu fp_abs fp_add fp_cmp fp_cvt fp_div fp_max fp_maxnm fp_min fp_minnm fp_mul fp_neg fp_rint fp_sqrt fp_sub get_lane scvtf ucvtf vec_addv vec_cnt",
     "RattleIeee.Arithmetic": "ties_away ties_even toward_negative toward_positive toward_zero",
     "RattleIeee.Float": "binary32 binary64 is_nan",
     "RattleIntegers.Integer": "eqb_ℤ floor_div leb_ℤ ltb_ℤ magnitude modulo neg_ℤ negsuc pos ℤ ◌*ℤ◌ ◌+ℤ◌ ◌-ℤ◌ ◌/ℤ◌ ◌%ℤ◌",

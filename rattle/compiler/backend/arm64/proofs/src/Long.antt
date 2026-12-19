@@ -6,8 +6,10 @@
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Arm64Ops.Bytes use swapped_pair
 from Arm64Ops.Counts use
-    is_above, is_under, leading, leading_above, leading_over, leading_places, mirrored, mirrored-lt, mirrored_pair,
+    addv8, cnt8, count_ones_64, count_places_mod, count_places_split, is_above, is_under, leading,
+    leading_above, leading_over, leading_places, mirrored, mirrored-lt, mirrored_pair,
     mirrored_places, trailing, trailing_pair, trailing_places
+from RattleArm64.Simd use get_lane
 from Arm64Ops.Bitwise use and_bits, nand_bits, or_bits, xor_bits
 from Arm64Ops.OneOperand use few_places, reversed-lt, swapped-lt
 from Arm64Ops.Order use compared
@@ -19,7 +21,7 @@ from RattleArm64.Words use
 from RattleIntegers.Integer use
     eqb_ℤ, leb_ℤ, ltb_ℤ, magnitude, modulo, neg_ℤ, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
 from RattleIntegers.Proofs.Modulo use modulo-add, modulo-mul, modulo-neg, modulo-sub
-from RattleLanguage.Bits use bits_reversed, bytes_swapped, count_places
+from RattleLanguage.Bits use bit_at, bits_reversed, bytes_swapped, count_places
 from RattleLanguage.Operators use clamp, int_binary, int_result, unary_value
 from RattleLanguage.Syntax use IntTy, i128, u128
 use RattleLanguage.Syntax as S
@@ -505,3 +507,39 @@ differ_bits l0 h0 l1 h1 =
     let both : bit_or p q % 2 ^ 64 % 2 ^ 64 ≡ bit_or p q = omega only (bit_or-lt-two-pow 64 p q low high) in
     rw (ep, eq_, both)
       (long_xor_zero (l0 % 2 ^ 64) (h0 % 2 ^ 64) (l1 % 2 ^ 64) (h1 % 2 ^ 64) ∙ same_long l0 h0 l1 h1)
+
+pub long_ones_u128 : (l h nl nh : ℕ) (a : ℤ) (v : Value) → long l h ≡ to_bits u128 a
+    → unary_value S.count_ones (int u128 a) ≡ some v → nl ≡ l % 2 ^ 64 → nh ≡ h % 2 ^ 64
+    → long ((get_lane 8 (addv8 (cnt8 nl % 2 ^ 128) % 2 ^ 128) 0 % 2 ^ 64
+        + get_lane 8 (addv8 (cnt8 nh % 2 ^ 128) % 2 ^ 128) 0 % 2 ^ 64) % 2 ^ 64) (0 % 2 ^ 64)
+      ≡ encoded v
+long_ones_u128 l h nl nh a v held gives isl ish =
+    let few : count_places 128 (bit_at (to_bits u128 a)) ≤ 128 = few_places 128 (bit_at (to_bits u128 a)) in
+    let lo : get_lane 8 (addv8 (cnt8 nl % 2 ^ 128) % 2 ^ 128) 0 ≡ count_places 64 (bit_at (long l h)) =
+      count_ones_64 nl
+      ∙ ap (λ n. count_places 64 (bit_at n)) (isl ∙ omega)
+      ∙ count_places_mod 64 (long l h) in
+    let hi : get_lane 8 (addv8 (cnt8 nh % 2 ^ 128) % 2 ^ 128) 0 ≡ count_places 64 (bit_at (long l h / 2 ^ 64)) =
+      count_ones_64 nh
+      ∙ ap (λ n. count_places 64 (bit_at n)) (ish ∙ omega) in
+    let sum : count_places 64 (bit_at (long l h)) + count_places 64 (bit_at (long l h / 2 ^ 64)) ≡ count_places 128 (bit_at (to_bits u128 a)) =
+      sym (count_places_split 64 64 (long l h)) ∙ ap (λ n. count_places 128 (bit_at n)) held in
+    omega only (lo, hi, sum, few, ap encoded_some gives)
+
+pub long_ones_i128 : (l h nl nh : ℕ) (a : ℤ) (v : Value) → long l h ≡ to_bits i128 a
+    → unary_value S.count_ones (int i128 a) ≡ some v → nl ≡ l % 2 ^ 64 → nh ≡ h % 2 ^ 64
+    → long ((get_lane 8 (addv8 (cnt8 nl % 2 ^ 128) % 2 ^ 128) 0 % 2 ^ 64
+        + get_lane 8 (addv8 (cnt8 nh % 2 ^ 128) % 2 ^ 128) 0 % 2 ^ 64) % 2 ^ 64) (0 % 2 ^ 64)
+      ≡ encoded v
+long_ones_i128 l h nl nh a v held gives isl ish =
+    let few : count_places 128 (bit_at (to_bits i128 a)) ≤ 128 = few_places 128 (bit_at (to_bits i128 a)) in
+    let lo : get_lane 8 (addv8 (cnt8 nl % 2 ^ 128) % 2 ^ 128) 0 ≡ count_places 64 (bit_at (long l h)) =
+      count_ones_64 nl
+      ∙ ap (λ n. count_places 64 (bit_at n)) (isl ∙ omega)
+      ∙ count_places_mod 64 (long l h) in
+    let hi : get_lane 8 (addv8 (cnt8 nh % 2 ^ 128) % 2 ^ 128) 0 ≡ count_places 64 (bit_at (long l h / 2 ^ 64)) =
+      count_ones_64 nh
+      ∙ ap (λ n. count_places 64 (bit_at n)) (ish ∙ omega) in
+    let sum : count_places 64 (bit_at (long l h)) + count_places 64 (bit_at (long l h / 2 ^ 64)) ≡ count_places 128 (bit_at (to_bits i128 a)) =
+      sym (count_places_split 64 64 (long l h)) ∙ ap (λ n. count_places 128 (bit_at n)) held in
+    omega only (lo, hi, sum, few, ap encoded_some gives)

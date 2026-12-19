@@ -4,11 +4,11 @@
 -- What each instruction that the emitter gives for an integer operation does.
 
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
-from Arm64Ops.Counts use leading, mirrored
+from Arm64Ops.Counts use addv8, cnt8, leading, mirrored
 from Arm64Ops.Run use jump, put, put_v, run_word, set_flags, skip, x
 from RattleArm64.Simd use
-    fcvtzs, fcvtzu, fp_abs, fp_add, fp_cmp, fp_cvt, fp_div, fp_maxnm, fp_minnm, fp_mul, fp_neg, fp_rint,
-    fp_sqrt, fp_sub, scvtf, ucvtf
+    fcvtzs, fcvtzu, fp_abs, fp_add, fp_cmp, fp_cvt, fp_div, fp_max, fp_maxnm, fp_min, fp_minnm,
+    fp_mul, fp_neg, fp_rint, fp_sqrt, fp_sub, get_lane, scvtf, ucvtf, vec_addv, vec_cnt
 from RattleArm64.Step use Registers
 from RattleArm64.Words use
     Condition, add_with_carry, al, cc, clz_op, cond_holds, cs, eq, ge, gt, hi, le, ls, lt, mi, msub_op, ne,
@@ -187,6 +187,12 @@ does_ab0900a5 r cpu = grind_qf
 pub does_ab0a00a5 : (r : Rights) (cpu : Cpu Registers)
     → run_word r 0xab0a00a5 cpu ≡ some (put 5 (x cpu 5 + x cpu 10) (set_flags (add_with_carry 64 (x cpu 5 % 2 ^ 64) (x cpu 10 % 2 ^ 64) false).1 cpu))
 does_ab0a00a5 r cpu = grind_qf
+
+-- addv_8b
+pub does_0e31b800 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x0e31b800 cpu ≡ some (put_v 0 (addv8 (cpu.registers.v 0)) cpu)
+unfolding addv8
+does_0e31b800 r cpu = refl
 
 -- and
 pub does_8a010000 : (r : Rights) (cpu : Cpu Registers)
@@ -780,6 +786,22 @@ pub does_f101015f : (r : Rights) (cpu : Cpu Registers)
     → run_word r 0xf101015f cpu ≡ some (skip (set_flags (sub_with_borrow 64 (x cpu 10 % 2 ^ 64) 64 true).1 cpu))
 does_f101015f r cpu = grind_qf
 
+-- cnt_8b
+pub does_0e205800 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x0e205800 cpu ≡ some (put_v 0 (cnt8 (cpu.registers.v 0)) cpu)
+unfolding cnt8
+does_0e205800 r cpu = refl
+
+-- csel
+pub does_9a804020 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a804020 cpu ≡ some (put 0 (cond (cond_holds mi cpu.registers.nzcv) (x cpu 1) (x cpu 0)) cpu)
+does_9a804020 r cpu = grind_qf
+
+-- csel
+pub does_9a806020 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a806020 cpu ≡ some (put 0 (cond (cond_holds vs cpu.registers.nzcv) (x cpu 1) (x cpu 0)) cpu)
+does_9a806020 r cpu = grind_qf
+
 -- csel
 pub does_9a808120 : (r : Rights) (cpu : Cpu Registers)
     → run_word r 0x9a808120 cpu ≡ some (put 0 (cond (cond_holds hi cpu.registers.nzcv) (x cpu 9) (x cpu 0)) cpu)
@@ -794,6 +816,11 @@ does_9a80b120 r cpu = grind_qf
 pub does_9a80b3e0 : (r : Rights) (cpu : Cpu Registers)
     → run_word r 0x9a80b3e0 cpu ≡ some (put 0 (cond (cond_holds lt cpu.registers.nzcv) (0) (x cpu 0)) cpu)
 does_9a80b3e0 r cpu = grind_qf
+
+-- csel
+pub does_9a80c020 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a80c020 cpu ≡ some (put 0 (cond (cond_holds gt cpu.registers.nzcv) (x cpu 1) (x cpu 0)) cpu)
+does_9a80c020 r cpu = grind_qf
 
 -- csel
 pub does_9a80c120 : (r : Rights) (cpu : Cpu Registers)
@@ -1275,25 +1302,25 @@ pub does_1e611800 : (r : Rights) (cpu : Cpu Registers)
     → run_word r 0x1e611800 cpu ≡ some (put_v 0 (fp_div binary64 (cpu.registers.v 0) (cpu.registers.v 1)) cpu)
 does_1e611800 r cpu = refl
 
--- fp_maxnm
-pub does_1e216800 : (r : Rights) (cpu : Cpu Registers)
-    → run_word r 0x1e216800 cpu ≡ some (put_v 0 (fp_maxnm binary32 (cpu.registers.v 0) (cpu.registers.v 1)) cpu)
-does_1e216800 r cpu = refl
+-- fp_max
+pub does_1e214800 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x1e214800 cpu ≡ some (put_v 0 (fp_max binary32 (cpu.registers.v 0) (cpu.registers.v 1)) cpu)
+does_1e214800 r cpu = refl
 
--- fp_maxnm
-pub does_1e616800 : (r : Rights) (cpu : Cpu Registers)
-    → run_word r 0x1e616800 cpu ≡ some (put_v 0 (fp_maxnm binary64 (cpu.registers.v 0) (cpu.registers.v 1)) cpu)
-does_1e616800 r cpu = refl
+-- fp_max
+pub does_1e614800 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x1e614800 cpu ≡ some (put_v 0 (fp_max binary64 (cpu.registers.v 0) (cpu.registers.v 1)) cpu)
+does_1e614800 r cpu = refl
 
--- fp_minnm
-pub does_1e217800 : (r : Rights) (cpu : Cpu Registers)
-    → run_word r 0x1e217800 cpu ≡ some (put_v 0 (fp_minnm binary32 (cpu.registers.v 0) (cpu.registers.v 1)) cpu)
-does_1e217800 r cpu = refl
+-- fp_min
+pub does_1e215800 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x1e215800 cpu ≡ some (put_v 0 (fp_min binary32 (cpu.registers.v 0) (cpu.registers.v 1)) cpu)
+does_1e215800 r cpu = refl
 
--- fp_minnm
-pub does_1e617800 : (r : Rights) (cpu : Cpu Registers)
-    → run_word r 0x1e617800 cpu ≡ some (put_v 0 (fp_minnm binary64 (cpu.registers.v 0) (cpu.registers.v 1)) cpu)
-does_1e617800 r cpu = refl
+-- fp_min
+pub does_1e615800 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x1e615800 cpu ≡ some (put_v 0 (fp_min binary64 (cpu.registers.v 0) (cpu.registers.v 1)) cpu)
+does_1e615800 r cpu = refl
 
 -- fp_mul
 pub does_1e210800 : (r : Rights) (cpu : Cpu Registers)
@@ -2697,6 +2724,21 @@ does_9ac10800 r cpu = grind_qf
 pub does_9ac10802 : (r : Rights) (cpu : Cpu Registers)
     → run_word r 0x9ac10802 cpu ≡ some (put 2 (udiv_op 64 (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
 does_9ac10802 r cpu = grind_qf
+
+-- umov_b0
+pub does_0e013c00 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x0e013c00 cpu ≡ some (put 0 (get_lane 8 (cpu.registers.v 0) 0) cpu)
+does_0e013c00 r cpu = grind_qf
+
+-- umov_b0
+pub does_0e013c02 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x0e013c02 cpu ≡ some (put 2 (get_lane 8 (cpu.registers.v 0) 0) cpu)
+does_0e013c02 r cpu = grind_qf
+
+-- umov_b0
+pub does_0e013c03 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x0e013c03 cpu ≡ some (put 3 (get_lane 8 (cpu.registers.v 0) 0) cpu)
+does_0e013c03 r cpu = grind_qf
 
 -- umulh
 pub does_9bc17c02 : (r : Rights) (cpu : Cpu Registers)
