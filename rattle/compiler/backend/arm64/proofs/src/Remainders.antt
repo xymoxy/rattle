@@ -1,0 +1,328 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the long division of floats has to leave, from the units that the patterns stand for.
+-- The same as `FloatRemainder.antt` of the x86-64 backend's proofs, but for what it says of that processor. This project
+-- does not mount them.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.FloatValues use by_seen, seen
+from Arm64Ops.Grid use by_order
+from Arm64Ops.Patterns use
+    FitsFormat, IsPattern, IsResult, bit, down_is_positive, infinity_pattern, joined_sign, nan_pattern,
+    of_bits-signed_pattern, only_sign, round_fits, sign_pattern, signed_pattern, to_bits-of_bits, with_sign-round,
+    without_sign
+from Arm64Ops.Spec use by_cases as by_test
+from Arm64Ops.Units use
+    HasUnits, Measures, infinity, limits, pattern_measures, rounds_to_pattern, scaled_remainder, units_grow, units_of
+from RattleFloats.Support.Scale use round_same
+use RattleIeee.Arithmetic
+from RattleIeee.Bits use hid, of_bits, to_bits
+from RattleIeee.Float use
+    Float, Format, binary32, binary64, canonical_nan, canonicalize, down, fin, inf, is_nan,
+    low as X-low, nan, up, with_sign
+from RattleIeee.Round use round
+from native.Bits use bit_or_comm, two-pow-pos
+from native.Bool use eqb, leb
+from native.Nat use mod-eq_of_lt, mul-pos
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The result
+
+-- For patterns without signs. The result takes the sign of the left operand.
+pub record IsRemainder (format : Format) (a b word : ℕ) : Type 0 where
+  pub is_unsigned : word < sign_pattern format
+  pub is : (s t : Bool)
+      → canonicalize (with_sign s (of_bits format word))
+        ≡ canonicalize (
+            Arithmetic.rem format (with_sign s (of_bits format a)) (with_sign t (of_bits format b)))
+  pub is_quiet : is_nan (of_bits format word) ≡ true → word ≡ nan_pattern format
+
+pub is_invalid : (format : Format) (a b : ℕ)
+    → ((s t : Bool)
+        → Arithmetic.rem format (with_sign s (of_bits format a)) (with_sign t (of_bits format b))
+          ≡ canonical_nan)
+    → IsRemainder format a b (nan_pattern format)
+is_invalid binary32 _ _ gives_nan = record {
+  is_unsigned = omega only;
+  is = λ s t. ap canonicalize (sym (gives_nan s t));
+  is_quiet = λ _. refl;
+}
+is_invalid binary64 _ _ gives_nan = record {
+  is_unsigned = omega only;
+  is = λ s t. ap canonicalize (sym (gives_nan s t));
+  is_quiet = λ _. refl;
+}
+
+mod _ (format : Format) (s t : Bool) where
+  pub of_special : (b sign is_quiet : Bool) (payload : ℕ) (y : Float)
+      → Arithmetic.rem format (with_sign s (cond b (inf sign) (nan sign is_quiet payload))) y
+        ≡ canonical_nan
+  of_special true _ _ _ _ = refl
+  of_special false _ _ _ _ = refl
+
+  pub by_nan : (x : Float) (b sign is_quiet : Bool) (payload : ℕ)
+      → b ≡ false
+      → Arithmetic.rem format x (with_sign t (cond b (inf sign) (nan sign is_quiet payload)))
+        ≡ canonical_nan
+  by_nan (inf _) _ _ _ _ _ = refl
+  by_nan _ true _ _ _ is_false = absurd (cc only is_false)
+  by_nan _ false _ _ _ _ = refl
+
+pub by_zero : (format : Format) (x : Float) (t : Bool)
+    → Arithmetic.rem format x (with_sign t (of_bits format 0)) ≡ canonical_nan
+by_zero binary32 (inf _) _ = refl
+by_zero binary64 (inf _) _ = refl
+by_zero _ _ _ = refl
+
+pub has_payload : (f : Format) (word : ℕ)
+    → (infinity f < word) × (word < sign_pattern f)
+    → eqb (word % hid f) 0 ≡ false
+has_payload binary32 _ is_between = grind_qf only is_between
+has_payload binary64 _ is_between = grind_qf only is_between
+
+pub is_infinity : (format : Format) → of_bits format (infinity_pattern format) ≡ inf false
+is_infinity binary32 = refl
+is_infinity binary64 = refl
+
+by_infinity : (format : Format) (c n : ℕ) (s t : Bool) (x : Float)
+    → Measures c x n
+    → with_sign s x ≡ Arithmetic.rem format (with_sign s x) (inf t)
+by_infinity _ _ _ _ _ (fin _ _ _) _ = refl
+by_infinity _ _ _ _ _ _ never = absurd never
+
+is_measured : (c n : ℕ) (x : Float) → Measures c x n → ¬ (is_nan x ≡ true)
+is_measured _ _ (fin _ _ _) _ never = cc only never
+is_measured _ _ _ never _ = never
+
+has_digits : (n k product : ℕ) → n * k ≡ product → 0 < product → (eqb n 0 ≡ false) × (0 < n)
+has_digits zero _ _ same is_positive = absurd (omega only (same, is_positive))
+has_digits (suc _) _ _ _ _ = grind_qf
+
+exact_remainder : (f : Format) (c a b : ℕ) (s t : Bool) (x y : Float)
+    → 0 < c
+    → 0 < b
+    → Measures c x a
+    → Measures c y b
+    → Arithmetic.rem f (with_sign s x) (with_sign t y) ≡ round f s (a % b) c
+exact_remainder f c a b s _ (fin _ m e) (fin _ n d) has_c has_b (_, is_a) (_, is_b) =
+    let left = m * up e * down d in
+    let right = n * up d * down e in
+    let common = down e * down d in
+    let has_common : 0 < common = mul-pos (down_is_positive e) (down_is_positive d) in
+    let is_left : left * c ≡ a * common = omega only (ap (λ k. k * down d) is_a) in
+    let is_right : right * c ≡ b * common = omega only (ap (λ k. k * down e) is_b) in
+    let is_nonzero =
+      (has_digits n (up d * c) (b * down d) (omega only is_b)
+        (mul-pos has_b (down_is_positive d))).0 in
+    let scales : left * c % (right * c) ≡ a * common % (b * common) = λ i. is_left i % is_right i in
+    ap (λ is_zero. cond is_zero canonical_nan (round f s (left % right) common)) is_nonzero
+    ∙ (round_same f s (left % right) common (a % b) c has_common has_c (
+        sym (
+          scaled_remainder left right c
+            (has_digits right c (b * common) is_right (mul-pos has_b has_common)).1 has_c)
+        ∙ scales
+        ∙ scaled_remainder a b common has_b has_common))
+exact_remainder _ _ _ _ _ _ (fin _ _ _) _ _ _ _ never = absurd never
+exact_remainder _ _ _ _ _ _ _ _ _ _ never _ = absurd never
+
+mod _ (f : Format) (a b : ℕ) (is_finite : a < infinity f) where
+  pub is_own_remainder : b ≡ infinity f → IsRemainder f a b a
+  is_own_remainder is_infinite =
+      let format = f in
+      record {
+        is_unsigned = omega only (is_finite, (limits f).is_unsigned);
+        is = λ s t. ap canonicalize (
+            by_infinity format (2 ^ X-low f) (units_of f a) s t (of_bits format a)
+              (pattern_measures f a is_finite)
+            ∙ ap (λ y. Arithmetic.rem format (with_sign s (of_bits format a)) (with_sign t y))
+                (sym (ap (of_bits format) is_infinite ∙ is_infinity format)));
+        is_quiet = λ never. absurd (is_measured _ _ _ (pattern_measures f a is_finite) never);
+      }
+
+  pub is_exact_remainder : (word : ℕ)
+      → b < infinity f
+      → 0 < units_of f b
+      → HasUnits f word (units_of f a % units_of f b)
+      → IsRemainder f a b word
+  is_exact_remainder word has_b is_positive has =
+      let format = f in
+      let c = 2 ^ X-low f in
+      record {
+        is_unsigned = omega only (has.is_finite, (limits f).is_unsigned);
+        is = λ s t. ap canonicalize (
+            ap (with_sign s) (sym (rounds_to_pattern f word has.is_finite))
+            ∙ with_sign-round (units_of f word) c format false s
+            ∙ ap (λ n. round format s n c) has.is
+            ∙ sym (
+                exact_remainder f c (units_of f a) (units_of f b) s t (of_bits format a)
+                  (of_bits format b) (two-pow-pos (X-low f)) is_positive
+                  (pattern_measures f a is_finite) (pattern_measures f b has_b)));
+        is_quiet =
+            λ never. absurd (is_measured _ _ _ (pattern_measures f word has.is_finite) never);
+      }
+
+pub is_a_pattern : (f : Format) (word : ℕ) → word ≤ infinity f → IsPattern f word
+is_a_pattern f _ at_most = omega only (at_most, (limits f).is_unsigned)
+
+pub pattern_of : (f : Format) {word n : ℕ} → HasUnits f word n → IsPattern f word
+pattern_of f {word} has = is_a_pattern f word (omega only has.is_finite)
+
+pub same_units : (f : Format) (a b : ℕ) → units_of f a ≡ units_of f b → a ≡ b
+same_units f a b same =
+    by_order a b
+      (λ at_most.
+        by_order b a (λ at_least. omega only (at_most, at_least))
+          λ is_less. absurd (omega only (same, units_grow f a b is_less)))
+      λ is_more. absurd (omega only (same, units_grow f b a is_more))
+
+-- ## The whole
+
+splits_sign : (format : Format) (word : ℕ)
+    → IsPattern format word
+    → (signed_pattern format (leb (sign_pattern format) word) (word % sign_pattern format) ≡ word)
+      × (word % sign_pattern format < sign_pattern format)
+splits_sign binary32 _ is_small = grind_qf only is_small
+splits_sign binary64 _ is_small = grind_qf only is_small
+
+-- The masks take a float apart.
+pub magnitude_of : (format : Format) (word : ℕ)
+    → IsPattern format word
+    → let low = bit_and word (sign_pattern format - 1) in
+      (with_sign (leb (sign_pattern format) word) (of_bits format low) ≡ of_bits format word)
+      × (low < sign_pattern format)
+magnitude_of format word is_small =
+    let sign = leb (sign_pattern format) word in
+    let (joins, is_unsigned) = splits_sign format word is_small in
+    subst⁻¹
+      (λ low.
+        (with_sign sign (of_bits format low) ≡ of_bits format word) × (low < sign_pattern format))
+      (without_sign format word)
+      (sym (of_bits-signed_pattern format sign (word % sign_pattern format)).1
+          ∙ ap (of_bits format) joins,
+        is_unsigned)
+
+abbrev remainder_of : Format → (x y : ℕ) → Float
+remainder_of format x y = Arithmetic.rem format (of_bits format x) (of_bits format y)
+
+abbrev pub IsLeft : Format → (x y word : ℕ) → Type 0
+IsLeft format x y word = IsResult format word (remainder_of format x y)
+
+-- The bits that the code leaves.
+pub left_word : Format → (x y : ℕ) → ℕ
+left_word format x y =
+    cond (is_nan (remainder_of format x y))
+      (bit_or (nan_pattern format) (bit_and x (sign_pattern format)))
+      (to_bits format (remainder_of format x y))
+
+is_canonical : (x : Float) → is_nan x ≡ true → canonicalize x ≡ canonical_nan
+is_canonical (nan _ _ _) _ = refl
+is_canonical _ never = absurd (cc only never)
+
+is_itself : (x : Float) → is_nan x ≡ false → canonicalize x ≡ x
+is_itself (nan _ _ _) never = absurd (cc only never)
+is_itself _ _ = refl
+
+stays_nan : (s : Bool) (x : Float)
+    → (is_nan (canonicalize x) ≡ is_nan x) × (is_nan (with_sign s x) ≡ is_nan x)
+stays_nan _ (nan _ _ _) = (refl, refl)
+stays_nan _ (inf _) = (refl, refl)
+stays_nan _ (fin _ _ _) = (refl, refl)
+
+remainder_fits : (format : Format) (x y : Float)
+    → FitsFormat format x
+    → is_nan (Arithmetic.rem format x y) ≡ false
+    → FitsFormat format (Arithmetic.rem format x y)
+remainder_fits _ (fin _ _ _) (inf _) fits _ = fits
+remainder_fits format (fin _ _ _) (fin _ n _) _ is_number =
+    by_test (eqb n 0) (λ is_zero. absurd (cc only (rw is_zero at is_number)))
+      λ other. rw other (round_fits _ _ _ format)
+remainder_fits _ _ _ _ never = absurd (cc only never)
+
+signed_nan : (format : Format) (sign : Bool)
+    → IsResult format (bit_or (nan_pattern format) (bit sign * sign_pattern format)) canonical_nan
+signed_nan binary32 true = record { is_small = omega only; is = refl }
+signed_nan binary32 false = record { is_small = omega only; is = refl }
+signed_nan binary64 true = record { is_small = omega only; is = refl }
+signed_nan binary64 false = record { is_small = omega only; is = refl }
+
+pub left_is_left :
+    (format : Format) (x y : ℕ) → IsPattern format x → IsLeft format x y (left_word format x y)
+unfolding left_word
+left_is_left format x y has_x =
+    let it = remainder_of format x y in
+    by_test (is_nan it)
+      (λ is_so.
+        let own = signed_nan format (leb (sign_pattern format) x) in
+        rw (is_so, only_sign format x has_x)
+          (record { is_small = own.is_small; is = own.is ∙ sym (is_canonical it is_so) }))
+      λ is_not.
+        let back = to_bits-of_bits format x has_x in
+        let fits =
+          remainder_fits format (of_bits format x) (of_bits format y)
+            (record {
+              is_small = subst⁻¹ (IsPattern format) back has_x;
+              reads_back = ap (of_bits format) back;
+            })
+            is_not in
+        rw is_not (record { is_small = fits.is_small; is = ap canonicalize fits.reads_back })
+
+is_that_word : (format : Format) (x y word : ℕ)
+    → IsLeft format x y word
+    → (is_nan (of_bits format word) ≡ true
+        → word ≡ bit_or (nan_pattern format) (bit_and x (sign_pattern format)))
+    → word ≡ left_word format x y
+unfolding left_word
+is_that_word format x y word has if_nan =
+    let it = remainder_of format x y in
+    let own = of_bits format word in
+    let alike : is_nan own ≡ is_nan it =
+      sym (stays_nan false own).0 ∙ ap is_nan has.is ∙ (stays_nan false it).0 in
+    by_test (is_nan it) (λ is_so. rw is_so (if_nan (alike ∙ is_so)))
+      λ is_not. rw is_not (
+        sym (to_bits-of_bits format word has.is_small)
+        ∙ ap (to_bits format) (sym (is_itself own (alike ∙ is_not)) ∙ has.is ∙ is_itself it is_not))
+
+pub with_its_sign : (format : Format) (x y word : ℕ)
+    → IsPattern format x
+    → IsPattern format y
+    → IsRemainder format
+        (bit_and x (sign_pattern format - 1))
+        (bit_and y (sign_pattern format - 1))
+        word
+    → bit_or word (bit_and x (sign_pattern format)) ≡ left_word format x y
+with_its_sign format x y word has_x has_y it =
+    let sign = leb (sign_pattern format) x in
+    let (is_small, has_float) = of_bits-signed_pattern format sign word in
+    let joins : bit_or word (bit_and x (sign_pattern format)) ≡ signed_pattern format sign word =
+      ap (bit_or word) (only_sign format x has_x)
+      ∙ bit_or_comm word (bit sign * sign_pattern format)
+      ∙ joined_sign format (bit sign) word it.is_unsigned
+      ∙ ap (λ low. bit sign * sign_pattern format + low) (sym (mod-eq_of_lt it.is_unsigned)) in
+    is_that_word format x y _
+      (subst⁻¹ (IsLeft format x y) joins (record {
+        is_small = is_small;
+        is =
+            ap canonicalize has_float
+            ∙ it.is sign (leb (sign_pattern format) y)
+            ∙ ap₂ (λ left right. canonicalize (Arithmetic.rem format left right))
+                (magnitude_of format x has_x).0 (magnitude_of format y has_y).0;
+      }))
+      λ is_so.
+        ap (λ low. bit_or low (bit_and x (sign_pattern format)))
+          (it.is_quiet (
+            sym (stays_nan sign (of_bits format word)).1
+            ∙ ap is_nan (sym has_float ∙ ap (of_bits format) (sym joins))
+            ∙ is_so))
+
+pub rem-seen : (format : Format) (a b : Bool) (x y : Float)
+    → Arithmetic.rem format (seen a x) (seen b y) ≡ Arithmetic.rem format x y
+rem-seen format = by_seen (Arithmetic.rem format) forgets
+  where
+    forgets : (x y : Float)
+        → (Arithmetic.rem format (canonicalize x) y ≡ Arithmetic.rem format x y)
+          × (Arithmetic.rem format x (canonicalize y) ≡ Arithmetic.rem format x y)
+    forgets (inf _) _ = (refl, refl)
+    forgets _ (inf _) = (refl, refl)
+    forgets _ _ = (refl, refl)

@@ -31,6 +31,10 @@ pub mod FloatValues
 pub mod FloatSigns
 pub mod RoundTrip
 pub mod FloatCasts
+pub mod Patterns
+pub mod Grid
+pub mod Units
+pub mod Remainders
 pub mod Arithmetic
 pub mod Logic
 pub mod Comparison

@@ -1,0 +1,117 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The patterns of floats, and which float an operation's result has to be.
+-- The same as `FloatTheory.antt` and `FloatValues.antt` of the x86-64 backend's proofs, but for what it says of that processor. This project
+-- does not mount them.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Arm64Ops.FloatSigns use of_signed, sign_of_bits, signed
+from RattleIeee.Bits use nan_bits, of_bits, to_bits, top
+from RattleIeee.Float use
+    Float, Format, binary32, binary64, canonical_nan, canonicalize, down, fin, inf, is_nan, is_sign_negative, nan,
+    with_sign
+from RattleIeee.Round use round
+from RattleIntegers.Integer use ℤ
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits, to_bits-lt, to_bits-of_bits as own_pattern
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Fits use down_pos, round-fits
+from RattleSep.Proofs.Ieee.Signs use with_sign-round as same_round
+from RattleTriples.Tests use T
+from native.Bits use bit_and-two-pow, bit_and-two-pow-sub-one, mul-two-pow-bit_or, test_bit_def
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub bit : Bool → ℕ
+bit b = cond b 1 0
+
+abbrev pub sign_pattern : Format → ℕ
+sign_pattern binary32 = 2 ^ 31
+sign_pattern binary64 = 2 ^ 63
+
+abbrev pub nan_pattern : Format → ℕ
+nan_pattern binary32 = 0x7FC00000
+nan_pattern binary64 = 0x7FF8000000000000
+
+abbrev pub infinity_pattern : Format → ℕ
+infinity_pattern binary32 = 0x7F800000
+infinity_pattern binary64 = 0x7FF0000000000000
+
+abbrev pub half_pattern : Format → ℕ
+half_pattern binary32 = 0x3F000000
+half_pattern binary64 = 0x3FE0000000000000
+
+abbrev pub IsPattern : Format → (word : ℕ) → Type 0
+IsPattern format word = word < 2 * sign_pattern format
+
+top_is : (f : Format) → top f ≡ sign_pattern f
+top_is binary32 = refl
+top_is binary64 = refl
+
+pub to_bits-of_bits : (format : Format) (word : ℕ) → IsPattern format word → to_bits format (of_bits format word) ≡ word
+to_bits-of_bits f word small = own_pattern f word (subst (λ n. word < 2 * n) (sym (top_is f)) small)
+
+-- The float has a pattern in this format.
+pub record FitsFormat (format : Format) (x : Float) : Type 0 where
+  pub is_small : IsPattern format (to_bits format x)
+  pub reads_back : of_bits format (to_bits format x) ≡ x
+
+pub fits_format : (f : Format) (x : Float) → T (fits f x) → FitsFormat f x
+fits_format f x held = record {
+  is_small = subst (λ n. to_bits f x < 2 * n) (top_is f) (to_bits-lt f x held);
+  reads_back = of_bits-to_bits f x held;
+}
+
+pub round_fits : (sign : Bool) (num den : ℕ) (format : Format) → FitsFormat format (round format sign num den)
+round_fits sign num den f = fits_format f (round f sign num den) (round-fits f sign num den)
+
+-- The word is this float, or any NaN if it is one.
+pub record IsResult (format : Format) (word : ℕ) (x : Float) : Type 0 where
+  pub is_small : IsPattern format word
+  pub is : canonicalize (of_bits format word) ≡ canonicalize x
+
+pub down_is_positive : (e : ℤ) → 0 < down e
+down_is_positive e = down_pos e
+
+pub sign-of_bits : (format : Format) (word : ℕ) → is_sign_negative (of_bits format word) ≡ leb (sign_pattern format) word
+sign-of_bits format word = sign_of_bits format word ∙ ap (λ n. leb n word) (top_is format)
+
+abbrev pub signed_pattern : Format → (sign : Bool) (word : ℕ) → ℕ
+signed_pattern format sign word = bit sign * sign_pattern format + word % sign_pattern format
+
+same_signed : (format : Format) (sign : Bool) (word : ℕ) → signed_pattern format sign word ≡ signed format sign word
+same_signed binary32 true word = refl
+same_signed binary32 false word = refl
+same_signed binary64 true word = refl
+same_signed binary64 false word = refl
+
+pub of_bits-signed_pattern : (format : Format) (sign : Bool) (word : ℕ)
+    → IsPattern format (signed_pattern format sign word)
+      × (of_bits format (signed_pattern format sign word) ≡ with_sign sign (of_bits format word))
+of_bits-signed_pattern format sign word =
+    (below format sign, ap (of_bits format) (same_signed format sign word) ∙ of_signed format sign word)
+  where
+    below : (format : Format) (sign : Bool) → IsPattern format (signed_pattern format sign word)
+    below binary32 true = omega
+    below binary32 false = omega
+    below binary64 true = omega
+    below binary64 false = omega
+
+pub with_sign-round : (num den : ℕ) (format : Format) (s t : Bool)
+    → with_sign t (round format s num den) ≡ round format t num den
+with_sign-round num den f s t = same_round t f s num den
+
+pub without_sign : (format : Format) (word : ℕ) → bit_and word (sign_pattern format - 1) ≡ word % sign_pattern format
+without_sign binary32 word = bit_and-two-pow-sub-one 31 word
+without_sign binary64 word = bit_and-two-pow-sub-one 63 word
+
+pub only_sign : (format : Format) (word : ℕ) → IsPattern format word
+    → bit_and word (sign_pattern format) ≡ bit (leb (sign_pattern format) word) * sign_pattern format
+only_sign binary32 word small = grind_qf only (small, bit_and-two-pow 31 word, test_bit_def word 31)
+only_sign binary64 word small = grind_qf only (small, bit_and-two-pow 63 word, test_bit_def word 63)
+
+pub joined_sign : (format : Format) (sign rest : ℕ) → rest < sign_pattern format
+    → bit_or (sign * sign_pattern format) rest ≡ sign * sign_pattern format + rest
+joined_sign binary32 sign rest small = mul-two-pow-bit_or 31 sign rest small
+joined_sign binary64 sign rest small = mul-two-pow-bit_or 63 sign rest small
