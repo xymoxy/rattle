@@ -6,7 +6,6 @@
 
 from Arm64Ops.Blocks use one_then, loop, so_also
 from Arm64Ops.Instructions use does_91000484, does_8a0901a9, does_14000008, does_54000068, does_5400006a, does_54000083, does_540000ca, does_540000e3, does_b4000069, does_b4000089, does_b50000a9, does_b5fffd2c, does_eb0200df, does_eb0300ff, does_f100003f, does_f100007f, does_ca0e01ae, does_aa0403e0, does_aa0503e1, does_aa0603e0, does_aa0703e1, does_f2bfffe1, does_f2dfffe1, does_f2efffe1, does_92800000, does_d2800004, does_d2800005, does_d2800006, does_d2800007, does_d2800029, does_d2800049, does_d280100c, does_d29fffe1, does_aa030049, does_aa090021, does_aa0900a5, does_aa0900c6, does_aa0a00e7, does_aa0e01ad, does_da0103e1, does_da0300e7, does_da0303e3, does_d100058c, does_eb0003e0, does_eb0200c6, does_eb0203e2, does_d37ff800, does_d37ff821, does_d37ff884, does_d37ff8a5, does_d37ff8c6, does_d37ff8e7, does_d37ff9ce, does_d37ffc09, does_d37ffc29, does_d37ffc2d, does_d37ffc6e, does_d37ffc89, does_d37ffcca
-from Arm64Ops.LongFloats use Dividing
 from Arm64Ops.LongQuotient use Halfway, counted, shift_in, after_shifts, next_round, long_under, long_over, long_same, less_by, Dividing, Divided, not_zero, first_round, last_round, is_negative, signs_of, quotient_same, quotient_differ, rest_same, rest_differ, sign_bit, magnitude_i128, clamped_negative, clamped_pos, less_still, signs_built, made_positive, rest_test, quotient_test, as_it_is, as_negative, rest_few
 from Arm64Ops.Results use Computes, HoldsLong, is_wide_scratch, long
 from Arm64Ops.Run use jump, put, set_flags, skip, x

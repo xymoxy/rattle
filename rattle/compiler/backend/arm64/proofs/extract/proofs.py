@@ -143,9 +143,11 @@ def write_module(name, doc, bodies, pre="", uses=()):
     names = {k: v.split() for k, v in NAMES.items()}
     for m in HAND:
         names["Arm64Ops." + m] = [a or b for a, b in re.findall(r"^(?:abbrev |unfoldable )?pub ([^\s:]+) :|^pub record (\w+)", open(f"src/{m}.antt").read(), re.M)]
-    if name == "Atomics":
+    if name not in ("FloatOperations", "CastsOfFloats", "RemaindersOfFloats"):
+        # The lemmas about floats have names that others use too.
         for m in "FloatValues FloatSigns FloatCasts FloatRemainder LongFloats Patterns Grid Units Remainders RoundTrip Segments".split():
             names["Arm64Ops." + m] = []
+    if name == "Atomics":
         text = open("src/AtomicInstructions.antt").read()
         names["Arm64Ops.AtomicInstructions"] = re.findall(r"^pub (\w+) :", text, re.M)
         names["RattleArm64.Words"] += " read_le write_le".split()

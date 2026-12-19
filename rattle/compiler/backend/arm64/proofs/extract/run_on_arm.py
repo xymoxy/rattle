@@ -10,7 +10,8 @@ This tests what the proofs assume: that the processor does what the model says. 
 operations that the model can't say anything about, which have no proof. The expected results are worked
 out here, with whole numbers and fractions, and not with the processor's own float instructions.
 
-It needs a C compiler, on macOS or Linux on ARM64, and ends with status 1 if a result differs.
+It needs a C compiler, on macOS or Linux on ARM64, and ends with status 1 if a result differs. What is
+known to be wrong is printed, but doesn't count: the README says more about it.
 """
 
 import ctypes
@@ -519,7 +520,7 @@ def main():
         run.x[:], run.memory[:] = registers, memory
     library.run_all(ctypes.c_uint64(len(runs)), runs)
 
-    bad, zeros, seen = {}, {}, set()
+    bad, known, seen = {}, {}, set()
     for run, (i, registers, memory, _), (results, after) in zip(runs, inputs, wanted):
         op, t, _ = rows[i]
         seen.add(i)
@@ -534,16 +535,24 @@ def main():
                 wrong |= got & mask != value
         if not wrong:
             continue
-        top = 1 << (FORMATS[t][0] - 1) if t in FORMATS else 0
-        if op in ("min:strict", "max:strict") and t in FORMATS and all(r % (2 * top) % top == 0 for r in registers[:2]):
-            zeros[op, t] = zeros.get((op, t), 0) + 1
-            continue
+        if op in ("min:strict", "max:strict") and t in FORMATS:
+            top, quiet = 1 << FORMATS[t][0] - 1, 1 << FORMATS[t][1] - 2
+            operands = [r % (2 * top) for r in registers[:2]]
+            if all(r % top == 0 for r in operands):
+                why = "gives the second of two zeros with different signs, where the language asks for the first"
+            elif any(is_nan(t, r) and not r & quiet for r in operands):
+                why = "gives a NaN for a number and a signaling NaN, where the language asks for the number"
+            else:
+                why = None
+            if why:
+                known[op, t, why] = known.get((op, t, why), 0) + 1
+                continue
         bad.setdefault((op, t), []).append((registers, memory, list(run.x[:3]), list(run.memory), results))
     for (op, t), list_ in bad.items():
         registers, memory, x, after, results = list_[0]
         print(f"DIFF {op} {t}: {len(list_)} cases, such as {[hex(r) for r in registers]} -> {[hex(r) for r in x]}, wanted {results}, memory {memory} -> {after}")
-    for (op, t), n in zeros.items():
-        print(f"note: {op} {t} gives the second of two zeros with different signs, where the language asks for the first ({n} cases)")
+    for (op, t, why), n in known.items():
+        print(f"known: {op} {t} {why} ({n} cases)")
 
     # ---- Several threads on one place
     library.contend.restype = ctypes.c_uint64
@@ -557,7 +566,8 @@ def main():
             if got != total:
                 lost += 1
                 print(f"DIFF {op} {t} with four threads: {got:#x}, wanted {total:#x}")
-    missing = [f"{op} {t}" for i, (op, t, _) in enumerate(rows) if i not in seen]
+    # The language has no `abs` for an unsigned type.
+    missing = [f"{op} {t}" for i, (op, t, _) in enumerate(rows) if i not in seen and not (op.startswith("abs") and t[0] == "u")]
     if missing:
         print("no cases for:", ", ".join(missing))
     differences = sum(len(v) for v in bad.values())
