@@ -362,6 +362,6 @@ def write_operations(W, others):
     for g,bs in G.items():
         body=PRE.get(g,"")+"\n".join(bs)
         open(f"src/{g}.antt","w").write(f"-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- {DOC[g]}\n-- Written by `extract/extract.py` from the words that the emitter gave.\n\n{names_in(body)}\n{body}")
-    lib="Run Counts Bytes Instructions Spec Results Values Order Bitwise Choice Facts Wide High Rotate OneOperand Narrowing".split()+list(G)+others
+    lib="Run Counts Bytes Instructions Spec Results Values Order Bitwise Choice Facts Wide High Rotate OneOperand Narrowing TwoResults".split()+list(G)+others
     open("src/Lib.antt","w").write("-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- The ARM64 backend's scalar operations, proved against the language's semantics.\n\n"+"".join(f"pub mod {m}\n" for m in lib))
 

@@ -19,6 +19,7 @@ pub mod High
 pub mod Rotate
 pub mod OneOperand
 pub mod Narrowing
+pub mod TwoResults
 pub mod Arithmetic
 pub mod Logic
 pub mod Comparison

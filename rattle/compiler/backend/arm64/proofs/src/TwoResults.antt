@@ -1,0 +1,347 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The last steps of the proofs about operations with two results.
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.High use mul_flag, smulh_word
+from Arm64Ops.Order use compared, word_of
+from Arm64Ops.Results use IsBool
+from Arm64Ops.Spec use encoded
+from Arm64Ops.Values use to_bits-from_bits, to_bits-lt
+from RattleArm64.Words use add_with_carry, cond_holds, cs, cc, eq, sbfm_op, sign_extend, sub_with_borrow
+from RattleIntegers.Integer use floor_div, leb_ℤ, modulo, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleLanguage.Operators use carry_in, with_overflow, wrap, halves
+from RattleLanguage.Syntax use IntTy, i16, i32, i64, i8, u16, u32, u64, u8
+from RattleLanguage.Value use Value, bool, fits, int, to_bits, unsigned_of, width
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- The two results, as registers hold them.
+abbrev pub encoded_first : Option (List Value) → ℕ
+encoded_first (some (v ∷ _)) = encoded v
+encoded_first _ = 0
+
+abbrev pub encoded_second : Option (List Value) → ℕ
+encoded_second (some (_ ∷ v ∷ _)) = encoded v
+encoded_second _ = 0
+
+-- An operation that may take a carry gets it in a register, where no carry is 0.
+abbrev pub carried : Option Bool → List Value
+carried none = []
+carried (some c) = [ bool c ]
+
+abbrev pub carry : Option Bool → ℕ
+carry none = 0
+carry (some c) = cond c 1 0
+
+pub carry-le : (c : Option Bool) → carry c ≤ 1
+carry-le none = omega
+carry-le (some true) = omega
+carry-le (some false) = omega
+
+pub carry_is : (c : Option Bool) → carry_in (carried c) ≡ some (pos (carry c))
+carry_is none = refl
+carry_is (some c) = refl
+
+pub overflow_results : (ty : IntTy) (n : ℤ) (first second : Value)
+    → with_overflow ty n ≡ some [ first, second ]
+    → (encoded first ≡ to_bits ty n) × (encoded second ≡ cond (fits ty n) 0 1)
+overflow_results ty n first second gives = (
+  sym (ap encoded_first gives) ∙ to_bits-from_bits ty (to_bits ty n) (to_bits-lt ty n),
+  sym (ap encoded_second gives) ∙ flip (fits ty n))
+  where
+    flip : (b : Bool) → cond {A = ℕ} (not b) 1 0 ≡ cond b 0 1
+    flip true = refl
+    flip false = refl
+
+pub half_results : (ty : IntTy) (n : ℤ) (first second : Value)
+    → halves ty n ≡ some [ first, second ]
+    → (encoded first ≡ to_bits (unsigned_of ty) (pos (to_bits ty n)))
+      × (encoded second ≡ to_bits ty (floor_div n (2 ^ width ty)))
+half_results ty n first second gives = (sym (ap encoded_first gives), sym (ap encoded_second gives))
+
+-- Numbers that a word tells apart from each other, if their type is signed or unsigned.
+abbrev pub near : (signed : Bool) → ℤ → Bool
+near true n = fits i64 n
+near false n = leb_ℤ (negsuc (2 ^ 63)) n && leb_ℤ n (pos (2 ^ 64 - 1))
+
+pub near_sum_u8 : (a b : ℤ) (c : ℕ) → fits u8 a ≡ true → fits u8 b ≡ true → c ≤ 1
+    → (near false (a +ℤ b +ℤ pos c) ≡ true) × (near false (a -ℤ b -ℤ pos c) ≡ true)
+near_sum_u8 (pos a) (pos b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_u8 (pos a) (negsuc b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_u8 (negsuc a) (pos b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_u8 (negsuc a) (negsuc b) c fit_a fit_b few = (grind_qf, grind_qf)
+
+pub near_product_u8 : (a b : ℤ) → fits u8 a ≡ true → fits u8 b ≡ true → near false (a *ℤ b) ≡ true
+near_product_u8 (pos a) (pos b) fit_a fit_b = grind
+near_product_u8 (pos a) (negsuc b) fit_a fit_b = grind
+near_product_u8 (negsuc a) (pos b) fit_a fit_b = grind
+near_product_u8 (negsuc a) (negsuc b) fit_a fit_b = grind
+
+limited_u8 : (a b : ℤ) → fits u8 a ≡ true → fits u8 b ≡ true
+    → (leb_ℤ (pos 0) (a *ℤ b) && leb_ℤ (a *ℤ b) (pos 65025)) ≡ true
+limited_u8 (pos a) (pos b) fit_a fit_b = grind
+limited_u8 (pos a) (negsuc b) fit_a fit_b = grind
+limited_u8 (negsuc a) (pos b) fit_a fit_b = grind
+limited_u8 (negsuc a) (negsuc b) fit_a fit_b = grind
+
+room_u8 : (p c d : ℤ) → (leb_ℤ (pos 0) p && leb_ℤ p (pos 65025)) ≡ true → fits u8 c ≡ true → fits u8 d ≡ true
+    → near false (p +ℤ c +ℤ d) ≡ true
+room_u8 (pos p) (pos c) (pos d) small fit_c fit_d = grind_qf
+room_u8 (pos p) (pos c) (negsuc d) small fit_c fit_d = grind_qf
+room_u8 (pos p) (negsuc c) (pos d) small fit_c fit_d = grind_qf
+room_u8 (pos p) (negsuc c) (negsuc d) small fit_c fit_d = grind_qf
+room_u8 (negsuc p) (pos c) (pos d) small fit_c fit_d = grind_qf
+room_u8 (negsuc p) (pos c) (negsuc d) small fit_c fit_d = grind_qf
+room_u8 (negsuc p) (negsuc c) (pos d) small fit_c fit_d = grind_qf
+room_u8 (negsuc p) (negsuc c) (negsuc d) small fit_c fit_d = grind_qf
+
+pub near_widening_u8 : (a b c d : ℤ) → fits u8 a ≡ true → fits u8 b ≡ true → fits u8 c ≡ true → fits u8 d ≡ true
+    → near false (a *ℤ b +ℤ c +ℤ d) ≡ true
+near_widening_u8 a b c d fit_a fit_b fit_c fit_d = room_u8 (a *ℤ b) c d (limited_u8 a b fit_a fit_b) fit_c fit_d
+
+pub over_u8 : (s : ℕ) (n : ℤ) → s % 2 ^ 64 ≡ word_of n → near false n ≡ true
+    → (s % 2 ^ 8 ≡ to_bits u8 n)
+      × (cond {A = ℕ} (cond_holds eq (compared (s % 2 ^ 64) ((s) % 2 ^ 8 % 2 ^ 64))) 0 1 ≡ cond (fits u8 n) 0 1)
+over_u8 s (pos n) same fit = (grind_qf, grind_qf)
+over_u8 s (negsuc n) same fit = (grind_qf, grind_qf)
+
+pub upper_u8 : (s : ℕ) (n : ℤ) → s % 2 ^ 64 ≡ word_of n → near false n ≡ true
+    → s % 2 ^ 64 / 2 ^ 8 % 2 ^ 8 ≡ to_bits u8 (floor_div n (2 ^ 8))
+upper_u8 s (pos n) same fit = grind_qf
+upper_u8 s (negsuc n) same fit = grind_qf
+
+pub near_sum_u16 : (a b : ℤ) (c : ℕ) → fits u16 a ≡ true → fits u16 b ≡ true → c ≤ 1
+    → (near false (a +ℤ b +ℤ pos c) ≡ true) × (near false (a -ℤ b -ℤ pos c) ≡ true)
+near_sum_u16 (pos a) (pos b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_u16 (pos a) (negsuc b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_u16 (negsuc a) (pos b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_u16 (negsuc a) (negsuc b) c fit_a fit_b few = (grind_qf, grind_qf)
+
+pub near_product_u16 : (a b : ℤ) → fits u16 a ≡ true → fits u16 b ≡ true → near false (a *ℤ b) ≡ true
+near_product_u16 (pos a) (pos b) fit_a fit_b = grind
+near_product_u16 (pos a) (negsuc b) fit_a fit_b = grind
+near_product_u16 (negsuc a) (pos b) fit_a fit_b = grind
+near_product_u16 (negsuc a) (negsuc b) fit_a fit_b = grind
+
+limited_u16 : (a b : ℤ) → fits u16 a ≡ true → fits u16 b ≡ true
+    → (leb_ℤ (pos 0) (a *ℤ b) && leb_ℤ (a *ℤ b) (pos 4294836225)) ≡ true
+limited_u16 (pos a) (pos b) fit_a fit_b = grind
+limited_u16 (pos a) (negsuc b) fit_a fit_b = grind
+limited_u16 (negsuc a) (pos b) fit_a fit_b = grind
+limited_u16 (negsuc a) (negsuc b) fit_a fit_b = grind
+
+room_u16 : (p c d : ℤ) → (leb_ℤ (pos 0) p && leb_ℤ p (pos 4294836225)) ≡ true → fits u16 c ≡ true → fits u16 d ≡ true
+    → near false (p +ℤ c +ℤ d) ≡ true
+room_u16 (pos p) (pos c) (pos d) small fit_c fit_d = grind_qf
+room_u16 (pos p) (pos c) (negsuc d) small fit_c fit_d = grind_qf
+room_u16 (pos p) (negsuc c) (pos d) small fit_c fit_d = grind_qf
+room_u16 (pos p) (negsuc c) (negsuc d) small fit_c fit_d = grind_qf
+room_u16 (negsuc p) (pos c) (pos d) small fit_c fit_d = grind_qf
+room_u16 (negsuc p) (pos c) (negsuc d) small fit_c fit_d = grind_qf
+room_u16 (negsuc p) (negsuc c) (pos d) small fit_c fit_d = grind_qf
+room_u16 (negsuc p) (negsuc c) (negsuc d) small fit_c fit_d = grind_qf
+
+pub near_widening_u16 : (a b c d : ℤ) → fits u16 a ≡ true → fits u16 b ≡ true → fits u16 c ≡ true → fits u16 d ≡ true
+    → near false (a *ℤ b +ℤ c +ℤ d) ≡ true
+near_widening_u16 a b c d fit_a fit_b fit_c fit_d = room_u16 (a *ℤ b) c d (limited_u16 a b fit_a fit_b) fit_c fit_d
+
+pub over_u16 : (s : ℕ) (n : ℤ) → s % 2 ^ 64 ≡ word_of n → near false n ≡ true
+    → (s % 2 ^ 16 ≡ to_bits u16 n)
+      × (cond {A = ℕ} (cond_holds eq (compared (s % 2 ^ 64) ((s) % 2 ^ 16 % 2 ^ 64))) 0 1 ≡ cond (fits u16 n) 0 1)
+over_u16 s (pos n) same fit = (grind_qf, grind_qf)
+over_u16 s (negsuc n) same fit = (grind_qf, grind_qf)
+
+pub upper_u16 : (s : ℕ) (n : ℤ) → s % 2 ^ 64 ≡ word_of n → near false n ≡ true
+    → s % 2 ^ 64 / 2 ^ 16 % 2 ^ 16 ≡ to_bits u16 (floor_div n (2 ^ 16))
+upper_u16 s (pos n) same fit = grind_qf
+upper_u16 s (negsuc n) same fit = grind_qf
+
+pub near_sum_u32 : (a b : ℤ) (c : ℕ) → fits u32 a ≡ true → fits u32 b ≡ true → c ≤ 1
+    → (near false (a +ℤ b +ℤ pos c) ≡ true) × (near false (a -ℤ b -ℤ pos c) ≡ true)
+near_sum_u32 (pos a) (pos b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_u32 (pos a) (negsuc b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_u32 (negsuc a) (pos b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_u32 (negsuc a) (negsuc b) c fit_a fit_b few = (grind_qf, grind_qf)
+
+pub near_product_u32 : (a b : ℤ) → fits u32 a ≡ true → fits u32 b ≡ true → near false (a *ℤ b) ≡ true
+near_product_u32 (pos a) (pos b) fit_a fit_b = grind
+near_product_u32 (pos a) (negsuc b) fit_a fit_b = grind
+near_product_u32 (negsuc a) (pos b) fit_a fit_b = grind
+near_product_u32 (negsuc a) (negsuc b) fit_a fit_b = grind
+
+limited_u32 : (a b : ℤ) → fits u32 a ≡ true → fits u32 b ≡ true
+    → (leb_ℤ (pos 0) (a *ℤ b) && leb_ℤ (a *ℤ b) (pos 18446744065119617025)) ≡ true
+limited_u32 (pos a) (pos b) fit_a fit_b = grind
+limited_u32 (pos a) (negsuc b) fit_a fit_b = grind
+limited_u32 (negsuc a) (pos b) fit_a fit_b = grind
+limited_u32 (negsuc a) (negsuc b) fit_a fit_b = grind
+
+room_u32 : (p c d : ℤ) → (leb_ℤ (pos 0) p && leb_ℤ p (pos 18446744065119617025)) ≡ true → fits u32 c ≡ true → fits u32 d ≡ true
+    → near false (p +ℤ c +ℤ d) ≡ true
+room_u32 (pos p) (pos c) (pos d) small fit_c fit_d = grind_qf
+room_u32 (pos p) (pos c) (negsuc d) small fit_c fit_d = grind_qf
+room_u32 (pos p) (negsuc c) (pos d) small fit_c fit_d = grind_qf
+room_u32 (pos p) (negsuc c) (negsuc d) small fit_c fit_d = grind_qf
+room_u32 (negsuc p) (pos c) (pos d) small fit_c fit_d = grind_qf
+room_u32 (negsuc p) (pos c) (negsuc d) small fit_c fit_d = grind_qf
+room_u32 (negsuc p) (negsuc c) (pos d) small fit_c fit_d = grind_qf
+room_u32 (negsuc p) (negsuc c) (negsuc d) small fit_c fit_d = grind_qf
+
+pub near_widening_u32 : (a b c d : ℤ) → fits u32 a ≡ true → fits u32 b ≡ true → fits u32 c ≡ true → fits u32 d ≡ true
+    → near false (a *ℤ b +ℤ c +ℤ d) ≡ true
+near_widening_u32 a b c d fit_a fit_b fit_c fit_d = room_u32 (a *ℤ b) c d (limited_u32 a b fit_a fit_b) fit_c fit_d
+
+pub over_u32 : (s : ℕ) (n : ℤ) → s % 2 ^ 64 ≡ word_of n → near false n ≡ true
+    → (s % 2 ^ 32 ≡ to_bits u32 n)
+      × (cond {A = ℕ} (cond_holds eq (compared (s % 2 ^ 64) ((s) % 2 ^ 32 % 2 ^ 64))) 0 1 ≡ cond (fits u32 n) 0 1)
+over_u32 s (pos n) same fit = (grind_qf, grind_qf)
+over_u32 s (negsuc n) same fit = (grind_qf, grind_qf)
+
+pub upper_u32 : (s : ℕ) (n : ℤ) → s % 2 ^ 64 ≡ word_of n → near false n ≡ true
+    → s % 2 ^ 64 / 2 ^ 32 % 2 ^ 32 ≡ to_bits u32 (floor_div n (2 ^ 32))
+upper_u32 s (pos n) same fit = grind_qf
+upper_u32 s (negsuc n) same fit = grind_qf
+
+pub near_sum_i8 : (a b : ℤ) (c : ℕ) → fits i8 a ≡ true → fits i8 b ≡ true → c ≤ 1
+    → (near true (a +ℤ b +ℤ pos c) ≡ true) × (near true (a -ℤ b -ℤ pos c) ≡ true)
+near_sum_i8 (pos a) (pos b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_i8 (pos a) (negsuc b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_i8 (negsuc a) (pos b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_i8 (negsuc a) (negsuc b) c fit_a fit_b few = (grind_qf, grind_qf)
+
+pub near_product_i8 : (a b : ℤ) → fits i8 a ≡ true → fits i8 b ≡ true → near true (a *ℤ b) ≡ true
+near_product_i8 (pos a) (pos b) fit_a fit_b = grind
+near_product_i8 (pos a) (negsuc b) fit_a fit_b = grind
+near_product_i8 (negsuc a) (pos b) fit_a fit_b = grind
+near_product_i8 (negsuc a) (negsuc b) fit_a fit_b = grind
+
+limited_i8 : (a b : ℤ) → fits i8 a ≡ true → fits i8 b ≡ true
+    → (leb_ℤ (negsuc 16384) (a *ℤ b) && leb_ℤ (a *ℤ b) (pos 16384)) ≡ true
+limited_i8 (pos a) (pos b) fit_a fit_b = grind
+limited_i8 (pos a) (negsuc b) fit_a fit_b = grind
+limited_i8 (negsuc a) (pos b) fit_a fit_b = grind
+limited_i8 (negsuc a) (negsuc b) fit_a fit_b = grind
+
+room_i8 : (p c d : ℤ) → (leb_ℤ (negsuc 16384) p && leb_ℤ p (pos 16384)) ≡ true → fits i8 c ≡ true → fits i8 d ≡ true
+    → near true (p +ℤ c +ℤ d) ≡ true
+room_i8 (pos p) (pos c) (pos d) small fit_c fit_d = grind_qf
+room_i8 (pos p) (pos c) (negsuc d) small fit_c fit_d = grind_qf
+room_i8 (pos p) (negsuc c) (pos d) small fit_c fit_d = grind_qf
+room_i8 (pos p) (negsuc c) (negsuc d) small fit_c fit_d = grind_qf
+room_i8 (negsuc p) (pos c) (pos d) small fit_c fit_d = grind_qf
+room_i8 (negsuc p) (pos c) (negsuc d) small fit_c fit_d = grind_qf
+room_i8 (negsuc p) (negsuc c) (pos d) small fit_c fit_d = grind_qf
+room_i8 (negsuc p) (negsuc c) (negsuc d) small fit_c fit_d = grind_qf
+
+pub near_widening_i8 : (a b c d : ℤ) → fits i8 a ≡ true → fits i8 b ≡ true → fits i8 c ≡ true → fits i8 d ≡ true
+    → near true (a *ℤ b +ℤ c +ℤ d) ≡ true
+near_widening_i8 a b c d fit_a fit_b fit_c fit_d = room_i8 (a *ℤ b) c d (limited_i8 a b fit_a fit_b) fit_c fit_d
+
+pub over_i8 : (s : ℕ) (n : ℤ) → s % 2 ^ 64 ≡ word_of n → near true n ≡ true
+    → (s % 2 ^ 8 ≡ to_bits i8 n)
+      × (cond {A = ℕ} (cond_holds eq (compared (s % 2 ^ 64) (sign_extend 8 64 (s) % 2 ^ 64))) 0 1 ≡ cond (fits i8 n) 0 1)
+over_i8 s (pos n) same fit = (grind_qf, grind_qf)
+over_i8 s (negsuc n) same fit = (grind_qf, grind_qf)
+
+pub upper_i8 : (s : ℕ) (n : ℤ) → s % 2 ^ 64 ≡ word_of n → near true n ≡ true
+    → s % 2 ^ 64 / 2 ^ 8 % 2 ^ 8 ≡ to_bits i8 (floor_div n (2 ^ 8))
+upper_i8 s (pos n) same fit = grind_qf
+upper_i8 s (negsuc n) same fit = grind_qf
+
+pub near_sum_i16 : (a b : ℤ) (c : ℕ) → fits i16 a ≡ true → fits i16 b ≡ true → c ≤ 1
+    → (near true (a +ℤ b +ℤ pos c) ≡ true) × (near true (a -ℤ b -ℤ pos c) ≡ true)
+near_sum_i16 (pos a) (pos b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_i16 (pos a) (negsuc b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_i16 (negsuc a) (pos b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_i16 (negsuc a) (negsuc b) c fit_a fit_b few = (grind_qf, grind_qf)
+
+pub near_product_i16 : (a b : ℤ) → fits i16 a ≡ true → fits i16 b ≡ true → near true (a *ℤ b) ≡ true
+near_product_i16 (pos a) (pos b) fit_a fit_b = grind
+near_product_i16 (pos a) (negsuc b) fit_a fit_b = grind
+near_product_i16 (negsuc a) (pos b) fit_a fit_b = grind
+near_product_i16 (negsuc a) (negsuc b) fit_a fit_b = grind
+
+limited_i16 : (a b : ℤ) → fits i16 a ≡ true → fits i16 b ≡ true
+    → (leb_ℤ (negsuc 1073741824) (a *ℤ b) && leb_ℤ (a *ℤ b) (pos 1073741824)) ≡ true
+limited_i16 (pos a) (pos b) fit_a fit_b = grind
+limited_i16 (pos a) (negsuc b) fit_a fit_b = grind
+limited_i16 (negsuc a) (pos b) fit_a fit_b = grind
+limited_i16 (negsuc a) (negsuc b) fit_a fit_b = grind
+
+room_i16 : (p c d : ℤ) → (leb_ℤ (negsuc 1073741824) p && leb_ℤ p (pos 1073741824)) ≡ true → fits i16 c ≡ true → fits i16 d ≡ true
+    → near true (p +ℤ c +ℤ d) ≡ true
+room_i16 (pos p) (pos c) (pos d) small fit_c fit_d = grind_qf
+room_i16 (pos p) (pos c) (negsuc d) small fit_c fit_d = grind_qf
+room_i16 (pos p) (negsuc c) (pos d) small fit_c fit_d = grind_qf
+room_i16 (pos p) (negsuc c) (negsuc d) small fit_c fit_d = grind_qf
+room_i16 (negsuc p) (pos c) (pos d) small fit_c fit_d = grind_qf
+room_i16 (negsuc p) (pos c) (negsuc d) small fit_c fit_d = grind_qf
+room_i16 (negsuc p) (negsuc c) (pos d) small fit_c fit_d = grind_qf
+room_i16 (negsuc p) (negsuc c) (negsuc d) small fit_c fit_d = grind_qf
+
+pub near_widening_i16 : (a b c d : ℤ) → fits i16 a ≡ true → fits i16 b ≡ true → fits i16 c ≡ true → fits i16 d ≡ true
+    → near true (a *ℤ b +ℤ c +ℤ d) ≡ true
+near_widening_i16 a b c d fit_a fit_b fit_c fit_d = room_i16 (a *ℤ b) c d (limited_i16 a b fit_a fit_b) fit_c fit_d
+
+pub over_i16 : (s : ℕ) (n : ℤ) → s % 2 ^ 64 ≡ word_of n → near true n ≡ true
+    → (s % 2 ^ 16 ≡ to_bits i16 n)
+      × (cond {A = ℕ} (cond_holds eq (compared (s % 2 ^ 64) (sign_extend 16 64 (s) % 2 ^ 64))) 0 1 ≡ cond (fits i16 n) 0 1)
+over_i16 s (pos n) same fit = (grind_qf, grind_qf)
+over_i16 s (negsuc n) same fit = (grind_qf, grind_qf)
+
+pub upper_i16 : (s : ℕ) (n : ℤ) → s % 2 ^ 64 ≡ word_of n → near true n ≡ true
+    → s % 2 ^ 64 / 2 ^ 16 % 2 ^ 16 ≡ to_bits i16 (floor_div n (2 ^ 16))
+upper_i16 s (pos n) same fit = grind_qf
+upper_i16 s (negsuc n) same fit = grind_qf
+
+pub near_sum_i32 : (a b : ℤ) (c : ℕ) → fits i32 a ≡ true → fits i32 b ≡ true → c ≤ 1
+    → (near true (a +ℤ b +ℤ pos c) ≡ true) × (near true (a -ℤ b -ℤ pos c) ≡ true)
+near_sum_i32 (pos a) (pos b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_i32 (pos a) (negsuc b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_i32 (negsuc a) (pos b) c fit_a fit_b few = (grind_qf, grind_qf)
+near_sum_i32 (negsuc a) (negsuc b) c fit_a fit_b few = (grind_qf, grind_qf)
+
+pub near_product_i32 : (a b : ℤ) → fits i32 a ≡ true → fits i32 b ≡ true → near true (a *ℤ b) ≡ true
+near_product_i32 (pos a) (pos b) fit_a fit_b = grind
+near_product_i32 (pos a) (negsuc b) fit_a fit_b = grind
+near_product_i32 (negsuc a) (pos b) fit_a fit_b = grind
+near_product_i32 (negsuc a) (negsuc b) fit_a fit_b = grind
+
+limited_i32 : (a b : ℤ) → fits i32 a ≡ true → fits i32 b ≡ true
+    → (leb_ℤ (negsuc 4611686018427387904) (a *ℤ b) && leb_ℤ (a *ℤ b) (pos 4611686018427387904)) ≡ true
+limited_i32 (pos a) (pos b) fit_a fit_b = grind
+limited_i32 (pos a) (negsuc b) fit_a fit_b = grind
+limited_i32 (negsuc a) (pos b) fit_a fit_b = grind
+limited_i32 (negsuc a) (negsuc b) fit_a fit_b = grind
+
+room_i32 : (p c d : ℤ) → (leb_ℤ (negsuc 4611686018427387904) p && leb_ℤ p (pos 4611686018427387904)) ≡ true → fits i32 c ≡ true → fits i32 d ≡ true
+    → near true (p +ℤ c +ℤ d) ≡ true
+room_i32 (pos p) (pos c) (pos d) small fit_c fit_d = grind_qf
+room_i32 (pos p) (pos c) (negsuc d) small fit_c fit_d = grind_qf
+room_i32 (pos p) (negsuc c) (pos d) small fit_c fit_d = grind_qf
+room_i32 (pos p) (negsuc c) (negsuc d) small fit_c fit_d = grind_qf
+room_i32 (negsuc p) (pos c) (pos d) small fit_c fit_d = grind_qf
+room_i32 (negsuc p) (pos c) (negsuc d) small fit_c fit_d = grind_qf
+room_i32 (negsuc p) (negsuc c) (pos d) small fit_c fit_d = grind_qf
+room_i32 (negsuc p) (negsuc c) (negsuc d) small fit_c fit_d = grind_qf
+
+pub near_widening_i32 : (a b c d : ℤ) → fits i32 a ≡ true → fits i32 b ≡ true → fits i32 c ≡ true → fits i32 d ≡ true
+    → near true (a *ℤ b +ℤ c +ℤ d) ≡ true
+near_widening_i32 a b c d fit_a fit_b fit_c fit_d = room_i32 (a *ℤ b) c d (limited_i32 a b fit_a fit_b) fit_c fit_d
+
+pub over_i32 : (s : ℕ) (n : ℤ) → s % 2 ^ 64 ≡ word_of n → near true n ≡ true
+    → (s % 2 ^ 32 ≡ to_bits i32 n)
+      × (cond {A = ℕ} (cond_holds eq (compared (s % 2 ^ 64) (sign_extend 32 64 (s) % 2 ^ 64))) 0 1 ≡ cond (fits i32 n) 0 1)
+over_i32 s (pos n) same fit = (grind_qf, grind_qf)
+over_i32 s (negsuc n) same fit = (grind_qf, grind_qf)
+
+pub upper_i32 : (s : ℕ) (n : ℤ) → s % 2 ^ 64 ≡ word_of n → near true n ≡ true
+    → s % 2 ^ 64 / 2 ^ 32 % 2 ^ 32 ≡ to_bits i32 (floor_div n (2 ^ 32))
+upper_i32 s (pos n) same fit = grind_qf
+upper_i32 s (negsuc n) same fit = grind_qf
+
