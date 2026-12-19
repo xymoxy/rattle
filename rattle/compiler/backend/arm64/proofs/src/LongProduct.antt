@@ -1,0 +1,261 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The product of two numbers of 128 bits as four words, and saturating multiplication with it.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Long use long_minus, long_xor_zero
+from Arm64Ops.Order use compared
+from Arm64Ops.Results use long
+from Arm64Ops.Spec use by_cases
+from Arm64Ops.TwoResults use sign_of
+from RattleArm64.Words use add_with_carry, cond_holds, ge, umulh_op
+from RattleIntegers.Integer use negative, negsuc, pos, ℤ, ◌*ℤ◌
+from RattleLanguage.Operators use clamp
+from RattleLanguage.Syntax use i128, u128
+from RattleLanguage.Value use fits, to_bits
+from native.Bool use eqb
+from native.Nat use mul-le-mul
+from std.Bool use cond, false, true, xor
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub triple : (a b c : ℕ) → ℕ
+triple a b c = a % 2 ^ 64 + 2 ^ 64 * (b % 2 ^ 64) + 2 ^ 128 * (c % 2 ^ 64)
+
+-- Two words added to three, with the carries of each addition.
+pub triple_plus : (a b c d e : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → c < 2 ^ 64 → d < 2 ^ 64 → e < 2 ^ 64
+    → triple (a + d) (b + e + cond (add_with_carry 64 a d false).1.c 1 0)
+        (c + 0 + cond (add_with_carry 64 b e (add_with_carry 64 a d false).1.c).1.c 1 0)
+      ≡ (a + 2 ^ 64 * b + 2 ^ 128 * c + (d + 2 ^ 64 * e)) % 2 ^ 192
+triple_plus a b c d e ha hb hc hd he = grind_qf
+
+words_product : (m n : ℕ) → m < 2 ^ 64 → n < 2 ^ 64 → m * n ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1)
+words_product m n hm hn = mul-le-mul {n₁ = m} {m₁ = n} {n₂ = 2 ^ 64 - 1} {m₂ = 2 ^ 64 - 1} (omega only hm) (omega only hn)
+
+pub umulh_is : (m n : ℕ) → m < 2 ^ 64 → n < 2 ^ 64 → umulh_op m n % 2 ^ 64 ≡ m * n / 2 ^ 64
+umulh_is m n hm hn =
+    ap₂ (λ i j. i * j / 2 ^ 64 % 2 ^ 64) {x = m % 2 ^ 64} {y = m} {u = n % 2 ^ 64} {v = n} (omega only hm) (omega only hn)
+    ∙ omega only (words_product m n hm hn)
+
+-- The four partial products, each as its two words.
+pub four_words : (l0 h0 l1 h1 x4 x5 x6 x7 : ℕ) → l0 < 2 ^ 64 → h0 < 2 ^ 64 → l1 < 2 ^ 64 → h1 < 2 ^ 64
+    → x4 % 2 ^ 64 ≡ l0 * l1 % 2 ^ 64
+    → triple x5 x6 x7 ≡
+        ((l0 * l1 / 2 ^ 64 + 2 ^ 64 * (l0 * h1 / 2 ^ 64) + 2 ^ 128 * (h0 * h1 / 2 ^ 64) + (l0 * h1 % 2 ^ 64 + 2 ^ 64 * (h0 * l1 / 2 ^ 64))) % 2 ^ 192
+          + (h0 * l1 % 2 ^ 64 + 2 ^ 64 * (h0 * h1 % 2 ^ 64))) % 2 ^ 192
+    → long x4 x5 + 2 ^ 128 * long x6 x7 ≡ (l0 + 2 ^ 64 * h0) * (l1 + 2 ^ 64 * h1)
+four_words l0 h0 l1 h1 x4 x5 x6 x7 s0 t0 s1 t1 low rest =
+    let p0 : l0 * l1 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) = words_product l0 l1 omega omega in
+    let p1 : l0 * h1 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) = words_product l0 h1 omega omega in
+    let p2 : h0 * l1 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) = words_product h0 l1 omega omega in
+    let p3 : h0 * h1 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) = words_product h0 h1 omega omega in
+    omega
+
+pub saturated_product_u128 : (low high : ℕ) (a b : ℤ) → fits u128 a ≡ true → fits u128 b ≡ true
+    → low < 2 ^ 128
+    → low + 2 ^ 128 * high ≡ to_bits u128 a * to_bits u128 b
+    → (high ≡ 0 → low ≡ to_bits u128 (clamp u128 (a *ℤ b)))
+      × (0 < high → 2 ^ 128 - 1 ≡ to_bits u128 (clamp u128 (a *ℤ b)))
+saturated_product_u128 low high (pos a) (pos b) fit_a fit_b small same =
+    let e : low + 2 ^ 128 * high ≡ a * b =
+      same ∙ ap₂ (λ m n. m * n) {x = a % 2 ^ 128} {y = a} {u = b % 2 ^ 128} {v = b} (grind_qf only fit_a) (grind_qf only fit_b) in
+    (grind_qf, grind_qf)
+saturated_product_u128 low high (pos a) (negsuc b) fit_a fit_b small same = absurd (std.Bool.false≢true (grind_qf only fit_b))
+saturated_product_u128 low high (negsuc a) b fit_a fit_b small same = absurd (std.Bool.false≢true (grind_qf only fit_a))
+
+-- What the signed product takes from the high half of the unsigned one, and then whether the high half
+-- only repeats the sign of the low one.
+pub signed_high : (high : ℕ) (a b : ℤ) → ℕ
+signed_high high a b =
+    (high + (2 ^ 128 - to_bits i128 a / 2 ^ 127 * to_bits i128 b) + (2 ^ 128 - to_bits i128 b / 2 ^ 127 * to_bits i128 a)) % 2 ^ 128
+
+least_product : (m n : ℕ) → m ≤ 2 ^ 127 → n ≤ 2 ^ 127 → m * n ≤ 2 ^ 127 * 2 ^ 127
+least_product m n hm hn = mul-le-mul {n₁ = m} {m₁ = n} {n₂ = 2 ^ 127} {m₂ = 2 ^ 127} hm hn
+
+-- The low and the high half of a product that isn't negative, or of one that is.
+over_top : (p low high : ℕ) → p ≤ 2 ^ 127 * 2 ^ 127 → low < 2 ^ 128 → high < 2 ^ 128 → low + 2 ^ 128 * high ≡ p
+    → (high ≡ low / 2 ^ 127 * (2 ^ 128 - 1) → low ≡ to_bits i128 (clamp i128 (pos p)))
+      × (eqb high (low / 2 ^ 127 * (2 ^ 128 - 1)) ≡ false → 2 ^ 127 - 1 ≡ to_bits i128 (clamp i128 (pos p)))
+over_top p low high small hl hh same = (grind_qf, grind_qf)
+
+over_least : (p low high : ℕ) → suc p ≤ 2 ^ 127 * 2 ^ 127 → low < 2 ^ 128 → high < 2 ^ 128 → low + 2 ^ 128 * high ≡ 2 ^ 256 - suc p
+    → (high ≡ low / 2 ^ 127 * (2 ^ 128 - 1) → low ≡ to_bits i128 (clamp i128 (negsuc p)))
+      × (eqb high (low / 2 ^ 127 * (2 ^ 128 - 1)) ≡ false → 2 ^ 127 ≡ to_bits i128 (clamp i128 (negsuc p)))
+over_least p low high small hl hh same = (grind_qf, grind_qf)
+
+-- What the two halves say, for a product `p`.
+pub Saturates : (p : ℤ) (low high end : ℕ) → Type 0
+Saturates p low high end =
+    (high ≡ low / 2 ^ 127 * (2 ^ 128 - 1) → low ≡ to_bits i128 (clamp i128 p))
+    × (eqb high (low / 2 ^ 127 * (2 ^ 128 - 1)) ≡ false → end ≡ to_bits i128 (clamp i128 p))
+
+below_zero : (p low high : ℕ) → 0 < p → p ≤ 2 ^ 127 * 2 ^ 127 → low < 2 ^ 128 → high < 2 ^ 128 → low + 2 ^ 128 * high ≡ 2 ^ 256 - p
+    → Saturates (negative p) low high (2 ^ 127)
+unfolding Saturates
+below_zero zero low high some small hl hh same = absurd (omega only some)
+below_zero (suc p) low high some small hl hh same = over_least p low high small hl hh same
+
+taken_off : (k m n : ℕ) → m ≤ k → (k - m) * n + m * n ≡ k * n
+taken_off k m n few = sym (native.Nat.add-mul (k - m) m n) ∙ ap (λ j. j * n) {x = k - m + m} {y = k} (omega only few)
+
+mixed : (m n low high : ℕ) → suc m ≤ 2 ^ 127 → n < 2 ^ 127 → low < 2 ^ 128 → high < 2 ^ 128
+    → low + 2 ^ 128 * high ≡ (2 ^ 128 - suc m) * n
+    → Saturates (negsuc m *ℤ pos n) low ((high + (2 ^ 128 - n)) % 2 ^ 128) (2 ^ 127)
+unfolding Saturates
+mixed m zero low high hm hn hl hh same = (grind_qf, grind_qf)
+mixed m (suc n) low high hm hn hl hh same =
+    let small : suc m * suc n ≤ 2 ^ 127 * 2 ^ 127 = least_product (suc m) (suc n) hm (omega only hn) in
+    let more : suc n ≤ suc m * suc n = omega in
+    let split : (2 ^ 128 - suc m) * suc n + suc m * suc n ≡ 2 ^ 128 * suc n = taken_off (2 ^ 128) (suc m) (suc n) (omega only hm) in
+    let whole : low + 2 ^ 128 * ((high + (2 ^ 128 - suc n)) % 2 ^ 128) ≡ 2 ^ 256 - suc m * suc n = omega only (same, split, small, more, hl, hh, hm, hn) in
+    below_zero (suc m * suc n) low ((high + (2 ^ 128 - suc n)) % 2 ^ 128) (omega only more) small hl omega whole
+
+both_negative : (m n low high : ℕ) → suc m ≤ 2 ^ 127 → suc n ≤ 2 ^ 127 → low < 2 ^ 128 → high < 2 ^ 128
+    → low + 2 ^ 128 * high ≡ (2 ^ 128 - suc m) * (2 ^ 128 - suc n)
+    → Saturates (negsuc m *ℤ negsuc n) low
+        ((high + (2 ^ 128 - (2 ^ 128 - suc n)) + (2 ^ 128 - (2 ^ 128 - suc m))) % 2 ^ 128) (2 ^ 127 - 1)
+unfolding Saturates
+both_negative m n low high hm hn hl hh same =
+    let small : suc m * suc n ≤ 2 ^ 127 * 2 ^ 127 = least_product (suc m) (suc n) hm hn in
+    let one : (2 ^ 128 - suc m) * (2 ^ 128 - suc n) + suc m * (2 ^ 128 - suc n) ≡ 2 ^ 128 * (2 ^ 128 - suc n) =
+      taken_off (2 ^ 128) (suc m) (2 ^ 128 - suc n) (omega only hm) in
+    let two : (2 ^ 128 - suc n) * suc m + suc n * suc m ≡ 2 ^ 128 * suc m = taken_off (2 ^ 128) (suc n) (suc m) (omega only hn) in
+    let turn : suc m * (2 ^ 128 - suc n) ≡ (2 ^ 128 - suc n) * suc m = native.Nat.mul_comm (suc m) (2 ^ 128 - suc n) in
+    let turn2 : suc n * suc m ≡ suc m * suc n = native.Nat.mul_comm (suc n) (suc m) in
+    let new = (high + (2 ^ 128 - (2 ^ 128 - suc n)) + (2 ^ 128 - (2 ^ 128 - suc m))) % 2 ^ 128 in
+    let whole : low + 2 ^ 128 * new ≡ suc m * suc n =
+      omega only (same, one, two, turn, turn2, small, hl, hh, hm, hn) in
+    over_top (suc m * suc n) low new small hl omega whole
+
+saturates_other : (p q : ℤ) (low high high' end end' : ℕ) → p ≡ q → high ≡ high' → end ≡ end' → Saturates p low high end → Saturates q low high' end'
+saturates_other p q low high high' end end' same_p same_high same_end held =
+    std.Path.subst (λ e. Saturates q low high' e) same_end
+      (std.Path.subst (λ h. Saturates q low h end) same_high (std.Path.subst (λ r. Saturates r low high end) same_p held))
+
+positive : (p low high : ℕ) → p ≤ 2 ^ 127 * 2 ^ 127 → low < 2 ^ 128 → high < 2 ^ 128 → low + 2 ^ 128 * high ≡ p
+    → Saturates (pos p) low high (2 ^ 127 - 1)
+unfolding Saturates
+positive = over_top
+
+-- Which end an overflow passes is whether the two signs are the same.
+pub signed_end : (a b : ℤ) → ℕ
+signed_end a b = cond (eqb (to_bits i128 a / 2 ^ 127) (to_bits i128 b / 2 ^ 127)) (2 ^ 127 - 1) (2 ^ 127)
+
+top_pos : (m : ℕ) (fit : fits i128 (pos m) ≡ true) → (m < 2 ^ 127) × (to_bits i128 (pos m) ≡ m) × (to_bits i128 (pos m) / 2 ^ 127 ≡ 0)
+top_pos m fit = (grind_qf only fit, grind_qf only fit, grind_qf only fit)
+
+top_negsuc : (m : ℕ) (fit : fits i128 (negsuc m) ≡ true)
+    → (suc m ≤ 2 ^ 127) × (to_bits i128 (negsuc m) ≡ 2 ^ 128 - suc m) × (to_bits i128 (negsuc m) / 2 ^ 127 ≡ 1)
+top_negsuc m fit = (grind_qf only fit, grind_qf only fit, grind_qf only fit)
+
+pub saturated_signed : (low high : ℕ) (a b : ℤ) → fits i128 a ≡ true → fits i128 b ≡ true
+    → low < 2 ^ 128 → high < 2 ^ 128
+    → low + 2 ^ 128 * high ≡ to_bits i128 a * to_bits i128 b
+    → Saturates (a *ℤ b) low (signed_high high a b) (signed_end a b)
+unfolding signed_high signed_end
+saturated_signed low high (pos m) (pos n) fit_a fit_b hl hh same =
+    let (hm, wm, tm) = top_pos m fit_a in
+    let (hn, wn, tn) = top_pos n fit_b in
+    let e = same ∙ ap₂ (λ i j. i * j) wm wn in
+    saturates_other (pos (m * n)) (pos (m * n)) low high _ (2 ^ 127 - 1) _ refl (rw (tm, tn) omega) (rw (tm, tn) refl)
+      (positive (m * n) low high (least_product m n (omega only hm) (omega only hn)) hl hh e)
+saturated_signed low high (pos m) (negsuc n) fit_a fit_b hl hh same =
+    let (hm, wm, tm) = top_pos m fit_a in
+    let (hn, wn, tn) = top_negsuc n fit_b in
+    let e = same ∙ ap₂ (λ i j. i * j) wm wn ∙ native.Nat.mul_comm m (2 ^ 128 - suc n) in
+    saturates_other (negsuc n *ℤ pos m) (pos m *ℤ negsuc n) low _ _ (2 ^ 127) _ (ap negative (native.Nat.mul_comm (suc n) m))
+      (rw (tm, tn, wm, wn) omega) (rw (tm, tn) refl)
+      (mixed n m low high hn hm hl hh e)
+saturated_signed low high (negsuc m) (pos n) fit_a fit_b hl hh same =
+    let (hm, wm, tm) = top_negsuc m fit_a in
+    let (hn, wn, tn) = top_pos n fit_b in
+    let e = same ∙ ap₂ (λ i j. i * j) wm wn in
+    saturates_other (negsuc m *ℤ pos n) (negsuc m *ℤ pos n) low _ _ (2 ^ 127) _ refl
+      (rw (tm, tn, wm, wn) omega) (rw (tm, tn) refl)
+      (mixed m n low high hm hn hl hh e)
+saturated_signed low high (negsuc m) (negsuc n) fit_a fit_b hl hh same =
+    let (hm, wm, tm) = top_negsuc m fit_a in
+    let (hn, wn, tn) = top_negsuc n fit_b in
+    let e = same ∙ ap₂ (λ i j. i * j) wm wn in
+    saturates_other (negsuc m *ℤ negsuc n) (negsuc m *ℤ negsuc n) low _ _ (2 ^ 127 - 1) _ refl
+      (rw (tm, tn, wm, wn) omega) (rw (tm, tn) refl)
+      (both_negative m n low high hm hn hl hh e)
+
+pub both_zero : (m n : ℕ) → eqb (bit_or (m % 2 ^ 64) (n % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) 0 ≡ eqb (long m n) 0
+both_zero m n =
+    let small = native.Bits.bit_or-lt-two-pow 64 (m % 2 ^ 64) (n % 2 ^ 64) omega omega in
+    let zero_of = native.Bits.bit_or-eq-zero_iff (m % 2 ^ 64) (n % 2 ^ 64) in
+    grind_qf only (small, zero_of.0, zero_of.1)
+
+-- ---- The steps that the signed product adds
+
+zero-times : (m : ℕ) → 0 ≡ 0 * m
+zero-times m = omega
+
+one-times : (m : ℕ) → m < 2 ^ 64 → m % 2 ^ 64 ≡ 1 * m
+one-times m hm = omega
+
+masked : (m n : ℕ) → m < 2 ^ 64 → n < 2 ^ 64 → bit_and m (sign_of n) ≡ n / 2 ^ 63 * m
+masked m n hm hn = by_cases (eqb (n / 2 ^ 63) 0)
+    (λ is. ap (λ c. bit_and m (cond c 0 (2 ^ 64 - 1))) is ∙ native.Bits.bit_and-zero m
+      ∙ zero-times m ∙ ap (λ t. t * m) {x = 0} {y = n / 2 ^ 63} (grind_qf only is))
+    (λ is. ap (λ c. bit_and m (cond c 0 (2 ^ 64 - 1))) is ∙ native.Bits.bit_and-two-pow-sub-one 64 m ∙ one-times m hm
+      ∙ ap (λ t. t * m) {x = 1} {y = n / 2 ^ 63} (grind_qf only (is, hn)))
+
+pub masked_word : (m n s : ℕ) → m < 2 ^ 64 → n < 2 ^ 64 → s ≡ sign_of n → bit_and m s % 2 ^ 64 % 2 ^ 64 ≡ n / 2 ^ 63 * m
+masked_word m n s hm hn hs =
+    rw hs (omega only (masked m n hm hn, native.Bits.bit_and-le_left m (sign_of n), hm))
+
+-- The high half once one factor is taken off, if the other one is negative.
+pub taken_once : (x6 x7 x10 x11 l h n : ℕ) → x6 < 2 ^ 64 → x7 < 2 ^ 64 → x10 < 2 ^ 64 → x11 < 2 ^ 64
+    → x10 ≡ n * l → x11 ≡ n * h
+    → long (x6 + (2 ^ 64 - x10)) (x7 + (2 ^ 64 - 1 - x11) + cond (compared x6 x10).c 1 0)
+      ≡ (x6 + 2 ^ 64 * x7 + (2 ^ 128 - n * (l + 2 ^ 64 * h))) % 2 ^ 128
+taken_once x6 x7 x10 x11 l h n a b c d e f = long_minus x6 x7 x10 x11 a b c d ∙ omega only (e, f)
+
+pub signed_is : (high H A B n m : ℕ) (a b : ℤ) → to_bits i128 a ≡ A → to_bits i128 b ≡ B
+    → A / 2 ^ 127 ≡ n → B / 2 ^ 127 ≡ m
+    → high ≡ ((H + (2 ^ 128 - n * B)) % 2 ^ 128 + (2 ^ 128 - m * A)) % 2 ^ 128
+    → signed_high H a b ≡ high
+unfolding signed_high
+signed_is high H A B n m a b ha hb hn hm same = rw (ha, hb, hn, hm) (omega only same)
+
+-- The high half only repeats the sign of the low one.
+pub repeats : (x4 x5 x6 x7 : ℕ)
+    → eqb (bit_or (bit_xor (x6 % 2 ^ 64) (sign_of (x5 % 2 ^ 64))) (bit_xor (x7 % 2 ^ 64) (sign_of (x5 % 2 ^ 64)))) 0
+      ≡ eqb (long x6 x7) (long x4 x5 / 2 ^ 127 * (2 ^ 128 - 1))
+repeats x4 x5 x6 x7 =
+    long_xor_zero (x6 % 2 ^ 64) (x7 % 2 ^ 64) (sign_of (x5 % 2 ^ 64)) (sign_of (x5 % 2 ^ 64)) ∙ grind_qf
+
+pub same_sign : (h0 h1 : ℕ) → h0 < 2 ^ 64 → h1 < 2 ^ 64
+    → cond_holds ge (compared (bit_xor h0 h1) 0) ≡ eqb (h0 / 2 ^ 63) (h1 / 2 ^ 63)
+unfolding xor
+same_sign h0 h1 a b =
+    let small = native.Bits.bit_xor-lt-two-pow 64 h0 h1 a b in
+    let top : bit_xor h0 h1 / 2 ^ 63 ≡ bit_xor (h0 / 2 ^ 63) (h1 / 2 ^ 63) = native.Bits.bit_xor-div-two-pow 63 h0 h1 in
+    let zero_of = native.Bits.bit_xor-eq-zero_iff (h0 / 2 ^ 63) (h1 / 2 ^ 63) in
+    grind_qf only (small, top, zero_of.0, zero_of.1)
+
+pub repeats_word : (x4 x5 x6 x7 s : ℕ) → s ≡ sign_of (x5 % 2 ^ 64)
+    → eqb (bit_or (bit_xor (x6 % 2 ^ 64) s % 2 ^ 64 % 2 ^ 64) (bit_xor (x7 % 2 ^ 64) s % 2 ^ 64 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) 0
+      ≡ eqb (long x6 x7) (long x4 x5 / 2 ^ 127 * (2 ^ 128 - 1))
+repeats_word x4 x5 x6 x7 s hs =
+    let t = sign_of (x5 % 2 ^ 64) in
+    let small : t < 2 ^ 64 = grind_qf in
+    let a = native.Bits.bit_xor-lt-two-pow 64 (x6 % 2 ^ 64) t omega small in
+    let b = native.Bits.bit_xor-lt-two-pow 64 (x7 % 2 ^ 64) t omega small in
+    let same : (n : ℕ) → n < 2 ^ 64 → n % 2 ^ 64 % 2 ^ 64 ≡ n = λ n few. omega only few in
+    rw (hs, same _ a, same _ b, same _ (native.Bits.bit_or-lt-two-pow 64 _ _ a b)) (repeats x4 x5 x6 x7)
+
+pub when_fits : (p : ℤ) (low high top end : ℕ) → Saturates p low high end → high ≡ top
+    → eqb top (low / 2 ^ 127 * (2 ^ 128 - 1)) ≡ true → low ≡ to_bits i128 (clamp i128 p)
+unfolding Saturates
+when_fits p low high top end all same is = all.0 (grind_qf only (same, is))
+
+pub when_over : (a b : ℤ) (low high top : ℕ) (h0 h1 : ℕ) → Saturates (a *ℤ b) low high (signed_end a b) → high ≡ top
+    → eqb top (low / 2 ^ 127 * (2 ^ 128 - 1)) ≡ false
+    → h0 < 2 ^ 64 → h1 < 2 ^ 64 → to_bits i128 a / 2 ^ 127 ≡ h0 / 2 ^ 63 → to_bits i128 b / 2 ^ 127 ≡ h1 / 2 ^ 63
+    → cond (cond_holds ge (compared (bit_xor h0 h1) 0)) (2 ^ 127 - 1) (2 ^ 127) ≡ to_bits i128 (clamp i128 (a *ℤ b))
+unfolding Saturates signed_end
+when_over a b low high top h0 h1 all same is small0 small1 ta tb =
+    ap (λ c. cond c (2 ^ 127 - 1) (2 ^ 127)) (same_sign h0 h1 small0 small1 ∙ sym (ap₂ eqb ta tb)) ∙ all.1 (grind_qf only (same, is))

@@ -123,7 +123,7 @@ def proof(ws,value,extra=(),decide=None,tail=leaves):
     final=value if callable(value) else (tuple(extra),value)
     return "    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in\n"+emit(ws,decide,final,tail=tail)
 
-HAND = "Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long LongShift Instructions".split()
+HAND = "Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Instructions".split()
 
 
 def write_module(name, doc, bodies, pre="", uses=()):
@@ -167,7 +167,7 @@ NAMES = {
     "std.Bool": "cond false not true xor",
     "std.List": "[] ◌∷◌",
     "std.Option": "none some",
-    "native.Bits": "bit_and-mod-two-pow bit_or-lt-two-pow bit_or-mod-two-pow bit_xor-mod-two-pow",
+    "native.Bits": "bit_and-mod-two-pow bit_or-eq-zero_iff bit_or-lt-two-pow bit_or-mod-two-pow bit_xor-mod-two-pow",
     "native.Bool": "eqb",
     "native.Nat": "div-le_self",
     "std.Path": "ap ap₂ refl sym ◌∙◌ ◌≡◌",
@@ -387,6 +387,6 @@ def write_operations(W, others):
     for g,bs in G.items():
         body=PRE.get(g,"")+"\n".join(bs)
         open(f"src/{g}.antt","w").write(f"-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- {DOC[g]}\n-- Written by `extract/extract.py` from the words that the emitter gave.\n\n{names_in(body)}\n{body}")
-    lib="Run Counts Bytes Instructions Spec Results Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift".split()+list(G)+others
+    lib="Run Counts Bytes Instructions Spec Results Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient".split()+list(G)+others
     open("src/Lib.antt","w").write("-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- The ARM64 backend's scalar operations, proved against the language's semantics.\n\n"+"".join(f"pub mod {m}\n" for m in lib))
 

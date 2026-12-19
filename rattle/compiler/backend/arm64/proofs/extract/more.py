@@ -341,6 +341,7 @@ def write_long(W):
     went = lambda tags: "".join(f", {t.name}" for t in tags)
     some = "ap encoded_some gives"
 
+    W64 = "% 2 ^ 64"
     for t in LONG:
         signed = t[0] == "i"
         for m in ("strict", "wrapping"):
@@ -358,6 +359,68 @@ def write_long(W):
                 end = "(x cpu 2) (x cpu 3) a b fit_a fit_b sure held.1" if signed else "a b fit_a fit_b sure"
                 return ((sure,), f"grind_qf only (long_end_{o}_{t} {end}, {some})")
             theorem(f"{o}:saturating", t, "CorrectLong", f"(S.{o} saturating)", value, (), split)
+        p00, p01, p10, p11 = f"{l0} * {l1}", f"{l0} * {h1}", f"{h0} * {l1}", f"{h0} * {h1}"
+        one = f"({p00} / 2 ^ 64 + 2 ^ 64 * ({p01} / 2 ^ 64) + 2 ^ 128 * ({p11} / 2 ^ 64) + ({p01} {W64} + 2 ^ 64 * ({p10} / 2 ^ 64))) % 2 ^ 192"
+        product = [
+            f"let low4 : x c14 4 {W64} ≡ {l0} * {l1} {W64} = omega in",
+            f"let w5 : x c8 5 {W64} ≡ {l0} * {l1} / 2 ^ 64 = omega only (umulh_is {l0} {l1} omega omega) in",
+            f"let w6 : x c8 6 {W64} ≡ {l0} * {h1} / 2 ^ 64 = omega only (umulh_is {l0} {h1} omega omega) in",
+            f"let w7 : x c8 7 {W64} ≡ {h0} * {h1} / 2 ^ 64 = omega only (umulh_is {h0} {h1} omega omega) in",
+            f"let w11 : x c8 11 {W64} ≡ {h0} * {l1} / 2 ^ 64 = omega only (umulh_is {h0} {l1} omega omega) in",
+            f"let w9 : x c8 9 {W64} ≡ {l0} * {h1} {W64} = omega in",
+            f"let w10 : x c8 10 {W64} ≡ {h0} * {l1} {W64} = omega in",
+            f"let w12 : x c8 12 {W64} ≡ {h0} * {h1} {W64} = omega in",
+            f"let first : triple (x c11 5) (x c11 6) (x c11 7) ≡ {one} ="
+            f" omega only (triple_plus (x c8 5 {W64}) (x c8 6 {W64}) (x c8 7 {W64}) (x c8 9 {W64}) (x c8 11 {W64}) omega omega omega omega omega, w5, w6, w7, w9, w11) in",
+            f"let second : triple (x c14 5) (x c14 6) (x c14 7) ≡ ({one} + ({p10} {W64} + 2 ^ 64 * ({p11} {W64}))) % 2 ^ 192 ="
+            f" omega only (triple_plus (x c11 5 {W64}) (x c11 6 {W64}) (x c11 7 {W64}) (x c11 10 {W64}) (x c11 12 {W64}) omega omega omega omega omega, first, w10, w12) in",
+            f"let whole = four_words {l0} {h0} {l1} {h1} (x c14 4) (x c14 5) (x c14 6) (x c14 7) omega omega omega omega low4 second in",
+            f"let all : long (x c14 4) (x c14 5) + 2 ^ 128 * long (x c14 6) (x c14 7) ≡ to_bits {t} a * to_bits {t} b = whole ∙ ap₂ (λ m n. m * n) held.0 held.1 in",
+        ]
+        if t == "u128":
+            def value(tags):
+                zero = "let zero_of = both_zero (x c14 6) (x c14 7) in"
+                end = "let end = saturated_product_u128 (long (x c14 4) (x c14 5)) (long (x c14 6) (x c14 7)) a b fit_a fit_b omega all in"
+                if tags[0]:
+                    none = "let none_ : long (x c14 6) (x c14 7) ≡ 0 = grind_qf only (at15, zero_of) in"
+                    return product + [zero, end, none], f"omega only (end.0 none_, {some})"
+                more = "let some_ : 0 < long (x c14 6) (x c14 7) = grind_qf only (at15, zero_of) in"
+                return product + [zero, end, more], f"omega only (end.1 some_, {some})"
+            theorem("mul:saturating", t, "CorrectLong", "(S.mul saturating)", value, (), split)
+        else:
+            A, B = f"({l0} + 2 ^ 64 * {h0})", f"({l1} + 2 ^ 64 * {h1})"
+            H = f"(x c14 6 {W64} + 2 ^ 64 * (x c14 7 {W64}))"
+            take = lambda i, l, h, n: f"taken_once (x c{i} 6 {W64}) (x c{i} 7 {W64}) (x c{i} 10 {W64}) (x c{i} 11 {W64}) {l} {h} ({n} / 2 ^ 63) omega omega omega omega"
+            mask = lambda i, r, o, n, at, sign: (
+                f"let m{i}_{r} : x c{i} {r} {W64} ≡ {n} / 2 ^ 63 * {o} = masked_word {o} {n} (x c{at} 9 {W64}) omega omega {sign} in"
+            )
+            signed_ = [
+                f"let s15 : x c15 9 {W64} ≡ sign_of {h0} = sign_is (x cpu 1) in",
+                f"let s20 : x c20 9 {W64} ≡ sign_of {h1} = sign_is (x cpu 3) in",
+                mask(17, 10, l1, h0, 15, "s15"), mask(17, 11, h1, h0, 15, "s15"),
+                mask(22, 10, l0, h1, 20, "s20"), mask(22, 11, h0, h1, 20, "s20"),
+                f"let one_off : long (x c19 6) (x c19 7) ≡ ({H} + (2 ^ 128 - {h0} / 2 ^ 63 * {B})) % 2 ^ 128 = omega only ({take(17, l1, h1, h0)} m17_10 m17_11) in",
+                f"let two_off : long (x c24 6) (x c24 7) ≡ (({H} + (2 ^ 128 - {h0} / 2 ^ 63 * {B})) % 2 ^ 128 + (2 ^ 128 - {h1} / 2 ^ 63 * {A})) % 2 ^ 128 = omega only ({take(22, l0, h0, h1)} m22_10 m22_11, one_off) in",
+                f"let high_is : signed_high {H} a b ≡ long (x c24 6) (x c24 7) = signed_is (long (x c24 6) (x c24 7)) {H} {A} {B} ({h0} / 2 ^ 63) ({h1} / 2 ^ 63) a b (sym held.0) (sym held.1) omega omega two_off in",
+                f"let end = saturated_signed (long (x c24 4) (x c24 5)) {H} a b fit_a fit_b omega omega all in",
+            ]
+            low, high = "(long (x c24 4) (x c24 5))", "(long (x c24 6) (x c24 7))"
+            signed_ += [
+                f"let s25 : x c25 9 {W64} ≡ sign_of (x c24 5 {W64}) = sign_is (x c24 5) in",
+                f"let test = sym (repeats_word (x c24 4) (x c24 5) (x c24 6) (x c24 7) (x c25 9 {W64}) s25) in",
+            ]
+            def value(tags):
+                if tags[0]:
+                    return product + signed_, f"omega only (when_fits (a *ℤ b) {low} (signed_high {H} a b) {high} (signed_end a b) end high_is (test ∙ at28), {some})"
+                small = f"let small = native.Bits.bit_xor-lt-two-pow 64 {h0} {h1} omega omega in"
+                over = (
+                    f"let over = when_over a b {low} (signed_high {H} a b) {high} {h0} {h1} end high_is (test ∙ at28) omega omega"
+                    " (omega only held.0) (omega only held.1) in"
+                )
+                flags = f"let same : x c30 9 {W64} ≡ bit_xor {h0} {h1} = omega only small in"
+                moved = f"let moved = ap (λ n. cond (cond_holds ge (compared n 0)) (2 ^ 127 - 1) (2 ^ 127)) same ∙ over ∙ {some} in"
+                return product + signed_ + [small, over, flags, moved], "grind_qf only moved"
+            theorem("mul:saturating", t, "CorrectLong", "(S.mul saturating)", value, (), split)
         for o in ("and", "or", "xor"):
             theorem(f"bit_{o}", t, "CorrectLong", f"S.bit_{o}", f"omega only (long_{o}_{t} {raw} a b v held.0 held.1 gives)")
         theorem("bit_nand", t, "CorrectLong", "S.bit_nand", f"omega only (long_nand_{t} {raw} a b v held.0 held.1 gives)")
@@ -437,7 +500,6 @@ def write_long(W):
                         f"grind_qf only (all, held.0, held.1, {some}{went(tags)})")
             theorem(f"{o}:strict", t, "CorrectLong", f"(S.{o} strict)", value, (), split, "unfolding xor\n")
         # ---- shifts and rotations
-        W64 = "% 2 ^ 64"
 
         def turn_block(i, n):
             """The facts about the nine instructions from i on, which turn X0 and X1 by n, below 64."""
