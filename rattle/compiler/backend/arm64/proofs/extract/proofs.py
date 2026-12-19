@@ -133,7 +133,7 @@ def write_module(name, doc, bodies, pre="", uses=()):
     toks |= {part for t in toks for part in t.split(".")}
     names = {k: v.split() for k, v in NAMES.items()}
     for m in HAND:
-        names["Arm64Ops." + m] = re.findall(r"^ *(?:abbrev |unfoldable )?pub ([^\s:]+) :", open(f"src/{m}.antt").read(), re.M)
+        names["Arm64Ops." + m] = [a or b for a, b in re.findall(r"^(?:abbrev |unfoldable )?pub ([^\s:]+) :|^pub record (\w+)", open(f"src/{m}.antt").read(), re.M)]
     lines = []
     for module, all_names in sorted(names.items()):
         used = [n for n in all_names if n in toks or ("◌" in n and n.strip("◌") in toks and n != "◌∷◌")]
@@ -151,10 +151,10 @@ def write_module(name, doc, bodies, pre="", uses=()):
 
 
 NAMES = {
-    "Prim.Native.Nat": "bit_and bit_or bit_xor ℕ ◌%◌ ◌*◌ ◌+◌ ◌-◌ ◌/◌ ◌<◌ ◌^◌ ◌≤◌",
+    "Prim.Native.Nat": "suc bit_and bit_or bit_xor ℕ ◌%◌ ◌*◌ ◌+◌ ◌-◌ ◌/◌ ◌<◌ ◌^◌ ◌≤◌",
     "Arm64Ops.Run": "jump put put_v set_flags skip x",
     "Arm64Ops.Spec": "Correct arrived by_cases encoded fetch_at step",
-    "Arm64Ops.Results": "CorrectBool CorrectFromBool CorrectLong CorrectLongShift CorrectLongTest CorrectLongUnary CorrectOverflowing CorrectUnary CorrectWidening carry fourth long third",
+    "Arm64Ops.Results": "CorrectBool CorrectFromBool CorrectLong CorrectLongShift CorrectLongTest CorrectLongUnary CorrectOverflowing CorrectUnary CorrectWidening Computes carry fourth is_wide_scratch long third",
     "Arm64Ops.Bitwise": "shl_bits shr_bits",
     "Arm64Ops.Values": "encoded-strict encoded-wrapping encoded_some to_bits-from_bits to_bits-lt",
     "RattleArm64.Words": "add_with_carry al cc clz_op cond_holds cs eq ge gt hi le ls lt mi msub_op ne nv pl rbit_op rev16_op rev32_op rev64_op sbfm_op sdiv_op shift_asr shift_lsl shift_lsr shift_ror sign_extend smulh_op sub_with_borrow trunc ubfm_op udiv_op umulh_op vc vs",
@@ -387,6 +387,6 @@ def write_operations(W, others):
     for g,bs in G.items():
         body=PRE.get(g,"")+"\n".join(bs)
         open(f"src/{g}.antt","w").write(f"-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- {DOC[g]}\n-- Written by `extract/extract.py` from the words that the emitter gave.\n\n{names_in(body)}\n{body}")
-    lib="Run Counts Bytes Instructions Spec Results Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient".split()+list(G)+others
+    lib="Run Counts Bytes Instructions Spec Results Blocks Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient".split()+list(G)+others
     open("src/Lib.antt","w").write("-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- The ARM64 backend's scalar operations, proved against the language's semantics.\n\n"+"".join(f"pub mod {m}\n" for m in lib))
 

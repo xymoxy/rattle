@@ -1,4 +1,138 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- Division of 128-bit numbers.
+-- Division of 128-bit numbers, one bit of the quotient in each round.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Long use long_minus
+from Arm64Ops.Order use compared
+from Arm64Ops.Results use long
+from RattleArm64.Words use cc, cond_holds, hi
+from native.Bool use eqb
+from native.Bits use mul-two-pow-bit_or, two-pow-pos
+from std.Bool use cond, false, true
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One round, as numbers
+
+record Split (N k : ℕ) : Type 0 where
+  pub bit_is : ℕ
+  pub is_bit : bit_is < 2
+  pub high : N / 2 ^ k ≡ 2 * (N / 2 ^ suc k) + bit_is
+  pub low : N % 2 ^ suc k ≡ bit_is * 2 ^ k + N % 2 ^ k
+
+split : (N k : ℕ) → Split N k
+split N k =
+    let half : N / 2 ^ suc k ≡ N / 2 ^ k / 2 = ap (λ p. N / p) {x = 2 ^ suc k} {y = 2 ^ k * 2} omega ∙ sym (native.Nat.div-div-eq-div-mul N (2 ^ k) 2) in
+    let high : N / 2 ^ k ≡ 2 * (N / 2 ^ suc k) + N / 2 ^ k % 2 = omega only half in
+    let one = native.Nat.div-add-mod N (2 ^ k) in
+    let two = native.Nat.div-add-mod N (2 ^ suc k) in
+    let times : 2 ^ k * (N / 2 ^ k) ≡ 2 ^ k * (2 * (N / 2 ^ suc k) + N / 2 ^ k % 2) = ap (λ q. 2 ^ k * q) high in
+    let power : 2 ^ suc k * (N / 2 ^ suc k) ≡ 2 ^ k * 2 * (N / 2 ^ suc k) = ap (λ p. p * (N / 2 ^ suc k)) {x = 2 ^ suc k} {y = 2 ^ k * 2} omega in
+    record {
+      bit_is = N / 2 ^ k % 2;
+      is_bit = omega;
+      high = high;
+      low = omega only (one, two, times, power);
+    }
+
+-- The numbers before a round, with `suc k` rounds left, and what the shifts make of them.
+pub record Shifted (N D k V Q R : ℕ) : Type 0 where
+  pub left : V * 2 % 2 ^ 128 ≡ N % 2 ^ k * 2 ^ (128 - k)
+  pub whole : N / 2 ^ k ≡ Q * 2 * D + (R * 2 + V / 2 ^ 127)
+  pub quotient_small : Q * 2 + 1 < 2 ^ 128
+  pub rest_small : R * 2 + V / 2 ^ 127 < 2 ^ 128
+  pub rest_less : R * 2 + V / 2 ^ 127 < 2 * D
+
+pub shifted : (N D k V Q R : ℕ) → N < 2 ^ 128 → 0 < D → k < 128
+    → V ≡ N % 2 ^ suc k * 2 ^ (128 - suc k)
+    → N / 2 ^ suc k ≡ Q * D + R
+    → R < D
+    → Shifted N D k V Q R
+shifted N D k V Q R small some few left whole less =
+    let it = split N k in
+    let b = it.bit_is in
+    let r = N % 2 ^ k in
+    let m = 2 ^ (128 - suc k) in
+    let power : 2 ^ k * m ≡ 2 ^ 127 = sym (native.Nat.pow-add 2 k (128 - suc k)) ∙ ap (λ e. 2 ^ e) {x = k + (128 - suc k)} {y = 127} (omega only few) in
+    let next : 2 ^ (128 - k) ≡ 2 * m = ap (λ e. 2 ^ e) {x = 128 - k} {y = suc (128 - suc k)} (omega only few) ∙ omega in
+    let below : r * m < 2 ^ 127 =
+      subst (λ e. r * m < e) power (native.Nat.mul-lt-mul_of_pos_right {m = r} {n = 2 ^ k} {k = m}
+        (native.Nat.mod-lt N (two-pow-pos k)) (two-pow-pos (128 - suc k))) in
+    let spread : V ≡ b * 2 ^ 127 + r * m = left ∙ ap (λ t. t * m) it.low ∙ omega ∙ ap (λ p. b * p + r * m) power in
+    let top : V / 2 ^ 127 ≡ b = omega only (spread, below) in
+    let first : N / 2 ^ suc k < 2 ^ 127 = omega only (it.high, it.is_bit, native.Nat.div-le_self N (2 ^ k), small) in
+    let enough : Q ≤ Q * D = native.Nat.le-mul_of_pos_right {m = D} Q some in
+    record {
+      left =
+        ap (λ v. v * 2 % 2 ^ 128) spread ∙ omega only (below, it.is_bit) ∙ ap (λ p. r * p) (sym next);
+      whole = omega only (it.high, whole, top);
+      quotient_small = omega only (whole, first, enough);
+      rest_small = omega only (whole, first, top, it.is_bit);
+      rest_less = omega only (less, top, it.is_bit);
+    }
+
+-- ---- The registers between two rounds, with `n` left: what is left of the number is in X0 and X1, the
+-- divisor in X2 and X3, the quotient in X4 and X5 and the rest in X6 and X7. X13 keeps the signs.
+pub record Halfway (N D signs n : ℕ) (registers : ℕ → ℕ) : Type 0 where
+  pub rounds : registers 12 % 2 ^ 64 ≡ n
+  pub few : n ≤ 128
+  pub divisor : long (registers 2) (registers 3) ≡ D
+  pub left : long (registers 0) (registers 1) ≡ N % 2 ^ n * 2 ^ (128 - n)
+  pub whole : N / 2 ^ n ≡ long (registers 4) (registers 5) * D + long (registers 6) (registers 7)
+  pub less : long (registers 6) (registers 7) < D
+  pub kept : registers 13 ≡ signs
+
+pub counted : (N D signs n : ℕ) (registers : ℕ → ℕ) → Halfway N D signs n registers
+    → eqb (registers 12 % 2 ^ 64) 0 ≡ eqb n 0
+counted N D signs n registers at = ap (λ m. eqb m 0) at.rounds
+
+pub shift_in : (n t b : ℕ) → t ≡ n % 2 ^ 64 * 2 % 2 ^ 64 → b < 2 → bit_or t b % 2 ^ 64 % 2 ^ 64 ≡ n % 2 ^ 64 * 2 % 2 ^ 64 + b
+shift_in n t b is small =
+    let joined = ap (λ m. bit_or m b) {x = t} {y = n % 2 ^ 63 * 2 ^ 1} (omega only is) ∙ mul-two-pow-bit_or 1 (n % 2 ^ 63) b small in
+    omega only (joined, small)
+
+pub after_shifts : (N D signs n : ℕ) (registers : ℕ → ℕ) → N < 2 ^ 128 → 0 < D → Halfway N D signs (suc n) registers
+    → Shifted N D n (long (registers 0) (registers 1)) (long (registers 4) (registers 5)) (long (registers 6) (registers 7))
+after_shifts N D signs n registers small some at =
+    shifted N D n (long (registers 0) (registers 1)) (long (registers 4) (registers 5)) (long (registers 6) (registers 7))
+      small some (omega only at.few) at.left at.whole at.less
+
+-- A round ends with the divisor taken off `t` times, which is 0 or 1.
+pub next_round : (N D signs n t V Q R : ℕ) (registers : ℕ → ℕ) → Shifted N D n V Q R → n ≤ 128
+    → registers 12 % 2 ^ 64 ≡ n → long (registers 2) (registers 3) ≡ D → registers 13 ≡ signs
+    → long (registers 0) (registers 1) ≡ V * 2 % 2 ^ 128
+    → long (registers 4) (registers 5) ≡ Q * 2 + t
+    → long (registers 6) (registers 7) + t * D ≡ R * 2 + V / 2 ^ 127
+    → long (registers 6) (registers 7) < D
+    → Halfway N D signs n registers
+next_round N D signs n t V Q R registers it few rounds divisor kept left quotient rest less = record {
+  rounds = rounds;
+  few = few;
+  divisor = divisor;
+  left = left ∙ it.left;
+  whole =
+    it.whole ∙ ap (λ r. Q * 2 * D + r) (sym rest) ∙ omega
+    ∙ ap (λ q. q * D + long (registers 6) (registers 7)) (sym quotient);
+  less = less;
+  kept = kept;
+}
+
+-- What the comparison of two words, the high ones first, says of the numbers.
+pub long_under : (l0 h0 l1 h1 : ℕ) → cond_holds cc (compared (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ true → long l0 h0 < long l1 h1
+long_under l0 h0 l1 h1 is = grind_qf
+
+pub long_over : (l0 h0 l1 h1 : ℕ) → cond_holds hi (compared (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ true → long l1 h1 ≤ long l0 h0
+long_over l0 h0 l1 h1 is = grind_qf
+
+pub long_same : (l0 h0 l1 h1 : ℕ) → cond_holds cc (compared (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ false
+    → cond_holds hi (compared (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ false
+    → (cond_holds cc (compared (l0 % 2 ^ 64) (l1 % 2 ^ 64)) ≡ true → long l0 h0 < long l1 h1)
+      × (cond_holds cc (compared (l0 % 2 ^ 64) (l1 % 2 ^ 64)) ≡ false → long l1 h1 ≤ long l0 h0)
+long_same l0 h0 l1 h1 no_less no_more = (grind_qf, grind_qf)
+
+pub less_by : (l0 h0 l1 h1 : ℕ) → long l1 h1 ≤ long l0 h0
+    → long (l0 % 2 ^ 64 + (2 ^ 64 - l1 % 2 ^ 64)) (h0 % 2 ^ 64 + (2 ^ 64 - 1 - h1 % 2 ^ 64) + cond (compared (l0 % 2 ^ 64) (l1 % 2 ^ 64)).c 1 0)
+        + long l1 h1
+      ≡ long l0 h0
+less_by l0 h0 l1 h1 enough = omega only (long_minus (l0 % 2 ^ 64) (h0 % 2 ^ 64) (l1 % 2 ^ 64) (h1 % 2 ^ 64) omega omega omega omega, enough)

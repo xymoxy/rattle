@@ -621,5 +621,74 @@ def write_long(W):
     return ["Longer"]
 
 
+def write_division(W):
+    """The loop of the 128-bit division, which is the same for each operation that divides."""
+    ws = W["div:strict", "u128"]
+    last = next(i for i, w in enumerate(ws) if w >> 24 == 0xB5 and desc_jump(w) >> 18)
+    start = last + desc_jump(ws[last]) - 2**19
+    body = ws[start:last]
+    W64 = "% 2 ^ 64"
+    top = lambda i, r, j: f"let t{i} : x c{i} {r} {W64} ≡ {j} {W64} / 2 ^ 63 = grind_qf in"
+    facts = [
+        "let next = after_shifts N D signs n cpu.registers.x small divides held in",
+        top(1, 9, "x cpu 1"), top(2, 10, "x cpu 6"), top(7, 9, "x cpu 0"), top(11, 9, "x cpu 4"),
+    ]
+    for i, r, t in ((4, 7, "t2"), (6, 6, "t1"), (9, 1, "t7"), (13, 5, "t11")):
+        reg = {7: 10}.get(r, 9)
+        at = int(t[1:])
+        facts.append(
+            f"let j{i} : x c{i} {r} {W64} ≡ x cpu {r} {W64} * 2 {W64} + x c{at} {reg} {W64} ="
+            f" shift_in (x cpu {r}) (x c{i - 1} {r} {W64}) (x c{at} {reg} {W64}) omega (omega only {t}) in"
+        )
+    was = lambda r: f"(long (x cpu {r}) (x cpu {r + 1}))"
+    V, Q, R = was(0), was(4), was(6)
+    facts += [
+        f"let left_is : long (x c14 0) (x c14 1) ≡ {V} * 2 % 2 ^ 128 = omega only (j9, t7) in",
+        f"let rest_is : long (x c14 6) (x c14 7) ≡ {R} * 2 + {V} / 2 ^ 127 = omega only (j4, j6, t1, t2, next.rest_small) in",
+        f"let quotient_is : long (x c14 4) (x c14 5) ≡ {Q} * 2 = omega only (j13, t11, next.quotient_small) in",
+    ]
+    n = len(body)
+    words = "(x c14 6) (x c14 7) (x cpu 2) (x cpu 3)"
+
+    def value(tags):
+        taken = next((t for t in tags if t and t.name != "at16"), None)
+        rest = []
+        if tags[0]:
+            rest.append(f"let under = long_under {words} at15 in")
+        elif tags[1]:
+            rest.append(f"let over = long_over {words} at16 in")
+        else:
+            side = ("under", "0") if tags[2] else ("over", "1")
+            rest.append(f"let {side[0]} = (long_same {words} at15 at16).{side[1]} at18 in")
+        stays = tags[0] or (len(tags) > 2 and tags[2])
+        t = 0 if stays else 1
+        end = f"(long (x c{n} 6) (x c{n} 7))"
+        if stays:
+            rest += [
+                f"let q_is : long (x c{n} 4) (x c{n} 5) ≡ {Q} * 2 + 0 = omega only quotient_is in",
+                f"let r_is : {end} + 0 * D ≡ {R} * 2 + {V} / 2 ^ 127 = omega only rest_is in",
+                f"let less : {end} < D = omega only (under, held.divisor) in",
+            ]
+        else:
+            rest += [
+                f"let q_is : long (x c{n} 4) (x c{n} 5) ≡ {Q} * 2 + 1 = omega only (quotient_is, next.quotient_small) in",
+                f"let minus = less_by {words} over in",
+                f"let r_is : {end} + 1 * D ≡ {R} * 2 + {V} / 2 ^ 127 = omega only (minus, rest_is, held.divisor) in",
+                f"let less : {end} < D = omega only (r_is, next.rest_less) in",
+            ]
+        ends = (
+            f"next_round N D signs n {t} {V} {Q} {R} c{n}.registers.x next (omega only held.few) (omega only (held.rounds, held.few))"
+            " held.divisor held.kept (omega only left_is) q_is r_is less"
+        )
+        return facts + rest, ends
+    s = f"pub divide_round : (N D signs : ℕ) → N < 2 ^ 128 → 0 < D → (n : ℕ)\n    → Computes {words_list(body)} is_wide_scratch 0\n"
+    s += "        (λ cpu. Halfway N D signs (suc n) cpu.registers.x) (λ cpu. Halfway N D signs n cpu.registers.x)\n"
+    s += "divide_round N D signs small divides n image rights cpu start code held =\n"
+    split = lambda i, c: ([], "split", f"at{i}")
+    s += proof(body, value, (), split, done(0))
+    write_module("Rounds", "One round of the loops.", [s])
+    return ["Rounds"]
+
+
 def write_more(words):
-    return write_unary(words) + write_bools(words) + write_casts(words) + write_two_results(words) + write_long(words)
+    return write_unary(words) + write_bools(words) + write_casts(words) + write_two_results(words) + write_division(words) + write_long(words)

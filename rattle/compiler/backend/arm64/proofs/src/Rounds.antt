@@ -1,0 +1,237 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- One round of the loops.
+-- Written by `extract/extract.py` from the words that the emitter gave.
+
+from Arm64Ops.Instructions use does_91000484, does_54000068, does_54000083, does_540000e3, does_eb0200df, does_eb0300ff, does_aa090021, does_aa0900a5, does_aa0900c6, does_aa0a00e7, does_da0300e7, does_d100058c, does_eb0200c6, does_d37ff800, does_d37ff821, does_d37ff884, does_d37ff8a5, does_d37ff8c6, does_d37ff8e7, does_d37ffc09, does_d37ffc29, does_d37ffc89, does_d37ffcca
+from Arm64Ops.LongQuotient use Halfway, shift_in, after_shifts, next_round, long_under, long_over, long_same, less_by
+from Arm64Ops.Results use Computes, is_wide_scratch, long
+from Arm64Ops.Run use jump, put, set_flags, skip, x
+from Arm64Ops.Spec use arrived, by_cases, fetch_at, step
+from Arm64Ops.Wide use divisor
+from Prim.Native.Nat use suc, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from RattleArm64.Words use cc, cond_holds, hi, sub_with_borrow, trunc, ubfm_op
+from std.Bool use cond, false, true
+from std.List use [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+pub divide_round : (N D signs : ℕ) → N < 2 ^ 128 → 0 < D → (n : ℕ)
+    → Computes [ 0xd37ffc29, 0xd37ffcca, 0xd37ff8e7, 0xaa0a00e7, 0xd37ff8c6, 0xaa0900c6, 0xd37ffc09, 0xd37ff821, 0xaa090021, 0xd37ff800, 0xd37ffc89, 0xd37ff8a5, 0xaa0900a5, 0xd37ff884, 0xeb0300ff, 0x540000e3, 0x54000068, 0xeb0200df, 0x54000083, 0xeb0200c6, 0xda0300e7, 0x91000484, 0xd100058c ] is_wide_scratch 0
+        (λ cpu. Halfway N D signs (suc n) cpu.registers.x) (λ cpu. Halfway N D signs n cpu.registers.x)
+divide_round N D signs small divides n image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (ubfm_op 64 (x cpu 1 % 2 ^ 64) 63 63) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd37ffc29 c1 (fetch_at code 0 0xd37ffc29 refl p0) refl (does_d37ffc29 rights cpu) (
+    let c2 = put 10 (ubfm_op 64 (x c1 6 % 2 ^ 64) 63 63) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd37ffcca c2 (fetch_at code 1 0xd37ffcca refl p1) refl (does_d37ffcca rights c1) (
+    let c3 = put 7 (ubfm_op 64 (x c2 7 % 2 ^ 64) 63 62) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xd37ff8e7 c3 (fetch_at code 2 0xd37ff8e7 refl p2) refl (does_d37ff8e7 rights c2) (
+    let c4 = put 7 (bit_or (x c3 7 % 2 ^ 64) (x c3 10 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xaa0a00e7 c4 (fetch_at code 3 0xaa0a00e7 refl p3) refl (does_aa0a00e7 rights c3) (
+    let c5 = put 6 (ubfm_op 64 (x c4 6 % 2 ^ 64) 63 62) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd37ff8c6 c5 (fetch_at code 4 0xd37ff8c6 refl p4) refl (does_d37ff8c6 rights c4) (
+    let c6 = put 6 (bit_or (x c5 6 % 2 ^ 64) (x c5 9 % 2 ^ 64)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xaa0900c6 c6 (fetch_at code 5 0xaa0900c6 refl p5) refl (does_aa0900c6 rights c5) (
+    let c7 = put 9 (ubfm_op 64 (x c6 0 % 2 ^ 64) 63 63) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0xd37ffc09 c7 (fetch_at code 6 0xd37ffc09 refl p6) refl (does_d37ffc09 rights c6) (
+    let c8 = put 1 (ubfm_op 64 (x c7 1 % 2 ^ 64) 63 62) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xd37ff821 c8 (fetch_at code 7 0xd37ff821 refl p7) refl (does_d37ff821 rights c7) (
+    let c9 = put 1 (bit_or (x c8 1 % 2 ^ 64) (x c8 9 % 2 ^ 64)) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0xaa090021 c9 (fetch_at code 8 0xaa090021 refl p8) refl (does_aa090021 rights c8) (
+    let c10 = put 0 (ubfm_op 64 (x c9 0 % 2 ^ 64) 63 62) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0xd37ff800 c10 (fetch_at code 9 0xd37ff800 refl p9) refl (does_d37ff800 rights c9) (
+    let c11 = put 9 (ubfm_op 64 (x c10 4 % 2 ^ 64) 63 63) c10 in
+    let p11 : c11.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 11) = omega only p10 in
+    step 0xd37ffc89 c11 (fetch_at code 10 0xd37ffc89 refl p10) refl (does_d37ffc89 rights c10) (
+    let c12 = put 5 (ubfm_op 64 (x c11 5 % 2 ^ 64) 63 62) c11 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p11 in
+    step 0xd37ff8a5 c12 (fetch_at code 11 0xd37ff8a5 refl p11) refl (does_d37ff8a5 rights c11) (
+    let c13 = put 5 (bit_or (x c12 5 % 2 ^ 64) (x c12 9 % 2 ^ 64)) c12 in
+    let p13 : c13.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 13) = omega only p12 in
+    step 0xaa0900a5 c13 (fetch_at code 12 0xaa0900a5 refl p12) refl (does_aa0900a5 rights c12) (
+    let c14 = put 4 (ubfm_op 64 (x c13 4 % 2 ^ 64) 63 62) c13 in
+    let p14 : c14.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 14) = omega only p13 in
+    step 0xd37ff884 c14 (fetch_at code 13 0xd37ff884 refl p13) refl (does_d37ff884 rights c13) (
+    let c15 = skip (set_flags (sub_with_borrow 64 (x c14 7 % 2 ^ 64) (x c14 3 % 2 ^ 64) true).1 c14) in
+    let p15 : c15.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 15) = omega only p14 in
+    step 0xeb0300ff c15 (fetch_at code 14 0xeb0300ff refl p14) refl (does_eb0300ff rights c14) (
+    by_cases (cond_holds cc c15.registers.nzcv) (λ at15.
+    let c22 = jump true 7 c15 in
+    let p22 : c22.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 22) = omega only p15 in
+    step 0x540000e3 c22 (fetch_at code 15 0x540000e3 refl p15) refl (does_540000e3 rights c15 ∙ ap (λ t. some (jump t 7 c15)) at15) (
+    let c23 = put 12 ((x c22 12 % 2 ^ 64) + (2 ^ 64 - 1)) c22 in
+    let p23 : c23.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 23) = omega only p22 in
+    step 0xd100058c c23 (fetch_at code 22 0xd100058c refl p22) refl (does_d100058c rights c22) (
+    let next = after_shifts N D signs n cpu.registers.x small divides held in
+    let t1 : x c1 9 % 2 ^ 64 ≡ x cpu 1 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let t2 : x c2 10 % 2 ^ 64 ≡ x cpu 6 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let t7 : x c7 9 % 2 ^ 64 ≡ x cpu 0 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let t11 : x c11 9 % 2 ^ 64 ≡ x cpu 4 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let j4 : x c4 7 % 2 ^ 64 ≡ x cpu 7 % 2 ^ 64 * 2 % 2 ^ 64 + x c2 10 % 2 ^ 64 = shift_in (x cpu 7) (x c3 7 % 2 ^ 64) (x c2 10 % 2 ^ 64) omega (omega only t2) in
+    let j6 : x c6 6 % 2 ^ 64 ≡ x cpu 6 % 2 ^ 64 * 2 % 2 ^ 64 + x c1 9 % 2 ^ 64 = shift_in (x cpu 6) (x c5 6 % 2 ^ 64) (x c1 9 % 2 ^ 64) omega (omega only t1) in
+    let j9 : x c9 1 % 2 ^ 64 ≡ x cpu 1 % 2 ^ 64 * 2 % 2 ^ 64 + x c7 9 % 2 ^ 64 = shift_in (x cpu 1) (x c8 1 % 2 ^ 64) (x c7 9 % 2 ^ 64) omega (omega only t7) in
+    let j13 : x c13 5 % 2 ^ 64 ≡ x cpu 5 % 2 ^ 64 * 2 % 2 ^ 64 + x c11 9 % 2 ^ 64 = shift_in (x cpu 5) (x c12 5 % 2 ^ 64) (x c11 9 % 2 ^ 64) omega (omega only t11) in
+    let left_is : long (x c14 0) (x c14 1) ≡ (long (x cpu 0) (x cpu 1)) * 2 % 2 ^ 128 = omega only (j9, t7) in
+    let rest_is : long (x c14 6) (x c14 7) ≡ (long (x cpu 6) (x cpu 7)) * 2 + (long (x cpu 0) (x cpu 1)) / 2 ^ 127 = omega only (j4, j6, t1, t2, next.rest_small) in
+    let quotient_is : long (x c14 4) (x c14 5) ≡ (long (x cpu 4) (x cpu 5)) * 2 = omega only (j13, t11, next.quotient_small) in
+    let under = long_under (x c14 6) (x c14 7) (x cpu 2) (x cpu 3) at15 in
+    let q_is : long (x c23 4) (x c23 5) ≡ (long (x cpu 4) (x cpu 5)) * 2 + 0 = omega only quotient_is in
+    let r_is : (long (x c23 6) (x c23 7)) + 0 * D ≡ (long (x cpu 6) (x cpu 7)) * 2 + (long (x cpu 0) (x cpu 1)) / 2 ^ 127 = omega only rest_is in
+    let less : (long (x c23 6) (x c23 7)) < D = omega only (under, held.divisor) in
+    arrived (record {
+      result = next_round N D signs n 0 (long (x cpu 0) (x cpu 1)) (long (x cpu 4) (x cpu 5)) (long (x cpu 6) (x cpu 7)) c23.registers.x next (omega only held.few) (omega only (held.rounds, held.few)) held.divisor held.kept (omega only left_is) q_is r_is less;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p23;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))) (λ at15.
+    let c16 = jump false 7 c15 in
+    let p16 : c16.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 16) = omega only p15 in
+    step 0x540000e3 c16 (fetch_at code 15 0x540000e3 refl p15) refl (does_540000e3 rights c15 ∙ ap (λ t. some (jump t 7 c15)) at15) (
+    by_cases (cond_holds hi c16.registers.nzcv) (λ at16.
+    let c19 = jump true 3 c16 in
+    let p19 : c19.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 19) = omega only p16 in
+    step 0x54000068 c19 (fetch_at code 16 0x54000068 refl p16) refl (does_54000068 rights c16 ∙ ap (λ t. some (jump t 3 c16)) at16) (
+    let c20 = put 6 (x c19 6 % 2 ^ 64 + (2 ^ 64 - x c19 2 % 2 ^ 64)) (set_flags (sub_with_borrow 64 (x c19 6 % 2 ^ 64) (x c19 2 % 2 ^ 64) true).1 c19) in
+    let p20 : c20.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 20) = omega only p19 in
+    step 0xeb0200c6 c20 (fetch_at code 19 0xeb0200c6 refl p19) refl (does_eb0200c6 rights c19) (
+    let c21 = put 7 ((x c20 7 % 2 ^ 64) + (2 ^ 64 - 1 - (x c20 3 % 2 ^ 64)) + cond c20.registers.nzcv.c 1 0) c20 in
+    let p21 : c21.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 21) = omega only p20 in
+    step 0xda0300e7 c21 (fetch_at code 20 0xda0300e7 refl p20) refl (does_da0300e7 rights c20) (
+    let c22 = put 4 (x c21 4 + 1) c21 in
+    let p22 : c22.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 22) = omega only p21 in
+    step 0x91000484 c22 (fetch_at code 21 0x91000484 refl p21) refl (does_91000484 rights c21) (
+    let c23 = put 12 ((x c22 12 % 2 ^ 64) + (2 ^ 64 - 1)) c22 in
+    let p23 : c23.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 23) = omega only p22 in
+    step 0xd100058c c23 (fetch_at code 22 0xd100058c refl p22) refl (does_d100058c rights c22) (
+    let next = after_shifts N D signs n cpu.registers.x small divides held in
+    let t1 : x c1 9 % 2 ^ 64 ≡ x cpu 1 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let t2 : x c2 10 % 2 ^ 64 ≡ x cpu 6 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let t7 : x c7 9 % 2 ^ 64 ≡ x cpu 0 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let t11 : x c11 9 % 2 ^ 64 ≡ x cpu 4 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let j4 : x c4 7 % 2 ^ 64 ≡ x cpu 7 % 2 ^ 64 * 2 % 2 ^ 64 + x c2 10 % 2 ^ 64 = shift_in (x cpu 7) (x c3 7 % 2 ^ 64) (x c2 10 % 2 ^ 64) omega (omega only t2) in
+    let j6 : x c6 6 % 2 ^ 64 ≡ x cpu 6 % 2 ^ 64 * 2 % 2 ^ 64 + x c1 9 % 2 ^ 64 = shift_in (x cpu 6) (x c5 6 % 2 ^ 64) (x c1 9 % 2 ^ 64) omega (omega only t1) in
+    let j9 : x c9 1 % 2 ^ 64 ≡ x cpu 1 % 2 ^ 64 * 2 % 2 ^ 64 + x c7 9 % 2 ^ 64 = shift_in (x cpu 1) (x c8 1 % 2 ^ 64) (x c7 9 % 2 ^ 64) omega (omega only t7) in
+    let j13 : x c13 5 % 2 ^ 64 ≡ x cpu 5 % 2 ^ 64 * 2 % 2 ^ 64 + x c11 9 % 2 ^ 64 = shift_in (x cpu 5) (x c12 5 % 2 ^ 64) (x c11 9 % 2 ^ 64) omega (omega only t11) in
+    let left_is : long (x c14 0) (x c14 1) ≡ (long (x cpu 0) (x cpu 1)) * 2 % 2 ^ 128 = omega only (j9, t7) in
+    let rest_is : long (x c14 6) (x c14 7) ≡ (long (x cpu 6) (x cpu 7)) * 2 + (long (x cpu 0) (x cpu 1)) / 2 ^ 127 = omega only (j4, j6, t1, t2, next.rest_small) in
+    let quotient_is : long (x c14 4) (x c14 5) ≡ (long (x cpu 4) (x cpu 5)) * 2 = omega only (j13, t11, next.quotient_small) in
+    let over = long_over (x c14 6) (x c14 7) (x cpu 2) (x cpu 3) at16 in
+    let q_is : long (x c23 4) (x c23 5) ≡ (long (x cpu 4) (x cpu 5)) * 2 + 1 = omega only (quotient_is, next.quotient_small) in
+    let minus = less_by (x c14 6) (x c14 7) (x cpu 2) (x cpu 3) over in
+    let r_is : (long (x c23 6) (x c23 7)) + 1 * D ≡ (long (x cpu 6) (x cpu 7)) * 2 + (long (x cpu 0) (x cpu 1)) / 2 ^ 127 = omega only (minus, rest_is, held.divisor) in
+    let less : (long (x c23 6) (x c23 7)) < D = omega only (r_is, next.rest_less) in
+    arrived (record {
+      result = next_round N D signs n 1 (long (x cpu 0) (x cpu 1)) (long (x cpu 4) (x cpu 5)) (long (x cpu 6) (x cpu 7)) c23.registers.x next (omega only held.few) (omega only (held.rounds, held.few)) held.divisor held.kept (omega only left_is) q_is r_is less;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p23;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))) (λ at16.
+    let c17 = jump false 3 c16 in
+    let p17 : c17.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 17) = omega only p16 in
+    step 0x54000068 c17 (fetch_at code 16 0x54000068 refl p16) refl (does_54000068 rights c16 ∙ ap (λ t. some (jump t 3 c16)) at16) (
+    let c18 = skip (set_flags (sub_with_borrow 64 (x c17 6 % 2 ^ 64) (x c17 2 % 2 ^ 64) true).1 c17) in
+    let p18 : c18.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 18) = omega only p17 in
+    step 0xeb0200df c18 (fetch_at code 17 0xeb0200df refl p17) refl (does_eb0200df rights c17) (
+    by_cases (cond_holds cc c18.registers.nzcv) (λ at18.
+    let c22 = jump true 4 c18 in
+    let p22 : c22.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 22) = omega only p18 in
+    step 0x54000083 c22 (fetch_at code 18 0x54000083 refl p18) refl (does_54000083 rights c18 ∙ ap (λ t. some (jump t 4 c18)) at18) (
+    let c23 = put 12 ((x c22 12 % 2 ^ 64) + (2 ^ 64 - 1)) c22 in
+    let p23 : c23.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 23) = omega only p22 in
+    step 0xd100058c c23 (fetch_at code 22 0xd100058c refl p22) refl (does_d100058c rights c22) (
+    let next = after_shifts N D signs n cpu.registers.x small divides held in
+    let t1 : x c1 9 % 2 ^ 64 ≡ x cpu 1 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let t2 : x c2 10 % 2 ^ 64 ≡ x cpu 6 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let t7 : x c7 9 % 2 ^ 64 ≡ x cpu 0 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let t11 : x c11 9 % 2 ^ 64 ≡ x cpu 4 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let j4 : x c4 7 % 2 ^ 64 ≡ x cpu 7 % 2 ^ 64 * 2 % 2 ^ 64 + x c2 10 % 2 ^ 64 = shift_in (x cpu 7) (x c3 7 % 2 ^ 64) (x c2 10 % 2 ^ 64) omega (omega only t2) in
+    let j6 : x c6 6 % 2 ^ 64 ≡ x cpu 6 % 2 ^ 64 * 2 % 2 ^ 64 + x c1 9 % 2 ^ 64 = shift_in (x cpu 6) (x c5 6 % 2 ^ 64) (x c1 9 % 2 ^ 64) omega (omega only t1) in
+    let j9 : x c9 1 % 2 ^ 64 ≡ x cpu 1 % 2 ^ 64 * 2 % 2 ^ 64 + x c7 9 % 2 ^ 64 = shift_in (x cpu 1) (x c8 1 % 2 ^ 64) (x c7 9 % 2 ^ 64) omega (omega only t7) in
+    let j13 : x c13 5 % 2 ^ 64 ≡ x cpu 5 % 2 ^ 64 * 2 % 2 ^ 64 + x c11 9 % 2 ^ 64 = shift_in (x cpu 5) (x c12 5 % 2 ^ 64) (x c11 9 % 2 ^ 64) omega (omega only t11) in
+    let left_is : long (x c14 0) (x c14 1) ≡ (long (x cpu 0) (x cpu 1)) * 2 % 2 ^ 128 = omega only (j9, t7) in
+    let rest_is : long (x c14 6) (x c14 7) ≡ (long (x cpu 6) (x cpu 7)) * 2 + (long (x cpu 0) (x cpu 1)) / 2 ^ 127 = omega only (j4, j6, t1, t2, next.rest_small) in
+    let quotient_is : long (x c14 4) (x c14 5) ≡ (long (x cpu 4) (x cpu 5)) * 2 = omega only (j13, t11, next.quotient_small) in
+    let under = (long_same (x c14 6) (x c14 7) (x cpu 2) (x cpu 3) at15 at16).0 at18 in
+    let q_is : long (x c23 4) (x c23 5) ≡ (long (x cpu 4) (x cpu 5)) * 2 + 0 = omega only quotient_is in
+    let r_is : (long (x c23 6) (x c23 7)) + 0 * D ≡ (long (x cpu 6) (x cpu 7)) * 2 + (long (x cpu 0) (x cpu 1)) / 2 ^ 127 = omega only rest_is in
+    let less : (long (x c23 6) (x c23 7)) < D = omega only (under, held.divisor) in
+    arrived (record {
+      result = next_round N D signs n 0 (long (x cpu 0) (x cpu 1)) (long (x cpu 4) (x cpu 5)) (long (x cpu 6) (x cpu 7)) c23.registers.x next (omega only held.few) (omega only (held.rounds, held.few)) held.divisor held.kept (omega only left_is) q_is r_is less;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p23;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))) (λ at18.
+    let c19 = jump false 4 c18 in
+    let p19 : c19.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 19) = omega only p18 in
+    step 0x54000083 c19 (fetch_at code 18 0x54000083 refl p18) refl (does_54000083 rights c18 ∙ ap (λ t. some (jump t 4 c18)) at18) (
+    let c20 = put 6 (x c19 6 % 2 ^ 64 + (2 ^ 64 - x c19 2 % 2 ^ 64)) (set_flags (sub_with_borrow 64 (x c19 6 % 2 ^ 64) (x c19 2 % 2 ^ 64) true).1 c19) in
+    let p20 : c20.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 20) = omega only p19 in
+    step 0xeb0200c6 c20 (fetch_at code 19 0xeb0200c6 refl p19) refl (does_eb0200c6 rights c19) (
+    let c21 = put 7 ((x c20 7 % 2 ^ 64) + (2 ^ 64 - 1 - (x c20 3 % 2 ^ 64)) + cond c20.registers.nzcv.c 1 0) c20 in
+    let p21 : c21.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 21) = omega only p20 in
+    step 0xda0300e7 c21 (fetch_at code 20 0xda0300e7 refl p20) refl (does_da0300e7 rights c20) (
+    let c22 = put 4 (x c21 4 + 1) c21 in
+    let p22 : c22.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 22) = omega only p21 in
+    step 0x91000484 c22 (fetch_at code 21 0x91000484 refl p21) refl (does_91000484 rights c21) (
+    let c23 = put 12 ((x c22 12 % 2 ^ 64) + (2 ^ 64 - 1)) c22 in
+    let p23 : c23.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 23) = omega only p22 in
+    step 0xd100058c c23 (fetch_at code 22 0xd100058c refl p22) refl (does_d100058c rights c22) (
+    let next = after_shifts N D signs n cpu.registers.x small divides held in
+    let t1 : x c1 9 % 2 ^ 64 ≡ x cpu 1 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let t2 : x c2 10 % 2 ^ 64 ≡ x cpu 6 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let t7 : x c7 9 % 2 ^ 64 ≡ x cpu 0 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let t11 : x c11 9 % 2 ^ 64 ≡ x cpu 4 % 2 ^ 64 / 2 ^ 63 = grind_qf in
+    let j4 : x c4 7 % 2 ^ 64 ≡ x cpu 7 % 2 ^ 64 * 2 % 2 ^ 64 + x c2 10 % 2 ^ 64 = shift_in (x cpu 7) (x c3 7 % 2 ^ 64) (x c2 10 % 2 ^ 64) omega (omega only t2) in
+    let j6 : x c6 6 % 2 ^ 64 ≡ x cpu 6 % 2 ^ 64 * 2 % 2 ^ 64 + x c1 9 % 2 ^ 64 = shift_in (x cpu 6) (x c5 6 % 2 ^ 64) (x c1 9 % 2 ^ 64) omega (omega only t1) in
+    let j9 : x c9 1 % 2 ^ 64 ≡ x cpu 1 % 2 ^ 64 * 2 % 2 ^ 64 + x c7 9 % 2 ^ 64 = shift_in (x cpu 1) (x c8 1 % 2 ^ 64) (x c7 9 % 2 ^ 64) omega (omega only t7) in
+    let j13 : x c13 5 % 2 ^ 64 ≡ x cpu 5 % 2 ^ 64 * 2 % 2 ^ 64 + x c11 9 % 2 ^ 64 = shift_in (x cpu 5) (x c12 5 % 2 ^ 64) (x c11 9 % 2 ^ 64) omega (omega only t11) in
+    let left_is : long (x c14 0) (x c14 1) ≡ (long (x cpu 0) (x cpu 1)) * 2 % 2 ^ 128 = omega only (j9, t7) in
+    let rest_is : long (x c14 6) (x c14 7) ≡ (long (x cpu 6) (x cpu 7)) * 2 + (long (x cpu 0) (x cpu 1)) / 2 ^ 127 = omega only (j4, j6, t1, t2, next.rest_small) in
+    let quotient_is : long (x c14 4) (x c14 5) ≡ (long (x cpu 4) (x cpu 5)) * 2 = omega only (j13, t11, next.quotient_small) in
+    let over = (long_same (x c14 6) (x c14 7) (x cpu 2) (x cpu 3) at15 at16).1 at18 in
+    let q_is : long (x c23 4) (x c23 5) ≡ (long (x cpu 4) (x cpu 5)) * 2 + 1 = omega only (quotient_is, next.quotient_small) in
+    let minus = less_by (x c14 6) (x c14 7) (x cpu 2) (x cpu 3) over in
+    let r_is : (long (x c23 6) (x c23 7)) + 1 * D ≡ (long (x cpu 6) (x cpu 7)) * 2 + (long (x cpu 0) (x cpu 1)) / 2 ^ 127 = omega only (minus, rest_is, held.divisor) in
+    let less : (long (x c23 6) (x c23 7)) < D = omega only (r_is, next.rest_less) in
+    arrived (record {
+      result = next_round N D signs n 1 (long (x cpu 0) (x cpu 1)) (long (x cpu 4) (x cpu 5)) (long (x cpu 6) (x cpu 7)) c23.registers.x next (omega only held.few) (omega only (held.rounds, held.few)) held.divisor held.kept (omega only left_is) q_is r_is less;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. refl;
+      next = p23;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))))))))))))))))))))

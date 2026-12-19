@@ -1,0 +1,140 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Putting the proofs of two blocks of words one after the other, and going round a loop.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Results use Computes, Done
+from Arm64Ops.Run use jump, run_word, x
+from Arm64Ops.Spec use Loaded, Reaches, arrived, by_cases, fetch_at, has_one_outcome, onward, step, word_at
+from RattleArm64.Step use Registers, Step
+from RattleArm64.Words use trunc
+from RattleFunction.Processor use Cpu, Image, Rights
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, false, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub and_then : {image : Image} {rights : Rights} {P Q : Cpu Registers → Type 0} {cpu : Cpu Registers}
+    → Reaches image rights Q cpu
+    → ((after : Cpu Registers) → Q after → Reaches image rights P after)
+    → Reaches image rights P cpu
+and_then (arrived q) rest = rest _ q
+and_then (onward may go) rest = onward may λ next taken. and_then (go next taken) rest
+
+pub done_both : {m n : ℕ} {is_free : ℕ → Bool} {vectors : ℕ} {Q R : Cpu Registers → Type 0} {one two three : Cpu Registers}
+    → Done m is_free vectors Q one two → Done n is_free vectors R two three
+    → Done (m + n) is_free vectors R one three
+done_both {m} {n} {one = one} a b = record {
+  result = b.result;
+  untouched = λ i other. b.untouched i other ∙ a.untouched i other;
+  untouched_v = λ i above. b.untouched_v i above ∙ a.untouched_v i above;
+  next = b.next ∙ omega only a.next;
+  same_memory = b.same_memory ∙ a.same_memory;
+  same_sp = b.same_sp ∙ a.same_sp;
+  same_fpcr = b.same_fpcr ∙ a.same_fpcr;
+  same_fpsr = b.same_fpsr ∙ a.same_fpsr;
+  same_tpidrro = b.same_tpidrro ∙ a.same_tpidrro;
+  same_exclusive = b.same_exclusive ∙ a.same_exclusive;
+}
+
+first_part : (one two : List ℕ) (i word : ℕ) → word_at one i ≡ some word → word_at (one ++ two) i ≡ some word
+first_part [] two i word is = absurd (none-ne-some word is)
+first_part (w ∷ one) two zero word is = is
+first_part (w ∷ one) two (suc i) word is = first_part one two i word is
+
+second_part : (one two : List ℕ) (i : ℕ) → word_at (one ++ two) (length one + i) ≡ word_at two i
+second_part [] two i = ap (word_at two) omega
+second_part (w ∷ one) two i = ap (word_at (w ∷ (one ++ two))) {x = suc (length one) + i} {y = suc (length one + i)} omega ∙ second_part one two i
+
+pub load_first : {image : Image} {base : ℕ} (one two : List ℕ) → Loaded image base (one ++ two) → Loaded image base one
+load_first one two code = record { fetched = λ i word is. code.fetched i word (first_part one two i word is) }
+
+pub load_second : {image : Image} {base : ℕ} (one two : List ℕ) → Loaded image base (one ++ two)
+    → Loaded image (trunc 64 (base + 4 * length one)) two
+load_second {image} {base} one two code = record {
+  fetched = λ i word is.
+    subst (λ p. RattleArm64.Step.fetch_word image p ≡ some word) {x = trunc 64 (base + 4 * (length one + i))}
+      {y = trunc 64 (trunc 64 (base + 4 * length one) + 4 * i)} omega
+      (code.fetched (length one + i) word (second_part one two i ∙ is));
+}
+
+length_both : (one two : List ℕ) → length one + length two ≡ length (one ++ two)
+length_both [] two = omega
+length_both (w ∷ one) two = omega only (length_both one two)
+
+pub one_then : (one two : List ℕ) {is_free : ℕ → Bool} {vectors : ℕ} {P Q R : Cpu Registers → Type 0}
+    → Computes one is_free vectors P Q → Computes two is_free vectors Q R
+    → Computes (one ++ two) is_free vectors P R
+one_then one two {is_free} {vectors} {R = R} first second image rights cpu start code held =
+    and_then (first image rights cpu start (load_first one two code) held) λ mid done.
+      and_then
+        (second image rights mid (omega only done.next)
+          (subst (λ p. Loaded image p two) (sym done.next) (load_second one two code)) done.result)
+        λ after finished.
+          arrived (subst (λ n. Done n is_free vectors R cpu after) (length_both one two) (done_both done finished))
+
+not_yet : (n : ℕ) → eqb (suc n) 0 ≡ false
+not_yet n = grind_qf
+
+-- A loop is a block and then a branch back to its start, which is taken until X`counter` is 0. If a
+-- round brings `Inv (suc n)` to `Inv n`, with X`counter` at 0 only for n = 0, the loop ends with `Inv 0`.
+pub loop : (body : List ℕ) (back counter away : ℕ) {is_free : ℕ → Bool} {vectors : ℕ}
+    (Inv : ℕ → (registers : ℕ → ℕ) → Type 0)
+    → (4 * length body + trunc 64 (away * 4)) % 2 ^ 64 ≡ 0
+    → has_one_outcome back ≡ true
+    → ((r : Rights) (cpu : Cpu Registers)
+        → run_word r back cpu ≡ some (jump (not (eqb (x cpu counter % 2 ^ 64) 0)) away cpu))
+    → ((n : ℕ) (registers : ℕ → ℕ) → Inv n registers → eqb (registers counter % 2 ^ 64) 0 ≡ eqb n 0)
+    → ((n : ℕ) → Computes body is_free vectors (λ cpu. Inv (suc n) cpu.registers.x) (λ cpu. Inv n cpu.registers.x))
+    → (n : ℕ)
+    → Computes (body ++ [ back ]) is_free vectors (λ cpu. Inv (suc n) cpu.registers.x) (λ cpu. Inv 0 cpu.registers.x)
+loop body back counter away {is_free} {vectors} Inv home settled does counts round = go
+  where
+    go : (n : ℕ)
+        → Computes (body ++ [ back ]) is_free vectors (λ cpu. Inv (suc n) cpu.registers.x) (λ cpu. Inv 0 cpu.registers.x)
+    go zero image rights cpu start code held =
+        and_then (round zero image rights cpu start (load_first body [ back ] code) held) λ mid done.
+          let after = jump false away mid in
+          let pc_is : after.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * (length body + 1)) = omega only done.next in
+          step back after
+            (fetch_at {base = trunc 64 (cpu.registers.pc + 4 * length body)} (load_second body [ back ] code) 0 back refl (omega only done.next))
+            settled
+            (does rights mid ∙ ap (λ t. some (jump (not t) away mid)) (counts 0 mid.registers.x done.result))
+            (arrived (subst (λ k. Done k is_free vectors (λ cpu. Inv 0 cpu.registers.x) cpu after) (length_both body [ back ]) (record {
+              result = done.result;
+              untouched = done.untouched;
+              untouched_v = done.untouched_v;
+              next = pc_is;
+              same_memory = done.same_memory;
+              same_sp = done.same_sp;
+              same_fpcr = done.same_fpcr;
+              same_fpsr = done.same_fpsr;
+              same_tpidrro = done.same_tpidrro;
+              same_exclusive = done.same_exclusive;
+            })))
+    go (suc n) image rights cpu start code held =
+        and_then (round (suc n) image rights cpu start (load_first body [ back ] code) held) λ mid done.
+          let again = jump true away mid in
+          let pc_is : again.registers.pc ≡ cpu.registers.pc = omega only (done.next, home, start) in
+          step back again
+            (fetch_at {base = trunc 64 (cpu.registers.pc + 4 * length body)} (load_second body [ back ] code) 0 back refl (omega only done.next))
+            settled
+            (does rights mid ∙ ap (λ t. some (jump (not t) away mid)) (counts (suc n) mid.registers.x done.result ∙ not_yet n))
+            (and_then
+              (go n image rights again (omega only (pc_is, start)) (subst (λ p. Loaded image p (body ++ [ back ])) (sym pc_is) code) done.result)
+              λ after finished.
+                arrived (record {
+                  result = finished.result;
+                  untouched = λ i other. finished.untouched i other ∙ done.untouched i other;
+                  untouched_v = λ i above. finished.untouched_v i above ∙ done.untouched_v i above;
+                  next = finished.next ∙ ap (λ p. trunc 64 (p + 4 * length (body ++ [ back ]))) pc_is;
+                  same_memory = finished.same_memory ∙ done.same_memory;
+                  same_sp = finished.same_sp ∙ done.same_sp;
+                  same_fpcr = finished.same_fpcr ∙ done.same_fpcr;
+                  same_fpsr = finished.same_fpsr ∙ done.same_fpsr;
+                  same_tpidrro = finished.same_tpidrro ∙ done.same_tpidrro;
+                  same_exclusive = finished.same_exclusive ∙ done.same_exclusive;
+                }))

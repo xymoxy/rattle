@@ -9,6 +9,7 @@ pub mod Bytes
 pub mod Instructions
 pub mod Spec
 pub mod Results
+pub mod Blocks
 pub mod Values
 pub mod Order
 pub mod Bitwise
@@ -37,4 +38,5 @@ pub mod Unary
 pub mod Bools
 pub mod Casts
 pub mod Wider
+pub mod Rounds
 pub mod Longer

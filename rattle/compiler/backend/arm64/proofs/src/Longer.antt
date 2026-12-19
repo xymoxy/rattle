@@ -14,7 +14,7 @@ from Arm64Ops.LongProduct use triple, triple_plus, umulh_is, four_words, saturat
 from Arm64Ops.LongShift use left_below, right_below, left_above, right_above, signed_word, signed_below, signed_above, turns_below, turns_above, turns_half, long_amount, few_bits, lsl_is, lsr_is, asr_is, floor_by_one, floor_natural
 from Arm64Ops.Order use compared
 from Arm64Ops.Results use CorrectLong, CorrectLongShift, CorrectLongTest, CorrectLongUnary, long
-from Arm64Ops.Rotate use turned, right_bits, left_bits, turned_by_zero, zero_of, joined
+from Arm64Ops.Rotate use turned, right_bits, left_bits, turned_by_zero, zero_of
 from Arm64Ops.Run use jump, put, set_flags, skip, x
 from Arm64Ops.Spec use arrived, by_cases, fetch_at, step
 from Arm64Ops.TwoResults use sign_of, sign_is
