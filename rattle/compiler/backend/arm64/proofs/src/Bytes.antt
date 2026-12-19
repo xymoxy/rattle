@@ -1,0 +1,125 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The byte reversals, against the language's `bytes_swapped`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from RattleArm64.Words use rev16_op, rev32_op, rev64_op
+from RattleLanguage.Bits use bit_at, bytes_swapped, sum_places
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+-- A bit of weight `unit`.
+bit_is : (n unit : ℕ) → cond (eqb (n % 2) 1) unit 0 ≡ n % 2 * unit
+bit_is n unit = go (n % 2) omega
+  where
+    go : (r : ℕ) → r < 2 → cond (eqb r 1) unit 0 ≡ r * unit
+    go zero _ = omega
+    go (suc zero) _ = omega
+    go (suc (suc r)) big = absurd (omega only big)
+
+byte_is : (x : ℕ)
+    → x % 256
+      ≡ x / 1 % 2 + x / 2 % 2 * 2 + x / 4 % 2 * 4 + x / 8 % 2 * 8 + x / 16 % 2 * 16 + x / 32 % 2 * 32
+        + x / 64 % 2 * 64 + x / 128 % 2 * 128
+byte_is x = omega
+
+byte_16_0 : (v rest : ℕ) → cond (bit_at v 15) (2 ^ 7) 0 + (cond (bit_at v 14) (2 ^ 6) 0 + (cond (bit_at v 13) (2 ^ 5) 0 + (cond (bit_at v 12) (2 ^ 4) 0 + (cond (bit_at v 11) (2 ^ 3) 0 + (cond (bit_at v 10) (2 ^ 2) 0 + (cond (bit_at v 9) (2 ^ 1) 0 + (cond (bit_at v 8) (2 ^ 0) 0 + rest)))))))
+    ≡ v / 2 ^ 8 % 256 * 2 ^ 0 + rest
+byte_16_0 v rest = omega only (bit_is (v / 2 ^ 8) (2 ^ 0), bit_is (v / 2 ^ 9) (2 ^ 1), bit_is (v / 2 ^ 10) (2 ^ 2), bit_is (v / 2 ^ 11) (2 ^ 3), bit_is (v / 2 ^ 12) (2 ^ 4), bit_is (v / 2 ^ 13) (2 ^ 5), bit_is (v / 2 ^ 14) (2 ^ 6), bit_is (v / 2 ^ 15) (2 ^ 7), byte_is (v / 2 ^ 8))
+
+byte_16_1 : (v rest : ℕ) → cond (bit_at v 7) (2 ^ 15) 0 + (cond (bit_at v 6) (2 ^ 14) 0 + (cond (bit_at v 5) (2 ^ 13) 0 + (cond (bit_at v 4) (2 ^ 12) 0 + (cond (bit_at v 3) (2 ^ 11) 0 + (cond (bit_at v 2) (2 ^ 10) 0 + (cond (bit_at v 1) (2 ^ 9) 0 + (cond (bit_at v 0) (2 ^ 8) 0 + rest)))))))
+    ≡ v / 2 ^ 0 % 256 * 2 ^ 8 + rest
+byte_16_1 v rest = omega only (bit_is (v / 2 ^ 0) (2 ^ 8), bit_is (v / 2 ^ 1) (2 ^ 9), bit_is (v / 2 ^ 2) (2 ^ 10), bit_is (v / 2 ^ 3) (2 ^ 11), bit_is (v / 2 ^ 4) (2 ^ 12), bit_is (v / 2 ^ 5) (2 ^ 13), bit_is (v / 2 ^ 6) (2 ^ 14), bit_is (v / 2 ^ 7) (2 ^ 15), byte_is (v / 2 ^ 0))
+
+pub swapped_16 : (v : ℕ) → bytes_swapped 16 v ≡ v / 2 ^ 8 % 256 * 2 ^ 0 + v / 2 ^ 0 % 256 * 2 ^ 8
+swapped_16 v =
+    let f : ℕ → ℕ = λ place. cond (bit_at v (16 - 8 - place / 8 * 8 + place % 8)) (2 ^ place) 0 in
+    byte_16_1 v (sum_places 8 f)
+    ∙ ap (λ rest. v / 2 ^ 0 % 256 * 2 ^ 8 + rest) (byte_16_0 v 0)
+    ∙ omega only
+
+byte_32_0 : (v rest : ℕ) → cond (bit_at v 31) (2 ^ 7) 0 + (cond (bit_at v 30) (2 ^ 6) 0 + (cond (bit_at v 29) (2 ^ 5) 0 + (cond (bit_at v 28) (2 ^ 4) 0 + (cond (bit_at v 27) (2 ^ 3) 0 + (cond (bit_at v 26) (2 ^ 2) 0 + (cond (bit_at v 25) (2 ^ 1) 0 + (cond (bit_at v 24) (2 ^ 0) 0 + rest)))))))
+    ≡ v / 2 ^ 24 % 256 * 2 ^ 0 + rest
+byte_32_0 v rest = omega only (bit_is (v / 2 ^ 24) (2 ^ 0), bit_is (v / 2 ^ 25) (2 ^ 1), bit_is (v / 2 ^ 26) (2 ^ 2), bit_is (v / 2 ^ 27) (2 ^ 3), bit_is (v / 2 ^ 28) (2 ^ 4), bit_is (v / 2 ^ 29) (2 ^ 5), bit_is (v / 2 ^ 30) (2 ^ 6), bit_is (v / 2 ^ 31) (2 ^ 7), byte_is (v / 2 ^ 24))
+
+byte_32_1 : (v rest : ℕ) → cond (bit_at v 23) (2 ^ 15) 0 + (cond (bit_at v 22) (2 ^ 14) 0 + (cond (bit_at v 21) (2 ^ 13) 0 + (cond (bit_at v 20) (2 ^ 12) 0 + (cond (bit_at v 19) (2 ^ 11) 0 + (cond (bit_at v 18) (2 ^ 10) 0 + (cond (bit_at v 17) (2 ^ 9) 0 + (cond (bit_at v 16) (2 ^ 8) 0 + rest)))))))
+    ≡ v / 2 ^ 16 % 256 * 2 ^ 8 + rest
+byte_32_1 v rest = omega only (bit_is (v / 2 ^ 16) (2 ^ 8), bit_is (v / 2 ^ 17) (2 ^ 9), bit_is (v / 2 ^ 18) (2 ^ 10), bit_is (v / 2 ^ 19) (2 ^ 11), bit_is (v / 2 ^ 20) (2 ^ 12), bit_is (v / 2 ^ 21) (2 ^ 13), bit_is (v / 2 ^ 22) (2 ^ 14), bit_is (v / 2 ^ 23) (2 ^ 15), byte_is (v / 2 ^ 16))
+
+byte_32_2 : (v rest : ℕ) → cond (bit_at v 15) (2 ^ 23) 0 + (cond (bit_at v 14) (2 ^ 22) 0 + (cond (bit_at v 13) (2 ^ 21) 0 + (cond (bit_at v 12) (2 ^ 20) 0 + (cond (bit_at v 11) (2 ^ 19) 0 + (cond (bit_at v 10) (2 ^ 18) 0 + (cond (bit_at v 9) (2 ^ 17) 0 + (cond (bit_at v 8) (2 ^ 16) 0 + rest)))))))
+    ≡ v / 2 ^ 8 % 256 * 2 ^ 16 + rest
+byte_32_2 v rest = omega only (bit_is (v / 2 ^ 8) (2 ^ 16), bit_is (v / 2 ^ 9) (2 ^ 17), bit_is (v / 2 ^ 10) (2 ^ 18), bit_is (v / 2 ^ 11) (2 ^ 19), bit_is (v / 2 ^ 12) (2 ^ 20), bit_is (v / 2 ^ 13) (2 ^ 21), bit_is (v / 2 ^ 14) (2 ^ 22), bit_is (v / 2 ^ 15) (2 ^ 23), byte_is (v / 2 ^ 8))
+
+byte_32_3 : (v rest : ℕ) → cond (bit_at v 7) (2 ^ 31) 0 + (cond (bit_at v 6) (2 ^ 30) 0 + (cond (bit_at v 5) (2 ^ 29) 0 + (cond (bit_at v 4) (2 ^ 28) 0 + (cond (bit_at v 3) (2 ^ 27) 0 + (cond (bit_at v 2) (2 ^ 26) 0 + (cond (bit_at v 1) (2 ^ 25) 0 + (cond (bit_at v 0) (2 ^ 24) 0 + rest)))))))
+    ≡ v / 2 ^ 0 % 256 * 2 ^ 24 + rest
+byte_32_3 v rest = omega only (bit_is (v / 2 ^ 0) (2 ^ 24), bit_is (v / 2 ^ 1) (2 ^ 25), bit_is (v / 2 ^ 2) (2 ^ 26), bit_is (v / 2 ^ 3) (2 ^ 27), bit_is (v / 2 ^ 4) (2 ^ 28), bit_is (v / 2 ^ 5) (2 ^ 29), bit_is (v / 2 ^ 6) (2 ^ 30), bit_is (v / 2 ^ 7) (2 ^ 31), byte_is (v / 2 ^ 0))
+
+pub swapped_32 : (v : ℕ) → bytes_swapped 32 v ≡ v / 2 ^ 24 % 256 * 2 ^ 0 + v / 2 ^ 16 % 256 * 2 ^ 8 + v / 2 ^ 8 % 256 * 2 ^ 16 + v / 2 ^ 0 % 256 * 2 ^ 24
+swapped_32 v =
+    let f : ℕ → ℕ = λ place. cond (bit_at v (32 - 8 - place / 8 * 8 + place % 8)) (2 ^ place) 0 in
+    byte_32_3 v (sum_places 24 f)
+    ∙ ap (λ rest. v / 2 ^ 0 % 256 * 2 ^ 24 + rest) (byte_32_2 v (sum_places 16 f)
+    ∙ ap (λ rest. v / 2 ^ 8 % 256 * 2 ^ 16 + rest) (byte_32_1 v (sum_places 8 f)
+    ∙ ap (λ rest. v / 2 ^ 16 % 256 * 2 ^ 8 + rest) (byte_32_0 v 0)))
+    ∙ omega only
+
+byte_64_0 : (v rest : ℕ) → cond (bit_at v 63) (2 ^ 7) 0 + (cond (bit_at v 62) (2 ^ 6) 0 + (cond (bit_at v 61) (2 ^ 5) 0 + (cond (bit_at v 60) (2 ^ 4) 0 + (cond (bit_at v 59) (2 ^ 3) 0 + (cond (bit_at v 58) (2 ^ 2) 0 + (cond (bit_at v 57) (2 ^ 1) 0 + (cond (bit_at v 56) (2 ^ 0) 0 + rest)))))))
+    ≡ v / 2 ^ 56 % 256 * 2 ^ 0 + rest
+byte_64_0 v rest = omega only (bit_is (v / 2 ^ 56) (2 ^ 0), bit_is (v / 2 ^ 57) (2 ^ 1), bit_is (v / 2 ^ 58) (2 ^ 2), bit_is (v / 2 ^ 59) (2 ^ 3), bit_is (v / 2 ^ 60) (2 ^ 4), bit_is (v / 2 ^ 61) (2 ^ 5), bit_is (v / 2 ^ 62) (2 ^ 6), bit_is (v / 2 ^ 63) (2 ^ 7), byte_is (v / 2 ^ 56))
+
+byte_64_1 : (v rest : ℕ) → cond (bit_at v 55) (2 ^ 15) 0 + (cond (bit_at v 54) (2 ^ 14) 0 + (cond (bit_at v 53) (2 ^ 13) 0 + (cond (bit_at v 52) (2 ^ 12) 0 + (cond (bit_at v 51) (2 ^ 11) 0 + (cond (bit_at v 50) (2 ^ 10) 0 + (cond (bit_at v 49) (2 ^ 9) 0 + (cond (bit_at v 48) (2 ^ 8) 0 + rest)))))))
+    ≡ v / 2 ^ 48 % 256 * 2 ^ 8 + rest
+byte_64_1 v rest = omega only (bit_is (v / 2 ^ 48) (2 ^ 8), bit_is (v / 2 ^ 49) (2 ^ 9), bit_is (v / 2 ^ 50) (2 ^ 10), bit_is (v / 2 ^ 51) (2 ^ 11), bit_is (v / 2 ^ 52) (2 ^ 12), bit_is (v / 2 ^ 53) (2 ^ 13), bit_is (v / 2 ^ 54) (2 ^ 14), bit_is (v / 2 ^ 55) (2 ^ 15), byte_is (v / 2 ^ 48))
+
+byte_64_2 : (v rest : ℕ) → cond (bit_at v 47) (2 ^ 23) 0 + (cond (bit_at v 46) (2 ^ 22) 0 + (cond (bit_at v 45) (2 ^ 21) 0 + (cond (bit_at v 44) (2 ^ 20) 0 + (cond (bit_at v 43) (2 ^ 19) 0 + (cond (bit_at v 42) (2 ^ 18) 0 + (cond (bit_at v 41) (2 ^ 17) 0 + (cond (bit_at v 40) (2 ^ 16) 0 + rest)))))))
+    ≡ v / 2 ^ 40 % 256 * 2 ^ 16 + rest
+byte_64_2 v rest = omega only (bit_is (v / 2 ^ 40) (2 ^ 16), bit_is (v / 2 ^ 41) (2 ^ 17), bit_is (v / 2 ^ 42) (2 ^ 18), bit_is (v / 2 ^ 43) (2 ^ 19), bit_is (v / 2 ^ 44) (2 ^ 20), bit_is (v / 2 ^ 45) (2 ^ 21), bit_is (v / 2 ^ 46) (2 ^ 22), bit_is (v / 2 ^ 47) (2 ^ 23), byte_is (v / 2 ^ 40))
+
+byte_64_3 : (v rest : ℕ) → cond (bit_at v 39) (2 ^ 31) 0 + (cond (bit_at v 38) (2 ^ 30) 0 + (cond (bit_at v 37) (2 ^ 29) 0 + (cond (bit_at v 36) (2 ^ 28) 0 + (cond (bit_at v 35) (2 ^ 27) 0 + (cond (bit_at v 34) (2 ^ 26) 0 + (cond (bit_at v 33) (2 ^ 25) 0 + (cond (bit_at v 32) (2 ^ 24) 0 + rest)))))))
+    ≡ v / 2 ^ 32 % 256 * 2 ^ 24 + rest
+byte_64_3 v rest = omega only (bit_is (v / 2 ^ 32) (2 ^ 24), bit_is (v / 2 ^ 33) (2 ^ 25), bit_is (v / 2 ^ 34) (2 ^ 26), bit_is (v / 2 ^ 35) (2 ^ 27), bit_is (v / 2 ^ 36) (2 ^ 28), bit_is (v / 2 ^ 37) (2 ^ 29), bit_is (v / 2 ^ 38) (2 ^ 30), bit_is (v / 2 ^ 39) (2 ^ 31), byte_is (v / 2 ^ 32))
+
+byte_64_4 : (v rest : ℕ) → cond (bit_at v 31) (2 ^ 39) 0 + (cond (bit_at v 30) (2 ^ 38) 0 + (cond (bit_at v 29) (2 ^ 37) 0 + (cond (bit_at v 28) (2 ^ 36) 0 + (cond (bit_at v 27) (2 ^ 35) 0 + (cond (bit_at v 26) (2 ^ 34) 0 + (cond (bit_at v 25) (2 ^ 33) 0 + (cond (bit_at v 24) (2 ^ 32) 0 + rest)))))))
+    ≡ v / 2 ^ 24 % 256 * 2 ^ 32 + rest
+byte_64_4 v rest = omega only (bit_is (v / 2 ^ 24) (2 ^ 32), bit_is (v / 2 ^ 25) (2 ^ 33), bit_is (v / 2 ^ 26) (2 ^ 34), bit_is (v / 2 ^ 27) (2 ^ 35), bit_is (v / 2 ^ 28) (2 ^ 36), bit_is (v / 2 ^ 29) (2 ^ 37), bit_is (v / 2 ^ 30) (2 ^ 38), bit_is (v / 2 ^ 31) (2 ^ 39), byte_is (v / 2 ^ 24))
+
+byte_64_5 : (v rest : ℕ) → cond (bit_at v 23) (2 ^ 47) 0 + (cond (bit_at v 22) (2 ^ 46) 0 + (cond (bit_at v 21) (2 ^ 45) 0 + (cond (bit_at v 20) (2 ^ 44) 0 + (cond (bit_at v 19) (2 ^ 43) 0 + (cond (bit_at v 18) (2 ^ 42) 0 + (cond (bit_at v 17) (2 ^ 41) 0 + (cond (bit_at v 16) (2 ^ 40) 0 + rest)))))))
+    ≡ v / 2 ^ 16 % 256 * 2 ^ 40 + rest
+byte_64_5 v rest = omega only (bit_is (v / 2 ^ 16) (2 ^ 40), bit_is (v / 2 ^ 17) (2 ^ 41), bit_is (v / 2 ^ 18) (2 ^ 42), bit_is (v / 2 ^ 19) (2 ^ 43), bit_is (v / 2 ^ 20) (2 ^ 44), bit_is (v / 2 ^ 21) (2 ^ 45), bit_is (v / 2 ^ 22) (2 ^ 46), bit_is (v / 2 ^ 23) (2 ^ 47), byte_is (v / 2 ^ 16))
+
+byte_64_6 : (v rest : ℕ) → cond (bit_at v 15) (2 ^ 55) 0 + (cond (bit_at v 14) (2 ^ 54) 0 + (cond (bit_at v 13) (2 ^ 53) 0 + (cond (bit_at v 12) (2 ^ 52) 0 + (cond (bit_at v 11) (2 ^ 51) 0 + (cond (bit_at v 10) (2 ^ 50) 0 + (cond (bit_at v 9) (2 ^ 49) 0 + (cond (bit_at v 8) (2 ^ 48) 0 + rest)))))))
+    ≡ v / 2 ^ 8 % 256 * 2 ^ 48 + rest
+byte_64_6 v rest = omega only (bit_is (v / 2 ^ 8) (2 ^ 48), bit_is (v / 2 ^ 9) (2 ^ 49), bit_is (v / 2 ^ 10) (2 ^ 50), bit_is (v / 2 ^ 11) (2 ^ 51), bit_is (v / 2 ^ 12) (2 ^ 52), bit_is (v / 2 ^ 13) (2 ^ 53), bit_is (v / 2 ^ 14) (2 ^ 54), bit_is (v / 2 ^ 15) (2 ^ 55), byte_is (v / 2 ^ 8))
+
+byte_64_7 : (v rest : ℕ) → cond (bit_at v 7) (2 ^ 63) 0 + (cond (bit_at v 6) (2 ^ 62) 0 + (cond (bit_at v 5) (2 ^ 61) 0 + (cond (bit_at v 4) (2 ^ 60) 0 + (cond (bit_at v 3) (2 ^ 59) 0 + (cond (bit_at v 2) (2 ^ 58) 0 + (cond (bit_at v 1) (2 ^ 57) 0 + (cond (bit_at v 0) (2 ^ 56) 0 + rest)))))))
+    ≡ v / 2 ^ 0 % 256 * 2 ^ 56 + rest
+byte_64_7 v rest = omega only (bit_is (v / 2 ^ 0) (2 ^ 56), bit_is (v / 2 ^ 1) (2 ^ 57), bit_is (v / 2 ^ 2) (2 ^ 58), bit_is (v / 2 ^ 3) (2 ^ 59), bit_is (v / 2 ^ 4) (2 ^ 60), bit_is (v / 2 ^ 5) (2 ^ 61), bit_is (v / 2 ^ 6) (2 ^ 62), bit_is (v / 2 ^ 7) (2 ^ 63), byte_is (v / 2 ^ 0))
+
+pub swapped_64 : (v : ℕ) → bytes_swapped 64 v ≡ v / 2 ^ 56 % 256 * 2 ^ 0 + v / 2 ^ 48 % 256 * 2 ^ 8 + v / 2 ^ 40 % 256 * 2 ^ 16 + v / 2 ^ 32 % 256 * 2 ^ 24 + v / 2 ^ 24 % 256 * 2 ^ 32 + v / 2 ^ 16 % 256 * 2 ^ 40 + v / 2 ^ 8 % 256 * 2 ^ 48 + v / 2 ^ 0 % 256 * 2 ^ 56
+swapped_64 v =
+    let f : ℕ → ℕ = λ place. cond (bit_at v (64 - 8 - place / 8 * 8 + place % 8)) (2 ^ place) 0 in
+    byte_64_7 v (sum_places 56 f)
+    ∙ ap (λ rest. v / 2 ^ 0 % 256 * 2 ^ 56 + rest) (byte_64_6 v (sum_places 48 f)
+    ∙ ap (λ rest. v / 2 ^ 8 % 256 * 2 ^ 48 + rest) (byte_64_5 v (sum_places 40 f)
+    ∙ ap (λ rest. v / 2 ^ 16 % 256 * 2 ^ 40 + rest) (byte_64_4 v (sum_places 32 f)
+    ∙ ap (λ rest. v / 2 ^ 24 % 256 * 2 ^ 32 + rest) (byte_64_3 v (sum_places 24 f)
+    ∙ ap (λ rest. v / 2 ^ 32 % 256 * 2 ^ 24 + rest) (byte_64_2 v (sum_places 16 f)
+    ∙ ap (λ rest. v / 2 ^ 40 % 256 * 2 ^ 16 + rest) (byte_64_1 v (sum_places 8 f)
+    ∙ ap (λ rest. v / 2 ^ 48 % 256 * 2 ^ 8 + rest) (byte_64_0 v 0)))))))
+    ∙ omega only
+
+pub rev16_low : (x : ℕ) → rev16_op 32 x % 2 ^ 16 ≡ bytes_swapped 16 (x % 2 ^ 16)
+rev16_low x = omega only (swapped_16 (x % 2 ^ 16))
+
+pub rev32_low : (x : ℕ) → rev32_op (x % 2 ^ 32) % 2 ^ 32 ≡ bytes_swapped 32 (x % 2 ^ 32)
+rev32_low x = omega only (swapped_32 (x % 2 ^ 32))
+
+pub rev64_all : (x : ℕ) → rev64_op x ≡ bytes_swapped 64 (x % 2 ^ 64)
+rev64_all x = omega only (swapped_64 (x % 2 ^ 64))
+
+pub swapped_8 : (v : ℕ) → v < 2 ^ 8 → bytes_swapped 8 v ≡ v
+swapped_8 v small = omega only (small, bit_is (v / 2 ^ 0) (2 ^ 0), bit_is (v / 2 ^ 1) (2 ^ 1),
+  bit_is (v / 2 ^ 2) (2 ^ 2), bit_is (v / 2 ^ 3) (2 ^ 3), bit_is (v / 2 ^ 4) (2 ^ 4),
+  bit_is (v / 2 ^ 5) (2 ^ 5), bit_is (v / 2 ^ 6) (2 ^ 6), bit_is (v / 2 ^ 7) (2 ^ 7), byte_is v)

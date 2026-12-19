@@ -15,13 +15,19 @@ H="""-- Copyright 2026 Anthropic PBC
 -- What each instruction that the emitter gives for an integer operation does.
 
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
-from Arm64Ops.Run use jump, put, run_word, set_flags, skip, x
+from Arm64Ops.Counts use leading, mirrored
+from Arm64Ops.Run use jump, put, put_v, run_word, set_flags, skip, x
+from RattleArm64.Simd use
+    fcvtzs, fcvtzu, fp_abs, fp_add, fp_cmp, fp_cvt, fp_div, fp_maxnm, fp_minnm, fp_mul, fp_neg, fp_rint,
+    fp_sqrt, fp_sub, scvtf, ucvtf
 from RattleArm64.Step use Registers
 from RattleArm64.Words use
-    Condition, add_with_carry, al, cc, cond_holds, cs, eq, ge, gt, hi, le, ls, lt, mi, msub_op, ne, nv, pl,
-    sbfm_op, sdiv_op, shift_asr, shift_lsl, shift_lsr, shift_ror, sign_extend, smulh_op, sub_with_borrow, trunc, ubfm_op,
+    Condition, add_with_carry, al, cc, clz_op, cond_holds, cs, eq, ge, gt, hi, le, ls, lt, mi, msub_op, ne,
+    nv, pl, rbit_op, rev16_op, rev32_op, rev64_op, sbfm_op, sdiv_op, shift_asr, shift_lsl, shift_lsr, shift_ror, sign_extend, smulh_op, sub_with_borrow, trunc, ubfm_op,
     udiv_op, umulh_op, vc, vs
 from RattleFunction.Processor use Cpu, Rights
+from RattleIeee.Arithmetic use ties_away, ties_even, toward_negative, toward_positive, toward_zero
+from RattleIeee.Float use binary32, binary64
 from native.Bits use bit_or_comm, mul-two-pow-bit_or, zero-bit_or
 from native.Bool use eqb
 from std.Bool use cond, false, not, true
@@ -45,7 +51,14 @@ def instruction_proof(k,w):
     if k=="mvn": return f"grind_qf (zero-bit_or (2 ^ 64 - 1 - x cpu {f(w,16,5)} % 2 ^ 64))"
     if k=="sxt":
         b=f(w,10,6)+1; return f"grind_qf (high_ones_{b} (x cpu {n} % 2 ^ {b}) omega)"
+    if k == "fmov_to_x" and f(w,22,1) == 0: return "grind_qf"
+    if k in BY_MODEL or k.startswith("fp_"): return "refl"
     return "grind_qf"
+
+UNFOLDS = {"clz": "unfolding leading\n", "rbit": "unfolding mirrored\n"}
+
+# What these compute is written as the model writes it.
+BY_MODEL = set("rbit clz rev64 fmov_to_v fmov_to_x scvtf ucvtf fcvtzs fcvtzu fcmp fabs fneg fsqrt fcvt frint".split())
 
 # The language gives `shl` and `shr` no saturating form, and the backend gets `div:saturating` wrong
 # at MIN / -1, which no source program can ask for.
@@ -61,7 +74,7 @@ def write_instructions(words):
             continue  # part of the jump to the panic routine
         out.append(
             f"-- {k}\npub does_{w:08x} : (r : Rights) (cpu : Cpu Registers)\n"
-            f"    → run_word r 0x{w:08x} cpu ≡ some ({v})\ndoes_{w:08x} r cpu = {instruction_proof(k, w)}\n"
+            f"    → run_word r 0x{w:08x} cpu ≡ some ({v})\n{UNFOLDS.get(k, '')}does_{w:08x} r cpu = {instruction_proof(k, w)}\n"
         )
     Path("src/Instructions.antt").write_text("\n".join(out))
 
@@ -69,33 +82,94 @@ def write_instructions(words):
 BITS={t:int(t[1:]) for t in "u8 u16 u32 u64 i8 i16 i32 i64".split()}
 KIND={"add":("sum_bits","◌+ℤ◌","+ℤ"),"sub":("difference_bits","◌-ℤ◌","-ℤ"),"mul":("product_bits","◌*ℤ◌","*ℤ")}
 
-def emit(ws,decide,final,i=0,tags=()):
+def leaves(value,i):
+    s=f"    arrived (record {{\n      in_x0 = {value};\n      untouched = λ i other. grind_qf;\n      next = p{i};\n"
+    for k in "memory sp v fpcr fpsr tpidrro exclusive".split(): s+=f"      same_{k} = refl;\n"
+    return s+"    })"
+def done(vectors):
+    def tail(value,i):
+        s=f"    arrived (record {{\n      result = {value};\n      untouched = λ i other. grind_qf only other;\n"
+        s+=f"      untouched_v = λ i other. {'grind_qf only other' if vectors else 'refl'};\n      next = p{i};\n"
+        for k in "memory sp fpcr fpsr tpidrro exclusive".split(): s+=f"      same_{k} = refl;\n"
+        return s+"    })"
+    return tail
+def emit(ws,decide,final,i=0,tags=(),tail=leaves):
     """The rest of a proof, from the state before instruction i, which is called c<i>."""
     c=f"c{i}" if i else "cpu"
     if i==len(ws):
-        ex,val=final(tags) if tags else final
+        ex,val=final(tags) if callable(final) else final
         s="".join(f"    {e}\n" for e in ex)
-        s+=f"    arrived (record {{\n      in_x0 = {val};\n      untouched = λ i other. grind_qf;\n      next = p{i};\n"
-        for k in "memory sp v fpcr fpsr tpidrro exclusive".split(): s+=f"      same_{k} = refl;\n"
-        return s+"    })"
+        return s+tail(val,i)
     w=ws[i]; k,v=desc(w); head=f"(fetch_at code {i} 0x{w:08x} refl p{i}) refl"
     def go(j,nxt,ran,t):
         return (f"    let c{j} = {nxt} in\n    let p{j} : c{j}.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * {j}) = omega only p{i} in\n"
-                f"    step 0x{w:08x} c{j} {head} {ran} (\n"+emit(ws,decide,final,j,t)+")")
-    if k in("cb","bcond"):
-        flag=re.match(r"jump (\(.*\)) (\d+) cpu$",v); test,off=flag.group(1),int(flag.group(2)); test=re.sub(r"\bcpu\b",c,test)
+                f"    step 0x{w:08x} c{j} {head} {ran} (\n"+emit(ws,decide,final,j,t,tail)+")")
+    if k in("cb","bcond","b"):
+        flag=re.match(r"jump (\(.*\)|true) (\d+) cpu$",v); test,off=flag.group(1),int(flag.group(2)); test=re.sub(r"\bcpu\b",c,test)
         def arm(t,e,tg):
-            return go(i+off if t else i+1,f"jump {str(t).lower()} {off} {c}",f"(does_{w:08x} rights {c} ∙ ap (λ t. some (jump t {off} {c})) {e})",tg)
+            return go(i+(off if off<2**63 else off-2**64) if t else i+1,f"jump {str(t).lower()} {off} {c}",f"(does_{w:08x} rights {c} ∙ ap (λ t. some (jump t {off} {c})) {e})",tg)
+        if k=="b": return go(i+off,f"jump true {off} {c}",f"(does_{w:08x} rights {c})",tags)
         d=decide(i,c)
         pre="".join(f"    {e}\n" for e in d[0])
-        if d[1]=="split": return pre+f"    by_cases {test} (λ taken.\n{arm(True,'taken',tags+(True,))}) (λ taken.\n{arm(False,'taken',tags+(False,))})"
+        if d[1]=="split":
+            n=d[2] if len(d)>2 else "taken"
+            return pre+f"    by_cases {test} (λ {n}.\n{arm(True,n,tags+(True,))}) (λ {n}.\n{arm(False,n,tags+(False,))})"
         return pre+arm(True,d[1],tags)
     return go(i+1,re.sub(r"\bcpu\b",c,v),f"(does_{w:08x} rights {c})",tags)
-def proof(ws,value,extra=(),decide=None):
+def proof(ws,value,extra=(),decide=None,tail=leaves):
     final=value if callable(value) else (tuple(extra),value)
-    return "    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in\n"+emit(ws,decide,final)
+    return "    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in\n"+emit(ws,decide,final,tail=tail)
 
-def write_operations(W):
+HAND = "Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing Instructions".split()
+
+
+def write_module(name, doc, bodies, pre="", uses=()):
+    """A generated module, with the `use` lines that its text needs."""
+    body = pre + "\n".join(bodies)
+    toks = set(re.findall(r"[^\s(){}\[\],;]+", body))
+    toks |= {part for t in toks for part in t.split(".")}
+    names = {k: v.split() for k, v in NAMES.items()}
+    for m in HAND:
+        names["Arm64Ops." + m] = re.findall(r"^ *(?:abbrev |unfoldable )?pub ([^\s:]+) :", open(f"src/{m}.antt").read(), re.M)
+    lines = []
+    for module, all_names in sorted(names.items()):
+        used = [n for n in all_names if n in toks or ("◌" in n and n.strip("◌") in toks and n != "◌∷◌")]
+        if module == "std.List":
+            used = ["[]", "◌∷◌"]
+        if used:
+            lines.append(f"from {module} use {', '.join(used)}")
+    for u in uses:
+        lines.append(f"use {u}")
+    Path(f"src/{name}.antt").write_text(
+        "-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n"
+        f"-- {doc}\n-- Written by `extract/extract.py` from the words that the emitter gave.\n\n"
+        + "\n".join(lines) + "\n\n" + body
+    )
+
+
+NAMES = {
+    "Prim.Native.Nat": "bit_and bit_or bit_xor ℕ ◌%◌ ◌*◌ ◌+◌ ◌-◌ ◌/◌ ◌<◌ ◌^◌",
+    "Arm64Ops.Run": "jump put put_v set_flags skip x",
+    "Arm64Ops.Spec": "Correct arrived by_cases encoded fetch_at step",
+    "Arm64Ops.Results": "CorrectBool CorrectFromBool CorrectUnary",
+    "Arm64Ops.Values": "encoded-strict encoded-wrapping encoded_some to_bits-from_bits to_bits-lt",
+    "RattleArm64.Words": "add_with_carry al cc clz_op cond_holds cs eq ge gt hi le ls lt mi msub_op ne nv pl rbit_op rev16_op rev32_op rev64_op sbfm_op sdiv_op shift_asr shift_lsl shift_lsr shift_ror sign_extend smulh_op sub_with_borrow trunc ubfm_op udiv_op umulh_op vc vs",
+    "RattleIntegers.Integer": "eqb_ℤ floor_div leb_ℤ ltb_ℤ magnitude modulo neg_ℤ negsuc pos ℤ ◌*ℤ◌ ◌+ℤ◌ ◌-ℤ◌ ◌/ℤ◌ ◌%ℤ◌",
+    "RattleIntegers.Proofs.Modulo": "modulo-lt modulo-neg",
+    "RattleLanguage.Bits": "bytes_swapped",
+    "RattleLanguage.Operators": "bool_binary cast_value clamp saturated_value truncated_value unary_value",
+    "RattleLanguage.Syntax": "IntTy i128 i16 i32 i64 i8 saturating strict u128 u16 u32 u64 u8 wrapping",
+    "RattleLanguage.Value": "bool fits int to_bits",
+    "std.Bool": "cond false not true xor",
+    "std.List": "[] ◌∷◌",
+    "std.Option": "some",
+    "native.Bits": "bit_and-mod-two-pow bit_or-lt-two-pow bit_or-mod-two-pow bit_xor-mod-two-pow",
+    "native.Bool": "eqb",
+    "std.Path": "ap ap₂ refl sym ◌∙◌ ◌≡◌",
+}
+
+
+def write_operations(W, others):
     def opname(k):
         if ":" in k: o,m=k.split(":"); return f"(S.{o} {m})"
         return f"S.{k}"
@@ -279,7 +353,7 @@ def write_operations(W):
     def names_in(body):
         toks=set(re.findall(r"[^\s(){}\[\],;]+",body)); out=[]
         for f_,pre in (("src/Facts.antt","Arm64Ops.Facts"),("src/Wide.antt","Arm64Ops.Wide"),("src/High.antt","Arm64Ops.High"),("src/Rotate.antt","Arm64Ops.Rotate"),("src/Order.antt","Arm64Ops.Order"),("src/Instructions.antt","Arm64Ops.Instructions")):
-            NAMES[pre]=" ".join(re.findall(r"^ *(?:abbrev )?pub ([^\s:]+) :",open(f_).read(),re.M))
+            NAMES[pre]=" ".join(re.findall(r"^ *(?:abbrev |unfoldable )?pub ([^\s:]+) :",open(f_).read(),re.M))
         for mod_,ns in sorted(NAMES.items()):
             u=[n for n in ns.split() if (n in toks) or ("◌" in n and n.strip("◌") in toks and not(n=="◌∷◌"))]
             if mod_=="std.List": u=["[]","◌∷◌"]
@@ -288,6 +362,6 @@ def write_operations(W):
     for g,bs in G.items():
         body=PRE.get(g,"")+"\n".join(bs)
         open(f"src/{g}.antt","w").write(f"-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- {DOC[g]}\n-- Written by `extract/extract.py` from the words that the emitter gave.\n\n{names_in(body)}\n{body}")
-    lib="Run Instructions Spec Values Order Bitwise Choice Facts Wide High Rotate".split()+list(G)
-    open("src/Lib.antt","w").write("-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- The ARM64 backend's integer operations, proved against the language's semantics.\n\n"+"".join(f"pub mod {m}\n" for m in lib))
+    lib="Run Counts Bytes Instructions Spec Results Values Order Bitwise Choice Facts Wide High Rotate OneOperand Narrowing".split()+list(G)+others
+    open("src/Lib.antt","w").write("-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- The ARM64 backend's scalar operations, proved against the language's semantics.\n\n"+"".join(f"pub mod {m}\n" for m in lib))
 

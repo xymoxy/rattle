@@ -3,8 +3,10 @@
   "mounts": {
     "RattleArm64": "../../refinement/arm64",
     "RattleFunction": "../../refinement/function",
+    "RattleIeee": "../../../../logic/semantics/ieee",
     "RattleIntegers": "../../../../logic/semantics/integers",
     "RattleLanguage": "../../../../logic/semantics/language",
+    "RattleLemmas": "../../../lemmas",
     "native": "../../../../antt/lib/native",
     "std": "../../../../antt/lib"
   },

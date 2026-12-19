@@ -1,0 +1,76 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The last steps of the proofs about casts between integers.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌
+from Arm64Ops.Results use CorrectUnary
+from RattleIntegers.Integer use modulo, negsuc, pos, ℤ
+from RattleLanguage.Operators use cast_value, truncated_value, wrap
+from RattleLanguage.Options use only_if
+from RattleLanguage.Proofs.Value use from_bits-to_bits
+from RattleLanguage.Syntax use IntTy
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value, fits, int
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Option use none-ne-some, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub by_sign : {X : Type 0} (a : ℤ)
+    → ((n : ℕ) → a ≡ pos n → X)
+    → ((n : ℕ) → a ≡ negsuc n → X)
+    → X
+by_sign (pos n) if_pos if_neg = if_pos n refl
+by_sign (negsuc n) if_pos if_neg = if_neg n refl
+
+-- A cast that may not change the number gives what the one that keeps the low bits gives.
+pub plain : (from to : IntTy) (words : List ℕ)
+    → CorrectUnary (λ ty a. truncated_value (S.Ty.int to) (int ty a)) from words
+    → CorrectUnary (λ ty a. cast_value (S.Ty.int to) (int ty a)) from words
+plain from to words right a v fit gives = right a v fit (go (fits to a) refl gives)
+  where
+    go : (c : Bool) → fits to a ≡ c → only_if c (int to a) ≡ some v → some (int to (wrap to a)) ≡ some v
+    go true is same = ap (λ n. some (int to n)) (from_bits-to_bits to a is) ∙ same
+    go false is never = absurd (none-ne-some v never)
+
+pub narrow_8_8 : (a : ℤ) → modulo a (2 ^ 8) % 2 ^ 8 ≡ modulo a (2 ^ 8)
+narrow_8_8 (pos a) = omega
+narrow_8_8 (negsuc a) = omega
+
+pub narrow_16_8 : (a : ℤ) → modulo a (2 ^ 16) % 2 ^ 8 ≡ modulo a (2 ^ 8)
+narrow_16_8 (pos a) = omega
+narrow_16_8 (negsuc a) = omega
+
+pub narrow_16_16 : (a : ℤ) → modulo a (2 ^ 16) % 2 ^ 16 ≡ modulo a (2 ^ 16)
+narrow_16_16 (pos a) = omega
+narrow_16_16 (negsuc a) = omega
+
+pub narrow_32_8 : (a : ℤ) → modulo a (2 ^ 32) % 2 ^ 8 ≡ modulo a (2 ^ 8)
+narrow_32_8 (pos a) = omega
+narrow_32_8 (negsuc a) = omega
+
+pub narrow_32_16 : (a : ℤ) → modulo a (2 ^ 32) % 2 ^ 16 ≡ modulo a (2 ^ 16)
+narrow_32_16 (pos a) = omega
+narrow_32_16 (negsuc a) = omega
+
+pub narrow_32_32 : (a : ℤ) → modulo a (2 ^ 32) % 2 ^ 32 ≡ modulo a (2 ^ 32)
+narrow_32_32 (pos a) = omega
+narrow_32_32 (negsuc a) = omega
+
+pub narrow_64_8 : (a : ℤ) → modulo a (2 ^ 64) % 2 ^ 8 ≡ modulo a (2 ^ 8)
+narrow_64_8 (pos a) = omega
+narrow_64_8 (negsuc a) = omega
+
+pub narrow_64_16 : (a : ℤ) → modulo a (2 ^ 64) % 2 ^ 16 ≡ modulo a (2 ^ 16)
+narrow_64_16 (pos a) = omega
+narrow_64_16 (negsuc a) = omega
+
+pub narrow_64_32 : (a : ℤ) → modulo a (2 ^ 64) % 2 ^ 32 ≡ modulo a (2 ^ 32)
+narrow_64_32 (pos a) = omega
+narrow_64_32 (negsuc a) = omega
+
+pub narrow_64_64 : (a : ℤ) → modulo a (2 ^ 64) % 2 ^ 64 ≡ modulo a (2 ^ 64)
+narrow_64_64 (pos a) = omega
+narrow_64_64 (negsuc a) = omega
+

@@ -29,6 +29,15 @@ put rd value cpu = record cpu {
   };
 }
 
+-- The processor after an instruction that writes `value` to V`rd`, of which it clears the rest.
+abbrev pub put_v : (rd value : ℕ) → Cpu Registers → Cpu Registers
+put_v rd value cpu = record cpu {
+  registers = record cpu.registers {
+    pc = trunc 64 (cpu.registers.pc + 4);
+    v = λ i. cond (eqb i rd) (value % 2 ^ 128) (cpu.registers.v i);
+  };
+}
+
 abbrev pub x : Cpu Registers → ℕ → ℕ
 x cpu i = cpu.registers.x i
 

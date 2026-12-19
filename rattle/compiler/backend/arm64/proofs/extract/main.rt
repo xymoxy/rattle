@@ -1,7 +1,7 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Runs the ARM64 backend's own emitter on every integer operation and prints the words it gives.
+//! Runs the ARM64 backend's own emitters on every scalar operation and prints the words they give.
 //! `arm64.rt`, `buf.rt` and `ops.rt` are the backend's files, unchanged: see `extract.py`.
 
 #![targets("x86_64-linux")]
@@ -11,31 +11,154 @@ mod buf;
 mod ops;
 mod runtime;
 
+use crate::arm64::Width;
 use crate::buf::CodeBuf;
-use mir::{BinaryOp, IntTy, Mode, Ty};
+use mir::{BinaryOp, Format, IntTy, Mode, Rounding, Ty, UnaryOp, WideOp};
+
+fn print(name: &str, type_name: &str, mut b: CodeBuf) {
+    b.resolve_labels();
+    let mut line = String::new();
+    for word in b.words.iter() {
+        line.push(' ');
+        line.push_str(&word.to_string());
+    }
+    println!("{} {} {}{}", name, type_name, b.fixups.len(), line);
+}
+
+const INTEGERS: [(&str, IntTy); 8] = [
+    ("u8", IntTy::U8),
+    ("u16", IntTy::U16),
+    ("u32", IntTy::U32),
+    ("u64", IntTy::U64),
+    ("i8", IntTy::I8),
+    ("i16", IntTy::I16),
+    ("i32", IntTy::I32),
+    ("i64", IntTy::I64),
+];
+
+const FLOATS: [(&str, Format); 2] = [("f32", Format::Binary32), ("f64", Format::Binary64)];
+
+fn show_unary(name: &str, op: UnaryOp) {
+    for (type_name, ty) in INTEGERS {
+        let mut b = CodeBuf::new();
+        ops::emit_unary_scalar(&mut b, op, Ty::Int(ty));
+        print(name, type_name, b);
+    }
+    for (type_name, signed) in [("u128", false), ("i128", true)] {
+        let mut b = CodeBuf::new();
+        ops::emit_unary_128(&mut b, op, signed);
+        print(name, type_name, b);
+    }
+}
+
+fn show_128(name: &str, op: BinaryOp) {
+    for (type_name, signed) in [("u128", false), ("i128", true)] {
+        let mut b = CodeBuf::new();
+        ops::emit_binary_128(&mut b, op, signed);
+        print(name, type_name, b);
+    }
+}
+
+fn show_wide(name: &str, op: WideOp) {
+    for (type_name, ty) in INTEGERS {
+        let mut b = CodeBuf::new();
+        ops::emit_wide_scalar(&mut b, op, ty);
+        print(name, type_name, b);
+    }
+}
+
+fn show_unary_float(name: &str, op: UnaryOp) {
+    for (type_name, format) in FLOATS {
+        let mut b = CodeBuf::new();
+        ops::emit_unary_scalar(&mut b, op, Ty::Float(format));
+        print(name, type_name, b);
+    }
+}
+
+fn show_float(name: &str, op: BinaryOp) {
+    for (type_name, format) in FLOATS {
+        let mut b = CodeBuf::new();
+        ops::emit_binary_scalar(&mut b, op, Ty::Float(format));
+        print(name, type_name, b);
+    }
+}
+
+fn show_cast(from_name: &str, from: Ty, to_name: &str, to: Ty) {
+    for (name, saturating) in [("cast", false), ("saturating_cast", true)] {
+        let mut b = CodeBuf::new();
+        ops::emit_cast_scalar(&mut b, from, to, saturating);
+        print(name, &format!("{}_{}", from_name, to_name), b);
+    }
+}
+
+fn show_casts() {
+    for (from_name, from) in INTEGERS {
+        for (to_name, to) in INTEGERS {
+            show_cast(from_name, Ty::Int(from), to_name, Ty::Int(to));
+        }
+        for (to_name, to) in FLOATS {
+            show_cast(from_name, Ty::Int(from), to_name, Ty::Float(to));
+        }
+    }
+    for (from_name, from) in FLOATS {
+        for (to_name, to) in INTEGERS {
+            show_cast(from_name, Ty::Float(from), to_name, Ty::Int(to));
+        }
+        for (to_name, to) in FLOATS {
+            show_cast(from_name, Ty::Float(from), to_name, Ty::Float(to));
+        }
+    }
+    for (to_name, to) in INTEGERS {
+        show_cast("bool", Ty::Bool, to_name, Ty::Int(to));
+    }
+}
+
+fn show_atomics() {
+    let widths = [("a8", Width::B8), ("a16", Width::B16), ("a32", Width::B32), ("a64", Width::B64)];
+    for (width_name, width) in widths {
+        let mut b = CodeBuf::new();
+        ops::emit_atomic_load(&mut b, width);
+        print("atomic_load", width_name, b);
+        let mut b = CodeBuf::new();
+        ops::emit_atomic_store(&mut b, width);
+        print("atomic_store", width_name, b);
+        for (way, armv80) in [("lse", false), ("llsc", true)] {
+            let mut b = CodeBuf::new();
+            ops::emit_atomic_swap(&mut b, width, armv80);
+            print(&format!("atomic_swap:{}", way), width_name, b);
+            let mut b = CodeBuf::new();
+            ops::emit_atomic_cas(&mut b, width, armv80);
+            print(&format!("atomic_cas:{}", way), width_name, b);
+        }
+    }
+    let operators = [
+        ("add", BinaryOp::Add(Mode::Wrapping)),
+        ("sub", BinaryOp::Sub(Mode::Wrapping)),
+        ("and", BinaryOp::BitAnd),
+        ("or", BinaryOp::BitOr),
+        ("xor", BinaryOp::BitXor),
+        ("nand", BinaryOp::BitNand),
+        ("min", BinaryOp::Min(Mode::Strict)),
+        ("max", BinaryOp::Max(Mode::Strict)),
+    ];
+    for (name, op) in operators {
+        for (type_name, ty) in INTEGERS {
+            for (way, armv80) in [("lse", false), ("llsc", true)] {
+                let mut b = CodeBuf::new();
+                ops::emit_atomic_fetch(&mut b, op, ty, armv80);
+                print(&format!("atomic_fetch_{}:{}", name, way), type_name, b);
+            }
+        }
+    }
+}
 
 fn show(name: &str, op: BinaryOp) {
-    let types = [
-        ("u8", IntTy::U8),
-        ("u16", IntTy::U16),
-        ("u32", IntTy::U32),
-        ("u64", IntTy::U64),
-        ("i8", IntTy::I8),
-        ("i16", IntTy::I16),
-        ("i32", IntTy::I32),
-        ("i64", IntTy::I64),
-    ];
-    for (type_name, ty) in types {
+    for (type_name, ty) in INTEGERS {
         let mut b = CodeBuf::new();
         ops::emit_binary_scalar(&mut b, op, Ty::Int(ty));
-        b.resolve_labels();
-        let mut line = String::new();
-        for word in b.words.iter() {
-            line.push(' ');
-            line.push_str(&word.to_string());
-        }
-        println!("{} {} {}{}", name, type_name, b.fixups.len(), line);
+        print(name, type_name, b);
     }
+    show_128(name, op);
 }
 
 fn main() {
@@ -68,4 +191,76 @@ fn main() {
     show("gt", BinaryOp::Gt);
     show("ge", BinaryOp::Ge);
     show("three_way", BinaryOp::ThreeWay);
+
+    for (mode_name, mode) in modes {
+        show_unary(&format!("abs:{}", mode_name), UnaryOp::Abs(mode));
+    }
+    show_unary("neg", UnaryOp::Neg);
+    show_unary("not", UnaryOp::Not);
+    show_unary("leading_zeros", UnaryOp::LeadingZeros);
+    show_unary("trailing_zeros", UnaryOp::TrailingZeros);
+    show_unary("count_ones", UnaryOp::CountOnes);
+    show_unary("swap_bytes", UnaryOp::SwapBytes);
+    show_unary("reverse_bits", UnaryOp::ReverseBits);
+    let mut b = CodeBuf::new();
+    ops::emit_unary_scalar(&mut b, UnaryOp::Not, Ty::Bool);
+    print("not", "bool", b);
+    let bools = [
+        ("bit_and", BinaryOp::BitAnd),
+        ("bit_or", BinaryOp::BitOr),
+        ("bit_xor", BinaryOp::BitXor),
+        ("bit_nand", BinaryOp::BitNand),
+        ("eq", BinaryOp::Eq),
+        ("ne", BinaryOp::Ne),
+        ("lt", BinaryOp::Lt),
+        ("le", BinaryOp::Le),
+        ("gt", BinaryOp::Gt),
+        ("ge", BinaryOp::Ge),
+    ];
+    for (name, op) in bools {
+        let mut b = CodeBuf::new();
+        ops::emit_binary_scalar(&mut b, op, Ty::Bool);
+        print(name, "bool", b);
+    }
+
+    show_wide("overflowing_add", WideOp::OverflowingAdd);
+    show_wide("overflowing_sub", WideOp::OverflowingSub);
+    show_wide("overflowing_mul", WideOp::OverflowingMul);
+    show_wide("widening_mul", WideOp::WideningMul);
+    show_wide("widening_carryless_mul", WideOp::WideningCarrylessMul);
+
+    show_unary_float("neg", UnaryOp::Neg);
+    show_unary_float("abs:strict", UnaryOp::Abs(Mode::Strict));
+    show_unary_float("sqrt:strict", UnaryOp::Sqrt(Mode::Strict));
+    show_unary_float("is_nan", UnaryOp::IsNan);
+    show_unary_float("canonical", UnaryOp::Canonical);
+    let ways = [
+        ("toward_zero", Rounding::TowardZero),
+        ("toward_negative", Rounding::TowardNegative),
+        ("toward_positive", Rounding::TowardPositive),
+        ("ties_away", Rounding::TiesAway),
+        ("ties_even", Rounding::TiesEven),
+    ];
+    for (way_name, way) in ways {
+        show_unary_float(&format!("to_whole:{}", way_name), UnaryOp::ToWhole(Mode::Strict, way));
+    }
+    show_float("add:strict", BinaryOp::Add(Mode::Strict));
+    show_float("sub:strict", BinaryOp::Sub(Mode::Strict));
+    show_float("mul:strict", BinaryOp::Mul(Mode::Strict));
+    show_float("div:strict", BinaryOp::Div(Mode::Strict));
+    show_float("rem:strict", BinaryOp::Rem(Mode::Strict));
+    show_float("min:strict", BinaryOp::Min(Mode::Strict));
+    show_float("max:strict", BinaryOp::Max(Mode::Strict));
+    show_float("minimum:strict", BinaryOp::Minimum(Mode::Strict));
+    show_float("maximum:strict", BinaryOp::Maximum(Mode::Strict));
+    show_float("copy_sign", BinaryOp::CopySign);
+    show_float("eq", BinaryOp::Eq);
+    show_float("ne", BinaryOp::Ne);
+    show_float("lt", BinaryOp::Lt);
+    show_float("le", BinaryOp::Le);
+    show_float("gt", BinaryOp::Gt);
+    show_float("ge", BinaryOp::Ge);
+
+    show_casts();
+    show_atomics();
 }

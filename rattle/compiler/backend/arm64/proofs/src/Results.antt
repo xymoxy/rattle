@@ -1,0 +1,80 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What it means that a list of machine words is right, for the operations that `Spec` leaves out:
+-- those with one operand, with two results, on 128 bits, on floats, and the casts.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Run use x
+from Arm64Ops.Spec use Holds, Loaded, Reaches, encoded, is_scratch
+from RattleArm64.Step use Registers
+from RattleArm64.Words use trunc
+from RattleFunction.Processor use Cpu, Image, Rights
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Syntax use IntTy
+from RattleLanguage.Value use Value, fits
+from native.Bool use leb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Option use Option, some
+from std.Path use ◌≡◌
+
+-- The 128-bit operations overwrite X5, X6 and X7 too.
+abbrev pub is_wide_scratch : ℕ → Bool
+is_wide_scratch i = leb i 7 || (leb 9 i && leb i 14)
+
+-- What `after` has to be, `count` instructions after `before`. Only the flags are left out, and the
+-- first `vectors` of the V registers.
+pub record Done (count : ℕ) (is_free : ℕ → Bool) (vectors : ℕ) (Result : Cpu Registers → Type 0)
+    (before after : Cpu Registers) : Type 0 where
+  pub result : Result after
+  pub untouched : (i : ℕ) → is_free i ≡ false → x after i ≡ x before i
+  pub untouched_v : (i : ℕ) → vectors ≤ i → after.registers.v i ≡ before.registers.v i
+  pub next : after.registers.pc ≡ trunc 64 (before.registers.pc + 4 * count)
+  pub same_memory : after.bytes ≡ before.bytes
+  pub same_sp : after.registers.sp ≡ before.registers.sp
+  pub same_fpcr : after.registers.fpcr ≡ before.registers.fpcr
+  pub same_fpsr : after.registers.fpsr ≡ before.registers.fpsr
+  pub same_tpidrro : after.registers.tpidrro ≡ before.registers.tpidrro
+  pub same_exclusive : after.registers.exclusive ≡ before.registers.exclusive
+
+-- Wherever the words are loaded, every run that starts with `Operands` gets to the end of the words
+-- with `Result`, and touches no memory.
+abbrev pub Computes : (words : List ℕ) (is_free : ℕ → Bool) (vectors : ℕ)
+    (Operands Result : Cpu Registers → Type 0)
+    → Type 0
+Computes words is_free vectors Operands Result =
+    (image : Image) (rights : Rights) (cpu : Cpu Registers)
+    → cpu.registers.pc < 2 ^ 64
+    → Loaded image cpu.registers.pc words
+    → Operands cpu
+    → Reaches image rights (Done (length words) is_free vectors Result cpu) cpu
+
+-- One integer operand in X0, and the result as the whole of X0.
+abbrev pub CorrectUnary : (IntTy → ℤ → Option Value) → IntTy → List ℕ → Type 0
+CorrectUnary op ty words =
+    (a : ℤ) (v : Value)
+    → fits ty a ≡ true
+    → op ty a ≡ some v
+    → Computes words is_scratch 0 (λ cpu. Holds ty (x cpu 0) a)
+        (λ after. x after 0 % 2 ^ 64 ≡ encoded v)
+
+-- A `bool` is read from a register's low byte, and a result is stored from there.
+abbrev pub IsBool : ℕ → Bool → Type 0
+IsBool register b = register % 2 ^ 8 ≡ cond b 1 0
+
+-- Two `bool` operands, in X0 and X1.
+abbrev pub CorrectBool : (Bool → Bool → Option Bool) → List ℕ → Type 0
+CorrectBool op words =
+    (a b c : Bool)
+    → op a b ≡ some c
+    → Computes words is_scratch 0 (λ cpu. IsBool (x cpu 0) a × IsBool (x cpu 1) b)
+        (λ after. IsBool (x after 0) c)
+
+abbrev pub CorrectFromBool : (Bool → Option Value) → List ℕ → Type 0
+CorrectFromBool op words =
+    (a : Bool) (v : Value)
+    → op a ≡ some v
+    → Computes words is_scratch 0 (λ cpu. IsBool (x cpu 0) a)
+        (λ after. x after 0 % 2 ^ 64 ≡ encoded v)

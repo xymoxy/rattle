@@ -1,0 +1,250 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `clz` and `rbit`, against the language's counts and moves of single places.
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleArm64.Words use clz_op, rbit_op
+from RattleLanguage.Bits use bit_at, bits_reversed, count_places, sum_places
+from RattleLemmas.Proofs.Numbers use div-two-pow-suc, mod-two-pow-suc
+from native.Bits use
+    digit_laws, eq_of_test_bit-eq, test_bit, test_bit-suc, test_bit-zero, two-pow-pos
+from native.Bool use eqb, leb
+from native.Nat use div-eq_of_lt, mul_assoc, pow-add, pow-suc
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- The model's loops, with their width as an argument.
+unfoldable pub leading : (left v : ℕ) → ℕ
+leading zero _ = 0
+leading (suc left) v = cond (leb (2 ^ left) v) 0 (suc (leading left v))
+
+unfoldable pub mirrored : (left v acc : ℕ) → ℕ
+mirrored zero _ acc = acc
+mirrored (suc left) v acc = mirrored left (v / 2) (2 * acc + v % 2)
+
+pub clz_is : (v : ℕ) → clz_op 64 v ≡ leading 64 (v % 2 ^ 64)
+unfolding leading
+clz_is v = refl
+
+pub rbit_is : (v : ℕ) → rbit_op 64 v ≡ mirrored 64 (v % 2 ^ 64) 0
+unfolding mirrored
+rbit_is v = refl
+
+-- ---- Leading zeros
+
+abbrev pub is_above : (v place : ℕ) → Bool
+is_above v place = eqb (v / 2 ^ place) 0
+
+some_times : (q unit v : ℕ) → unit ≤ v → v < q * unit + unit → eqb q 0 ≡ false
+some_times zero _ _ large small = absurd (omega only (large, small))
+some_times (suc q) _ _ _ _ = grind
+
+not_above : (k v : ℕ) → 2 ^ k ≤ v → is_above v k ≡ false
+not_above k v large = some_times (v / 2 ^ k) (2 ^ k) v large (native.Nat.lt-div-mul-add (two-pow-pos k))
+
+above : (k v : ℕ) → v < 2 ^ k → is_above v k ≡ true
+above k v small = rw (div-eq_of_lt small) refl
+
+never_above : (count v : ℕ) → 2 ^ count ≤ v → count_places count (is_above v) ≡ 0
+never_above zero v large = refl
+never_above (suc count) v large =
+    let half : 2 ^ count ≤ v = omega only (pow-suc 2 count, large) in
+    rw (not_above count v half, never_above count v half) refl
+
+pub leading_places : (count v : ℕ) → v < 2 ^ count → leading count v ≡ count_places count (is_above v)
+unfolding leading
+leading_places zero v small = refl
+leading_places (suc count) v small = go (leb (2 ^ count) v) refl (leading_places count v)
+  where
+    go : (c : Bool) → leb (2 ^ count) v ≡ c
+        → (v < 2 ^ count → leading count v ≡ count_places count (is_above v))
+        → cond c 0 (suc (leading count v)) ≡ count_places (suc count) (is_above v)
+    go true is _ =
+        let large : 2 ^ count ≤ v = grind only is in
+        sym (rw (not_above count v large, never_above count v large) refl)
+    go false is rest =
+        let below : v < 2 ^ count = grind only is in rw (above count v below, rest below) (omega only)
+
+moved_test : (k more v : ℕ) → leb (2 ^ (k + more)) (v * 2 ^ more) ≡ leb (2 ^ k) v
+moved_test k more v = rw (pow-add 2 k more) (grind only (two-pow-pos more,
+  native.Nat.mul-le-mul_right {m = 2 ^ k} {n = v} (2 ^ more),
+  native.Nat.le_of_mul-le-mul_right {m = 2 ^ k} {n = v} {k = 2 ^ more}))
+
+-- A number shifted to the top of a word has as many zeros above it.
+pub leading_moved : (count more v : ℕ) → 0 < v → v < 2 ^ count
+    → leading (count + more) (v * 2 ^ more) ≡ leading count v
+unfolding leading
+leading_moved zero more v some_ small = absurd (omega only (some_, small))
+leading_moved (suc count) more v some_ small =
+    ap (λ n. leading n (v * 2 ^ more)) {x = suc count + more} {y = suc (count + more)} omega
+    ∙ ap (λ c. cond c 0 (suc (leading (count + more) (v * 2 ^ more)))) (moved_test count more v)
+    ∙ go (leb (2 ^ count) v) refl (leading_moved count more v some_)
+  where
+    go : (c : Bool) → leb (2 ^ count) v ≡ c
+        → (v < 2 ^ count → leading (count + more) (v * 2 ^ more) ≡ leading count v)
+        → cond c 0 (suc (leading (count + more) (v * 2 ^ more))) ≡ cond c 0 (suc (leading count v))
+    go true is _ = refl
+    go false is rest = ap suc (rest (grind only is))
+
+pub leading_zero : (count : ℕ) → leading count 0 ≡ count
+unfolding leading
+leading_zero zero = refl
+leading_zero (suc count) =
+    let below : leb (2 ^ count) 0 ≡ false = grind only (two-pow-pos count) in
+    rw (below, leading_zero count) refl
+
+-- ---- Mirroring
+
+pub mirrored_apart : (left v acc : ℕ) → mirrored left v acc ≡ acc * 2 ^ left + mirrored left v 0
+unfolding mirrored
+mirrored_apart zero v acc = omega
+mirrored_apart (suc left) v acc =
+    mirrored_apart left (v / 2) (2 * acc + v % 2)
+    ∙ omega only (mirrored_apart left (v / 2) (2 * 0 + v % 2), pow-suc 2 left,
+        mul_assoc acc 2 (2 ^ left), native.Nat.add-mul (2 * acc) (v % 2) (2 ^ left),
+        native.Nat.add-mul (2 * 0) (v % 2) (2 ^ left))
+
+pub mirrored_step : (left v : ℕ)
+    → mirrored (suc left) v 0 ≡ v % 2 * 2 ^ left + mirrored left (v / 2) 0
+unfolding mirrored
+mirrored_step left v = ap (mirrored left (v / 2)) {y = v % 2} omega ∙ mirrored_apart left (v / 2) (v % 2)
+
+odd_or_even : {X : Type 0} (v : ℕ) → (v % 2 ≡ 0 → X) → (v % 2 ≡ 1 → X) → X
+odd_or_even {X} v even odd = go (v % 2) refl
+  where
+    go : (r : ℕ) → v % 2 ≡ r → X
+    go zero is = even is
+    go (suc zero) is = odd is
+    go (suc (suc r)) is = absurd (omega only is)
+
+pub mirrored-lt : (left v : ℕ) → mirrored left v 0 < 2 ^ left
+mirrored-lt zero v = unfold mirrored in omega
+mirrored-lt (suc left) v =
+    let rest = mirrored-lt left (v / 2) in
+    odd_or_even v (λ is. rw (mirrored_step left v, is) (omega only (rest, pow-suc 2 left)))
+      λ is. rw (mirrored_step left v, is) (omega only (rest, pow-suc 2 left))
+
+-- What `clz` finds above a mirrored number is what stands below the number.
+pub trailing : (left v : ℕ) → ℕ
+trailing zero _ = 0
+trailing (suc left) v = cond (eqb (v % 2) 0) (suc (trailing left (v / 2))) 0
+
+pub leading_mirrored : (left v : ℕ) → leading left (mirrored left v 0) ≡ trailing left v
+unfolding leading trailing
+leading_mirrored zero v = refl
+leading_mirrored (suc left) v =
+    let rest = leading_mirrored left (v / 2) in
+    let small = mirrored-lt left (v / 2) in
+    let m = mirrored left (v / 2) 0 in
+    rw (mirrored_step left v) (
+      odd_or_even v
+        (λ is.
+          let e : 0 * 2 ^ left + m ≡ m = omega in
+          let low : leb (2 ^ left) m ≡ false = grind only small in rw (is, e, low, rest) refl)
+        λ is. let high : leb (2 ^ left) (1 * 2 ^ left + m) ≡ true = grind in rw (is, high) refl)
+
+-- ---- Trailing zeros
+
+same_sum : (count : ℕ) (f g : ℕ → ℕ) → ((i : ℕ) → i < count → f i ≡ g i)
+    → sum_places count f ≡ sum_places count g
+same_sum zero f g same = refl
+same_sum (suc count) f g same =
+    ap₂ ◌+◌ (same count omega) (same_sum count f g λ i small. same i (omega only small))
+
+from_lowest : (total : ℕ) (test later : ℕ → Bool)
+    → ((place : ℕ) → test (suc place) ≡ later place)
+    → count_places (suc total) test ≡ cond (test 0) 1 0 + count_places total later
+from_lowest zero _ _ _ = refl
+from_lowest (suc total) test later same =
+    omega only
+      (from_lowest total test later same, ap (λ it. let one : ℕ = cond it 1 0 in one) (same total))
+
+none_of : (total : ℕ) → count_places total (λ _. false) ≡ 0
+none_of zero = refl
+none_of (suc total) = omega only (none_of total)
+
+abbrev pub is_under : (v place : ℕ) → Bool
+is_under v place = eqb (v % 2 ^ (place + 1)) 0
+
+pub trailing_places : (total v : ℕ) → trailing total v ≡ count_places total (is_under v)
+unfolding trailing
+trailing_places zero v = refl
+trailing_places (suc total) v =
+    let split : (place : ℕ) → v % 2 ^ (suc place + 1) ≡ v % 2 + 2 * (v / 2 % 2 ^ (place + 1)) =
+      λ place. ap (λ n. v % 2 ^ n) {y = suc (place + 1)} omega ∙ mod-two-pow-suc v (place + 1) in
+    let first : is_under v 0 ≡ eqb (v % 2) 0 = refl in
+    odd_or_even v
+      (λ is. rw is (
+        ap suc (trailing_places total (v / 2))
+        ∙ sym (from_lowest total (is_under v) (is_under (v / 2)) (λ place. grind only (split place, is))
+            ∙ rw (first, is) omega)))
+      λ is. rw is (sym (
+        from_lowest total (is_under v) (λ _. false) (λ place. grind only (split place, is))
+        ∙ rw (first, is, none_of total) refl))
+
+-- A set bit stops the count.
+pub trailing_stops : (total more y : ℕ)
+    → total < more
+    → test_bit y total ≡ true
+    → trailing more y ≡ trailing total (y % 2 ^ total)
+unfolding trailing
+trailing_stops zero zero y never is_set = absurd (omega only never)
+trailing_stops zero (suc more) y _ is_set =
+    let odd : eqb (y % 2) 0 ≡ false = grind only (is_set, test_bit-zero y) in rw odd refl
+trailing_stops (suc _) zero _ never _ = absurd (omega only never)
+trailing_stops (suc total) (suc more) y within is_set =
+    let low = y % 2 ^ suc total in
+    let same_bit : y % 2 ≡ low % 2 = omega only (mod-two-pow-suc y total) in
+    let same_half : y / 2 % 2 ^ total ≡ low / 2 = omega only (mod-two-pow-suc y total) in
+    ap₂ (λ bit rest. cond (eqb bit 0) (suc rest) 0) same_bit
+      (trailing_stops total more (y / 2) (omega only within) (sym (test_bit-suc y total) ∙ is_set)
+        ∙ ap (trailing total) same_half)
+
+pub trailing_guarded : (total x : ℕ) → total < 64
+    → trailing 64 (bit_or x (2 ^ total)) ≡ count_places total (is_under (x % 2 ^ total))
+trailing_guarded total x short =
+    let y = bit_or x (2 ^ total) in
+    let low : y % 2 ^ total ≡ x % 2 ^ total =
+      eq_of_test_bit-eq _ _ λ place. simp digit_laws grind_qf in
+    let is_set : test_bit y total ≡ true = simp digit_laws grind_qf in
+    trailing_stops total 64 y short is_set
+    ∙ ap (trailing total) low
+    ∙ trailing_places total (x % 2 ^ total)
+
+-- ---- Reversed bits
+
+pub mirrored_places : (count v : ℕ) → mirrored count v 0 ≡ bits_reversed count v
+mirrored_places zero v = unfold mirrored in refl
+mirrored_places (suc count) v =
+    let e : suc count - 1 - count ≡ 0 = omega in
+    let one : v / 2 ^ 0 ≡ v = omega in
+    let top : cond (bit_at v (suc count - 1 - count)) (2 ^ count) 0 ≡ v % 2 * 2 ^ count =
+      rw (e, one) (odd_or_even v (λ is. rw is omega) λ is. rw is omega) in
+    mirrored_step count v
+    ∙ ap₂ ◌+◌ (sym top) (
+        mirrored_places count (v / 2)
+        ∙ same_sum count _ _ λ i small.
+            let moved : suc count - 1 - i ≡ suc (count - 1 - i) = omega only small in
+            rw (moved, div-two-pow-suc v (count - 1 - i)) refl)
+
+nothing : (n : ℕ) → mirrored n 0 0 ≡ 0
+unfolding mirrored
+nothing zero = refl
+nothing (suc n) = nothing n
+
+-- A narrow number mirrored in a wide word stands at its top.
+pub mirrored_wide : (count more v : ℕ) → v < 2 ^ count
+    → mirrored (count + more) v 0 ≡ mirrored count v 0 * 2 ^ more
+mirrored_wide zero more v small =
+    let none_ : v ≡ 0 = omega only small in
+    let same : 0 + more ≡ more = omega in
+    let empty : mirrored 0 0 0 ≡ 0 = unfold mirrored in refl in
+    rw (none_, same, empty, nothing more) omega
+mirrored_wide (suc count) more v small =
+    let rest = mirrored_wide count more (v / 2) (omega only (small, pow-suc 2 count)) in
+    ap (λ n. mirrored n v 0) {x = suc count + more} {y = suc (count + more)} omega
+    ∙ mirrored_step (count + more) v
+    ∙ rw (mirrored_step count v, rest, pow-add 2 count more)
+        (omega only (mul_assoc (v % 2) (2 ^ count) (2 ^ more),
+          native.Nat.add-mul (v % 2 * 2 ^ count) (mirrored count (v / 2) 0) (2 ^ more)))

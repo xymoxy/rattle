@@ -1,0 +1,617 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The last steps of the proofs about operations with one operand.
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Bytes use rev16_low, rev32_low, rev64_all
+from Arm64Ops.Counts use
+    is_above, is_under, leading, leading_mirrored, leading_moved, leading_places, leading_zero, mirrored,
+    mirrored_places, mirrored_wide, trailing, trailing_guarded, trailing_places
+from Arm64Ops.Order use compared
+from Arm64Ops.Spec use encoded
+from Arm64Ops.Values use encoded-strict, encoded-wrapping, encoded_some, to_bits-from_bits, to_bits-lt
+from RattleArm64.Words use cond_holds, ge, ls, ne, rev16_op, rev32_op, rev64_op, sign_extend
+from RattleIntegers.Integer use magnitude, modulo, negsuc, pos, ℤ
+from RattleLanguage.Bits use bit_at, bits_reversed, bytes_swapped, count_places, from_places
+from RattleLanguage.Operators use clamp, int_result, unary_value
+from RattleLanguage.Syntax use i16, i32, i64, i8, u16, u32, u64, u8
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value, fits, int, to_bits
+from native.Bits use mul-two-pow-bit_or, two-pow-pos
+from native.Bool use eqb, leb
+from native.Nat use pow-suc
+from std.Bool use Bool, cond, false, true, xor
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Counts
+
+few_places : (total : ℕ) (test : ℕ → Bool) → count_places total test ≤ total
+few_places zero _ = omega
+few_places (suc total) test = grind_qf only (few_places total test)
+
+pub from_places-lt : (count : ℕ) (is_set : ℕ → Bool) → from_places count is_set < 2 ^ count
+from_places-lt zero _ = omega
+from_places-lt (suc count) is_set = grind_qf only (from_places-lt count is_set, pow-suc 2 count)
+
+swapped-lt : (count b : ℕ) → bytes_swapped count b < 2 ^ count
+swapped-lt count b = from_places-lt count (λ place. bit_at b (count - 8 - place / 8 * 8 + place % 8))
+
+reversed-lt : (count b : ℕ) → bits_reversed count b < 2 ^ count
+reversed-lt count b = from_places-lt count (λ place. bit_at b (count - 1 - place))
+
+-- What `clz` finds once the operand stands at the top of the word. Zero gives 64 there.
+top_count : (count more m : ℕ) → m < 2 ^ count → count + more ≡ 64
+    → leading 64 (m * 2 ^ more) ≡ cond (eqb m 0) 64 (count_places count (is_above m))
+top_count count more zero small whole =
+    let e : 0 * 2 ^ more ≡ 0 = omega in rw (e, leading_zero 64) grind
+top_count count more (suc m) small whole =
+    ap (λ n. leading n (suc m * 2 ^ more)) (sym whole)
+    ∙ leading_moved count more (suc m) omega small
+    ∙ leading_places count (suc m) small
+    ∙ grind
+
+all_above : (count : ℕ) → count_places count (is_above 0) ≡ count
+all_above count = sym (leading_places count 0 (two-pow-pos count)) ∙ leading_zero count
+
+-- ---- u8
+
+pub flipped_u8 : (a : ℤ) (v : Value) → unary_value S.UnaryOp.not (int u8 a) ≡ some v
+    → encoded v ≡ 2 ^ 8 - 1 - to_bits u8 a
+flipped_u8 a v gives =
+    sym (ap encoded_some gives) ∙ to_bits-from_bits u8 (2 ^ 8 - 1 - to_bits u8 a) omega
+
+pub lead_u8 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 8 ≡ to_bits u8 a
+    → unary_value S.leading_zeros (int u8 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 8 * 2 ^ 56
+    → (leading 64 n ≡ cond (eqb (r % 2 ^ 8) 0) 64 (encoded v))
+      × (encoded v ≤ 8) × (r % 2 ^ 8 ≡ 0 → encoded v ≡ 8)
+lead_u8 r a v held gives n is =
+    let m = r % 2 ^ 8 in
+    let count = count_places 8 (is_above m) in
+    let few : count ≤ 8 = few_places 8 (is_above m) in
+    let count_is : encoded v ≡ count =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 8 (is_above b) % 2 ^ 8) (sym held) ∙ omega only few in
+    (
+      ap (leading 64) is ∙ top_count 8 56 m omega refl ∙ ap (cond (eqb m 0) 64) (sym count_is),
+      omega only (count_is, few),
+      λ none. count_is ∙ ap (λ m. count_places 8 (is_above m)) none ∙ all_above 8,
+    )
+
+pub swap_u8 : (a : ℤ) (v : Value) → unary_value S.swap_bytes (int u8 a) ≡ some v
+    → encoded v ≡ bytes_swapped 8 (to_bits u8 a)
+swap_u8 a v gives =
+    sym (ap encoded_some gives)
+    ∙ to_bits-from_bits u8 (bytes_swapped 8 (to_bits u8 a)) (swapped-lt 8 (to_bits u8 a))
+
+pub mirror_u8 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 8 ≡ to_bits u8 a
+    → unary_value S.reverse_bits (int u8 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 8
+    → (mirrored 64 n 0 ≡ encoded v * 2 ^ 56) × (encoded v < 2 ^ 8)
+mirror_u8 r a v held gives n is =
+    let m = r % 2 ^ 8 in
+    let same : encoded v ≡ mirrored 8 m 0 =
+      sym (ap encoded_some gives)
+      ∙ to_bits-from_bits u8 (bits_reversed 8 (to_bits u8 a)) (reversed-lt 8 (to_bits u8 a))
+      ∙ ap (bits_reversed 8) (sym held)
+      ∙ sym (mirrored_places 8 m) in
+    (
+      ap (λ n. mirrored 64 n 0) is ∙ mirrored_wide 8 56 m omega ∙ ap (λ n. n * 2 ^ 56) (sym same),
+      omega only (same, Arm64Ops.Counts.mirrored-lt 8 m),
+    )
+
+pub trail_u8 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 8 ≡ to_bits u8 a
+    → unary_value S.trailing_zeros (int u8 a) ≡ some v
+    → (n : ℕ) → n ≡ bit_or (r % 2 ^ 8) (2 ^ 8)
+    → (leading 64 (mirrored 64 n 0) ≡ encoded v) × (encoded v ≤ 64)
+trail_u8 r a v held gives n is =
+    let m = r % 2 ^ 8 in
+    let few : count_places 8 (is_under m) ≤ 8 = few_places 8 (is_under m) in
+    let same : m % 2 ^ 8 ≡ m = omega in
+    let count_is : encoded v ≡ count_places 8 (is_under m) =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 8 (is_under b) % 2 ^ 8) (sym held) ∙ omega only few in
+    (leading_mirrored 64 n
+    ∙ ap (trailing 64) is
+    ∙ trailing_guarded 8 m omega ∙ ap (λ m. count_places 8 (is_under m)) same
+    ∙ sym count_is,
+      omega only (count_is, few))
+
+-- ---- u16
+
+pub flipped_u16 : (a : ℤ) (v : Value) → unary_value S.UnaryOp.not (int u16 a) ≡ some v
+    → encoded v ≡ 2 ^ 16 - 1 - to_bits u16 a
+flipped_u16 a v gives =
+    sym (ap encoded_some gives) ∙ to_bits-from_bits u16 (2 ^ 16 - 1 - to_bits u16 a) omega
+
+pub lead_u16 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 16 ≡ to_bits u16 a
+    → unary_value S.leading_zeros (int u16 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 16 * 2 ^ 48
+    → (leading 64 n ≡ cond (eqb (r % 2 ^ 16) 0) 64 (encoded v))
+      × (encoded v ≤ 16) × (r % 2 ^ 16 ≡ 0 → encoded v ≡ 16)
+lead_u16 r a v held gives n is =
+    let m = r % 2 ^ 16 in
+    let count = count_places 16 (is_above m) in
+    let few : count ≤ 16 = few_places 16 (is_above m) in
+    let count_is : encoded v ≡ count =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 16 (is_above b) % 2 ^ 16) (sym held) ∙ omega only few in
+    (
+      ap (leading 64) is ∙ top_count 16 48 m omega refl ∙ ap (cond (eqb m 0) 64) (sym count_is),
+      omega only (count_is, few),
+      λ none. count_is ∙ ap (λ m. count_places 16 (is_above m)) none ∙ all_above 16,
+    )
+
+pub swap_u16 : (a : ℤ) (v : Value) → unary_value S.swap_bytes (int u16 a) ≡ some v
+    → encoded v ≡ bytes_swapped 16 (to_bits u16 a)
+swap_u16 a v gives =
+    sym (ap encoded_some gives)
+    ∙ to_bits-from_bits u16 (bytes_swapped 16 (to_bits u16 a)) (swapped-lt 16 (to_bits u16 a))
+
+pub mirror_u16 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 16 ≡ to_bits u16 a
+    → unary_value S.reverse_bits (int u16 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 16
+    → (mirrored 64 n 0 ≡ encoded v * 2 ^ 48) × (encoded v < 2 ^ 16)
+mirror_u16 r a v held gives n is =
+    let m = r % 2 ^ 16 in
+    let same : encoded v ≡ mirrored 16 m 0 =
+      sym (ap encoded_some gives)
+      ∙ to_bits-from_bits u16 (bits_reversed 16 (to_bits u16 a)) (reversed-lt 16 (to_bits u16 a))
+      ∙ ap (bits_reversed 16) (sym held)
+      ∙ sym (mirrored_places 16 m) in
+    (
+      ap (λ n. mirrored 64 n 0) is ∙ mirrored_wide 16 48 m omega ∙ ap (λ n. n * 2 ^ 48) (sym same),
+      omega only (same, Arm64Ops.Counts.mirrored-lt 16 m),
+    )
+
+pub trail_u16 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 16 ≡ to_bits u16 a
+    → unary_value S.trailing_zeros (int u16 a) ≡ some v
+    → (n : ℕ) → n ≡ bit_or (r % 2 ^ 16) (2 ^ 16)
+    → (leading 64 (mirrored 64 n 0) ≡ encoded v) × (encoded v ≤ 64)
+trail_u16 r a v held gives n is =
+    let m = r % 2 ^ 16 in
+    let few : count_places 16 (is_under m) ≤ 16 = few_places 16 (is_under m) in
+    let same : m % 2 ^ 16 ≡ m = omega in
+    let count_is : encoded v ≡ count_places 16 (is_under m) =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 16 (is_under b) % 2 ^ 16) (sym held) ∙ omega only few in
+    (leading_mirrored 64 n
+    ∙ ap (trailing 64) is
+    ∙ trailing_guarded 16 m omega ∙ ap (λ m. count_places 16 (is_under m)) same
+    ∙ sym count_is,
+      omega only (count_is, few))
+
+-- ---- u32
+
+pub flipped_u32 : (a : ℤ) (v : Value) → unary_value S.UnaryOp.not (int u32 a) ≡ some v
+    → encoded v ≡ 2 ^ 32 - 1 - to_bits u32 a
+flipped_u32 a v gives =
+    sym (ap encoded_some gives) ∙ to_bits-from_bits u32 (2 ^ 32 - 1 - to_bits u32 a) omega
+
+pub lead_u32 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 32 ≡ to_bits u32 a
+    → unary_value S.leading_zeros (int u32 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 32 * 2 ^ 32
+    → (leading 64 n ≡ cond (eqb (r % 2 ^ 32) 0) 64 (encoded v))
+      × (encoded v ≤ 32) × (r % 2 ^ 32 ≡ 0 → encoded v ≡ 32)
+lead_u32 r a v held gives n is =
+    let m = r % 2 ^ 32 in
+    let count = count_places 32 (is_above m) in
+    let few : count ≤ 32 = few_places 32 (is_above m) in
+    let count_is : encoded v ≡ count =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 32 (is_above b) % 2 ^ 32) (sym held) ∙ omega only few in
+    (
+      ap (leading 64) is ∙ top_count 32 32 m omega refl ∙ ap (cond (eqb m 0) 64) (sym count_is),
+      omega only (count_is, few),
+      λ none. count_is ∙ ap (λ m. count_places 32 (is_above m)) none ∙ all_above 32,
+    )
+
+pub swap_u32 : (a : ℤ) (v : Value) → unary_value S.swap_bytes (int u32 a) ≡ some v
+    → encoded v ≡ bytes_swapped 32 (to_bits u32 a)
+swap_u32 a v gives =
+    sym (ap encoded_some gives)
+    ∙ to_bits-from_bits u32 (bytes_swapped 32 (to_bits u32 a)) (swapped-lt 32 (to_bits u32 a))
+
+pub mirror_u32 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 32 ≡ to_bits u32 a
+    → unary_value S.reverse_bits (int u32 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 32
+    → (mirrored 64 n 0 ≡ encoded v * 2 ^ 32) × (encoded v < 2 ^ 32)
+mirror_u32 r a v held gives n is =
+    let m = r % 2 ^ 32 in
+    let same : encoded v ≡ mirrored 32 m 0 =
+      sym (ap encoded_some gives)
+      ∙ to_bits-from_bits u32 (bits_reversed 32 (to_bits u32 a)) (reversed-lt 32 (to_bits u32 a))
+      ∙ ap (bits_reversed 32) (sym held)
+      ∙ sym (mirrored_places 32 m) in
+    (
+      ap (λ n. mirrored 64 n 0) is ∙ mirrored_wide 32 32 m omega ∙ ap (λ n. n * 2 ^ 32) (sym same),
+      omega only (same, Arm64Ops.Counts.mirrored-lt 32 m),
+    )
+
+pub trail_u32 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 32 ≡ to_bits u32 a
+    → unary_value S.trailing_zeros (int u32 a) ≡ some v
+    → (n : ℕ) → n ≡ bit_or (r % 2 ^ 32) (2 ^ 32)
+    → (leading 64 (mirrored 64 n 0) ≡ encoded v) × (encoded v ≤ 64)
+trail_u32 r a v held gives n is =
+    let m = r % 2 ^ 32 in
+    let few : count_places 32 (is_under m) ≤ 32 = few_places 32 (is_under m) in
+    let same : m % 2 ^ 32 ≡ m = omega in
+    let count_is : encoded v ≡ count_places 32 (is_under m) =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 32 (is_under b) % 2 ^ 32) (sym held) ∙ omega only few in
+    (leading_mirrored 64 n
+    ∙ ap (trailing 64) is
+    ∙ trailing_guarded 32 m omega ∙ ap (λ m. count_places 32 (is_under m)) same
+    ∙ sym count_is,
+      omega only (count_is, few))
+
+-- ---- u64
+
+pub flipped_u64 : (a : ℤ) (v : Value) → unary_value S.UnaryOp.not (int u64 a) ≡ some v
+    → encoded v ≡ 2 ^ 64 - 1 - to_bits u64 a
+flipped_u64 a v gives =
+    sym (ap encoded_some gives) ∙ to_bits-from_bits u64 (2 ^ 64 - 1 - to_bits u64 a) omega
+
+pub lead_u64 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 64 ≡ to_bits u64 a
+    → unary_value S.leading_zeros (int u64 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 64 * 2 ^ 0
+    → (leading 64 n ≡ cond (eqb (r % 2 ^ 64) 0) 64 (encoded v))
+      × (encoded v ≤ 64) × (r % 2 ^ 64 ≡ 0 → encoded v ≡ 64)
+lead_u64 r a v held gives n is =
+    let m = r % 2 ^ 64 in
+    let count = count_places 64 (is_above m) in
+    let few : count ≤ 64 = few_places 64 (is_above m) in
+    let count_is : encoded v ≡ count =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 64 (is_above b) % 2 ^ 64) (sym held) ∙ omega only few in
+    (
+      ap (leading 64) is ∙ top_count 64 0 m omega refl ∙ ap (cond (eqb m 0) 64) (sym count_is),
+      omega only (count_is, few),
+      λ none. count_is ∙ ap (λ m. count_places 64 (is_above m)) none ∙ all_above 64,
+    )
+
+pub swap_u64 : (a : ℤ) (v : Value) → unary_value S.swap_bytes (int u64 a) ≡ some v
+    → encoded v ≡ bytes_swapped 64 (to_bits u64 a)
+swap_u64 a v gives =
+    sym (ap encoded_some gives)
+    ∙ to_bits-from_bits u64 (bytes_swapped 64 (to_bits u64 a)) (swapped-lt 64 (to_bits u64 a))
+
+pub mirror_u64 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 64 ≡ to_bits u64 a
+    → unary_value S.reverse_bits (int u64 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 64
+    → (mirrored 64 n 0 ≡ encoded v * 2 ^ 0) × (encoded v < 2 ^ 64)
+mirror_u64 r a v held gives n is =
+    let m = r % 2 ^ 64 in
+    let same : encoded v ≡ mirrored 64 m 0 =
+      sym (ap encoded_some gives)
+      ∙ to_bits-from_bits u64 (bits_reversed 64 (to_bits u64 a)) (reversed-lt 64 (to_bits u64 a))
+      ∙ ap (bits_reversed 64) (sym held)
+      ∙ sym (mirrored_places 64 m) in
+    (
+      ap (λ n. mirrored 64 n 0) is ∙ mirrored_wide 64 0 m omega ∙ ap (λ n. n * 2 ^ 0) (sym same),
+      omega only (same, Arm64Ops.Counts.mirrored-lt 64 m),
+    )
+
+pub trail_u64 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 64 ≡ to_bits u64 a
+    → unary_value S.trailing_zeros (int u64 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 64
+    → (leading 64 (mirrored 64 n 0) ≡ encoded v) × (encoded v ≤ 64)
+trail_u64 r a v held gives n is =
+    let m = r % 2 ^ 64 in
+    let few : count_places 64 (is_under m) ≤ 64 = few_places 64 (is_under m) in
+    let same : m % 2 ^ 64 ≡ m = omega in
+    let count_is : encoded v ≡ count_places 64 (is_under m) =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 64 (is_under b) % 2 ^ 64) (sym held) ∙ omega only few in
+    (leading_mirrored 64 n
+    ∙ ap (trailing 64) is
+    ∙ trailing_places 64 m
+    ∙ sym count_is,
+      omega only (count_is, few))
+
+-- ---- i8
+
+pub flipped_i8 : (a : ℤ) (v : Value) → unary_value S.UnaryOp.not (int i8 a) ≡ some v
+    → encoded v ≡ 2 ^ 8 - 1 - to_bits i8 a
+flipped_i8 a v gives =
+    sym (ap encoded_some gives) ∙ to_bits-from_bits i8 (2 ^ 8 - 1 - to_bits i8 a) omega
+
+pub lead_i8 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 8 ≡ to_bits i8 a
+    → unary_value S.leading_zeros (int i8 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 8 * 2 ^ 56
+    → (leading 64 n ≡ cond (eqb (r % 2 ^ 8) 0) 64 (encoded v))
+      × (encoded v ≤ 8) × (r % 2 ^ 8 ≡ 0 → encoded v ≡ 8)
+lead_i8 r a v held gives n is =
+    let m = r % 2 ^ 8 in
+    let count = count_places 8 (is_above m) in
+    let few : count ≤ 8 = few_places 8 (is_above m) in
+    let count_is : encoded v ≡ count =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 8 (is_above b) % 2 ^ 8) (sym held) ∙ omega only few in
+    (
+      ap (leading 64) is ∙ top_count 8 56 m omega refl ∙ ap (cond (eqb m 0) 64) (sym count_is),
+      omega only (count_is, few),
+      λ none. count_is ∙ ap (λ m. count_places 8 (is_above m)) none ∙ all_above 8,
+    )
+
+pub swap_i8 : (a : ℤ) (v : Value) → unary_value S.swap_bytes (int i8 a) ≡ some v
+    → encoded v ≡ bytes_swapped 8 (to_bits i8 a)
+swap_i8 a v gives =
+    sym (ap encoded_some gives)
+    ∙ to_bits-from_bits i8 (bytes_swapped 8 (to_bits i8 a)) (swapped-lt 8 (to_bits i8 a))
+
+pub mirror_i8 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 8 ≡ to_bits i8 a
+    → unary_value S.reverse_bits (int i8 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 8
+    → (mirrored 64 n 0 ≡ encoded v * 2 ^ 56) × (encoded v < 2 ^ 8)
+mirror_i8 r a v held gives n is =
+    let m = r % 2 ^ 8 in
+    let same : encoded v ≡ mirrored 8 m 0 =
+      sym (ap encoded_some gives)
+      ∙ to_bits-from_bits i8 (bits_reversed 8 (to_bits i8 a)) (reversed-lt 8 (to_bits i8 a))
+      ∙ ap (bits_reversed 8) (sym held)
+      ∙ sym (mirrored_places 8 m) in
+    (
+      ap (λ n. mirrored 64 n 0) is ∙ mirrored_wide 8 56 m omega ∙ ap (λ n. n * 2 ^ 56) (sym same),
+      omega only (same, Arm64Ops.Counts.mirrored-lt 8 m),
+    )
+
+pub trail_i8 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 8 ≡ to_bits i8 a
+    → unary_value S.trailing_zeros (int i8 a) ≡ some v
+    → (n : ℕ) → n ≡ bit_or (r % 2 ^ 8) (2 ^ 8)
+    → (leading 64 (mirrored 64 n 0) ≡ encoded v) × (encoded v ≤ 64)
+trail_i8 r a v held gives n is =
+    let m = r % 2 ^ 8 in
+    let few : count_places 8 (is_under m) ≤ 8 = few_places 8 (is_under m) in
+    let same : m % 2 ^ 8 ≡ m = omega in
+    let count_is : encoded v ≡ count_places 8 (is_under m) =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 8 (is_under b) % 2 ^ 8) (sym held) ∙ omega only few in
+    (leading_mirrored 64 n
+    ∙ ap (trailing 64) is
+    ∙ trailing_guarded 8 m omega ∙ ap (λ m. count_places 8 (is_under m)) same
+    ∙ sym count_is,
+      omega only (count_is, few))
+
+pub is_kept_i8 : (r : ℕ) (a : ℤ) → fits i8 a ≡ true → r % 2 ^ 8 ≡ to_bits i8 a
+    → cond_holds ge (compared (sign_extend 8 64 r % 2 ^ 64) 0) ≡ true
+    → (sign_extend 8 64 r % 2 ^ 8 ≡ to_bits i8 (pos (magnitude a))) × (fits i8 (pos (magnitude a)) ≡ true)
+unfolding xor
+is_kept_i8 r (pos a) fit held is = grind_qf
+is_kept_i8 r (negsuc a) fit held is = absurd (std.Bool.false≢true (grind_qf only (fit, held, is)))
+
+pub is_turned_i8 : (r : ℕ) (a : ℤ) → fits i8 a ≡ true → r % 2 ^ 8 ≡ to_bits i8 a
+    → cond_holds ge (compared (sign_extend 8 64 r % 2 ^ 64) 0) ≡ false
+    → ((2 ^ 64 - sign_extend 8 64 r % 2 ^ 64) % 2 ^ 8 ≡ to_bits i8 (pos (magnitude a)))
+      × ((sign_extend 8 64 r % 2 ^ 64 ≡ 2 ^ 64 - 2 ^ 7) → clamp i8 (pos (magnitude a)) ≡ pos (2 ^ 7 - 1))
+      × ((sign_extend 8 64 r % 2 ^ 64 ≡ 2 ^ 64 - 2 ^ 7 → ⊥) → fits i8 (pos (magnitude a)) ≡ true)
+unfolding xor
+is_turned_i8 r (pos a) fit held is = absurd (std.Bool.false≢true (grind_qf only (fit, held, is)))
+is_turned_i8 r (negsuc a) fit held is = (grind_qf, grind_qf, grind_qf)
+
+-- ---- i16
+
+pub flipped_i16 : (a : ℤ) (v : Value) → unary_value S.UnaryOp.not (int i16 a) ≡ some v
+    → encoded v ≡ 2 ^ 16 - 1 - to_bits i16 a
+flipped_i16 a v gives =
+    sym (ap encoded_some gives) ∙ to_bits-from_bits i16 (2 ^ 16 - 1 - to_bits i16 a) omega
+
+pub lead_i16 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 16 ≡ to_bits i16 a
+    → unary_value S.leading_zeros (int i16 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 16 * 2 ^ 48
+    → (leading 64 n ≡ cond (eqb (r % 2 ^ 16) 0) 64 (encoded v))
+      × (encoded v ≤ 16) × (r % 2 ^ 16 ≡ 0 → encoded v ≡ 16)
+lead_i16 r a v held gives n is =
+    let m = r % 2 ^ 16 in
+    let count = count_places 16 (is_above m) in
+    let few : count ≤ 16 = few_places 16 (is_above m) in
+    let count_is : encoded v ≡ count =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 16 (is_above b) % 2 ^ 16) (sym held) ∙ omega only few in
+    (
+      ap (leading 64) is ∙ top_count 16 48 m omega refl ∙ ap (cond (eqb m 0) 64) (sym count_is),
+      omega only (count_is, few),
+      λ none. count_is ∙ ap (λ m. count_places 16 (is_above m)) none ∙ all_above 16,
+    )
+
+pub swap_i16 : (a : ℤ) (v : Value) → unary_value S.swap_bytes (int i16 a) ≡ some v
+    → encoded v ≡ bytes_swapped 16 (to_bits i16 a)
+swap_i16 a v gives =
+    sym (ap encoded_some gives)
+    ∙ to_bits-from_bits i16 (bytes_swapped 16 (to_bits i16 a)) (swapped-lt 16 (to_bits i16 a))
+
+pub mirror_i16 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 16 ≡ to_bits i16 a
+    → unary_value S.reverse_bits (int i16 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 16
+    → (mirrored 64 n 0 ≡ encoded v * 2 ^ 48) × (encoded v < 2 ^ 16)
+mirror_i16 r a v held gives n is =
+    let m = r % 2 ^ 16 in
+    let same : encoded v ≡ mirrored 16 m 0 =
+      sym (ap encoded_some gives)
+      ∙ to_bits-from_bits i16 (bits_reversed 16 (to_bits i16 a)) (reversed-lt 16 (to_bits i16 a))
+      ∙ ap (bits_reversed 16) (sym held)
+      ∙ sym (mirrored_places 16 m) in
+    (
+      ap (λ n. mirrored 64 n 0) is ∙ mirrored_wide 16 48 m omega ∙ ap (λ n. n * 2 ^ 48) (sym same),
+      omega only (same, Arm64Ops.Counts.mirrored-lt 16 m),
+    )
+
+pub trail_i16 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 16 ≡ to_bits i16 a
+    → unary_value S.trailing_zeros (int i16 a) ≡ some v
+    → (n : ℕ) → n ≡ bit_or (r % 2 ^ 16) (2 ^ 16)
+    → (leading 64 (mirrored 64 n 0) ≡ encoded v) × (encoded v ≤ 64)
+trail_i16 r a v held gives n is =
+    let m = r % 2 ^ 16 in
+    let few : count_places 16 (is_under m) ≤ 16 = few_places 16 (is_under m) in
+    let same : m % 2 ^ 16 ≡ m = omega in
+    let count_is : encoded v ≡ count_places 16 (is_under m) =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 16 (is_under b) % 2 ^ 16) (sym held) ∙ omega only few in
+    (leading_mirrored 64 n
+    ∙ ap (trailing 64) is
+    ∙ trailing_guarded 16 m omega ∙ ap (λ m. count_places 16 (is_under m)) same
+    ∙ sym count_is,
+      omega only (count_is, few))
+
+pub is_kept_i16 : (r : ℕ) (a : ℤ) → fits i16 a ≡ true → r % 2 ^ 16 ≡ to_bits i16 a
+    → cond_holds ge (compared (sign_extend 16 64 r % 2 ^ 64) 0) ≡ true
+    → (sign_extend 16 64 r % 2 ^ 16 ≡ to_bits i16 (pos (magnitude a))) × (fits i16 (pos (magnitude a)) ≡ true)
+unfolding xor
+is_kept_i16 r (pos a) fit held is = grind_qf
+is_kept_i16 r (negsuc a) fit held is = absurd (std.Bool.false≢true (grind_qf only (fit, held, is)))
+
+pub is_turned_i16 : (r : ℕ) (a : ℤ) → fits i16 a ≡ true → r % 2 ^ 16 ≡ to_bits i16 a
+    → cond_holds ge (compared (sign_extend 16 64 r % 2 ^ 64) 0) ≡ false
+    → ((2 ^ 64 - sign_extend 16 64 r % 2 ^ 64) % 2 ^ 16 ≡ to_bits i16 (pos (magnitude a)))
+      × ((sign_extend 16 64 r % 2 ^ 64 ≡ 2 ^ 64 - 2 ^ 15) → clamp i16 (pos (magnitude a)) ≡ pos (2 ^ 15 - 1))
+      × ((sign_extend 16 64 r % 2 ^ 64 ≡ 2 ^ 64 - 2 ^ 15 → ⊥) → fits i16 (pos (magnitude a)) ≡ true)
+unfolding xor
+is_turned_i16 r (pos a) fit held is = absurd (std.Bool.false≢true (grind_qf only (fit, held, is)))
+is_turned_i16 r (negsuc a) fit held is = (grind_qf, grind_qf, grind_qf)
+
+-- ---- i32
+
+pub flipped_i32 : (a : ℤ) (v : Value) → unary_value S.UnaryOp.not (int i32 a) ≡ some v
+    → encoded v ≡ 2 ^ 32 - 1 - to_bits i32 a
+flipped_i32 a v gives =
+    sym (ap encoded_some gives) ∙ to_bits-from_bits i32 (2 ^ 32 - 1 - to_bits i32 a) omega
+
+pub lead_i32 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 32 ≡ to_bits i32 a
+    → unary_value S.leading_zeros (int i32 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 32 * 2 ^ 32
+    → (leading 64 n ≡ cond (eqb (r % 2 ^ 32) 0) 64 (encoded v))
+      × (encoded v ≤ 32) × (r % 2 ^ 32 ≡ 0 → encoded v ≡ 32)
+lead_i32 r a v held gives n is =
+    let m = r % 2 ^ 32 in
+    let count = count_places 32 (is_above m) in
+    let few : count ≤ 32 = few_places 32 (is_above m) in
+    let count_is : encoded v ≡ count =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 32 (is_above b) % 2 ^ 32) (sym held) ∙ omega only few in
+    (
+      ap (leading 64) is ∙ top_count 32 32 m omega refl ∙ ap (cond (eqb m 0) 64) (sym count_is),
+      omega only (count_is, few),
+      λ none. count_is ∙ ap (λ m. count_places 32 (is_above m)) none ∙ all_above 32,
+    )
+
+pub swap_i32 : (a : ℤ) (v : Value) → unary_value S.swap_bytes (int i32 a) ≡ some v
+    → encoded v ≡ bytes_swapped 32 (to_bits i32 a)
+swap_i32 a v gives =
+    sym (ap encoded_some gives)
+    ∙ to_bits-from_bits i32 (bytes_swapped 32 (to_bits i32 a)) (swapped-lt 32 (to_bits i32 a))
+
+pub mirror_i32 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 32 ≡ to_bits i32 a
+    → unary_value S.reverse_bits (int i32 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 32
+    → (mirrored 64 n 0 ≡ encoded v * 2 ^ 32) × (encoded v < 2 ^ 32)
+mirror_i32 r a v held gives n is =
+    let m = r % 2 ^ 32 in
+    let same : encoded v ≡ mirrored 32 m 0 =
+      sym (ap encoded_some gives)
+      ∙ to_bits-from_bits i32 (bits_reversed 32 (to_bits i32 a)) (reversed-lt 32 (to_bits i32 a))
+      ∙ ap (bits_reversed 32) (sym held)
+      ∙ sym (mirrored_places 32 m) in
+    (
+      ap (λ n. mirrored 64 n 0) is ∙ mirrored_wide 32 32 m omega ∙ ap (λ n. n * 2 ^ 32) (sym same),
+      omega only (same, Arm64Ops.Counts.mirrored-lt 32 m),
+    )
+
+pub trail_i32 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 32 ≡ to_bits i32 a
+    → unary_value S.trailing_zeros (int i32 a) ≡ some v
+    → (n : ℕ) → n ≡ bit_or (r % 2 ^ 32) (2 ^ 32)
+    → (leading 64 (mirrored 64 n 0) ≡ encoded v) × (encoded v ≤ 64)
+trail_i32 r a v held gives n is =
+    let m = r % 2 ^ 32 in
+    let few : count_places 32 (is_under m) ≤ 32 = few_places 32 (is_under m) in
+    let same : m % 2 ^ 32 ≡ m = omega in
+    let count_is : encoded v ≡ count_places 32 (is_under m) =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 32 (is_under b) % 2 ^ 32) (sym held) ∙ omega only few in
+    (leading_mirrored 64 n
+    ∙ ap (trailing 64) is
+    ∙ trailing_guarded 32 m omega ∙ ap (λ m. count_places 32 (is_under m)) same
+    ∙ sym count_is,
+      omega only (count_is, few))
+
+pub is_kept_i32 : (r : ℕ) (a : ℤ) → fits i32 a ≡ true → r % 2 ^ 32 ≡ to_bits i32 a
+    → cond_holds ge (compared (sign_extend 32 64 r % 2 ^ 64) 0) ≡ true
+    → (sign_extend 32 64 r % 2 ^ 32 ≡ to_bits i32 (pos (magnitude a))) × (fits i32 (pos (magnitude a)) ≡ true)
+unfolding xor
+is_kept_i32 r (pos a) fit held is = grind_qf
+is_kept_i32 r (negsuc a) fit held is = absurd (std.Bool.false≢true (grind_qf only (fit, held, is)))
+
+pub is_turned_i32 : (r : ℕ) (a : ℤ) → fits i32 a ≡ true → r % 2 ^ 32 ≡ to_bits i32 a
+    → cond_holds ge (compared (sign_extend 32 64 r % 2 ^ 64) 0) ≡ false
+    → ((2 ^ 64 - sign_extend 32 64 r % 2 ^ 64) % 2 ^ 32 ≡ to_bits i32 (pos (magnitude a)))
+      × ((sign_extend 32 64 r % 2 ^ 64 ≡ 2 ^ 64 - 2 ^ 31) → clamp i32 (pos (magnitude a)) ≡ pos (2 ^ 31 - 1))
+      × ((sign_extend 32 64 r % 2 ^ 64 ≡ 2 ^ 64 - 2 ^ 31 → ⊥) → fits i32 (pos (magnitude a)) ≡ true)
+unfolding xor
+is_turned_i32 r (pos a) fit held is = absurd (std.Bool.false≢true (grind_qf only (fit, held, is)))
+is_turned_i32 r (negsuc a) fit held is = (grind_qf, grind_qf, grind_qf)
+
+-- ---- i64
+
+pub flipped_i64 : (a : ℤ) (v : Value) → unary_value S.UnaryOp.not (int i64 a) ≡ some v
+    → encoded v ≡ 2 ^ 64 - 1 - to_bits i64 a
+flipped_i64 a v gives =
+    sym (ap encoded_some gives) ∙ to_bits-from_bits i64 (2 ^ 64 - 1 - to_bits i64 a) omega
+
+pub lead_i64 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 64 ≡ to_bits i64 a
+    → unary_value S.leading_zeros (int i64 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 64 * 2 ^ 0
+    → (leading 64 n ≡ cond (eqb (r % 2 ^ 64) 0) 64 (encoded v))
+      × (encoded v ≤ 64) × (r % 2 ^ 64 ≡ 0 → encoded v ≡ 64)
+lead_i64 r a v held gives n is =
+    let m = r % 2 ^ 64 in
+    let count = count_places 64 (is_above m) in
+    let few : count ≤ 64 = few_places 64 (is_above m) in
+    let count_is : encoded v ≡ count =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 64 (is_above b) % 2 ^ 64) (sym held) ∙ omega only few in
+    (
+      ap (leading 64) is ∙ top_count 64 0 m omega refl ∙ ap (cond (eqb m 0) 64) (sym count_is),
+      omega only (count_is, few),
+      λ none. count_is ∙ ap (λ m. count_places 64 (is_above m)) none ∙ all_above 64,
+    )
+
+pub swap_i64 : (a : ℤ) (v : Value) → unary_value S.swap_bytes (int i64 a) ≡ some v
+    → encoded v ≡ bytes_swapped 64 (to_bits i64 a)
+swap_i64 a v gives =
+    sym (ap encoded_some gives)
+    ∙ to_bits-from_bits i64 (bytes_swapped 64 (to_bits i64 a)) (swapped-lt 64 (to_bits i64 a))
+
+pub mirror_i64 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 64 ≡ to_bits i64 a
+    → unary_value S.reverse_bits (int i64 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 64
+    → (mirrored 64 n 0 ≡ encoded v * 2 ^ 0) × (encoded v < 2 ^ 64)
+mirror_i64 r a v held gives n is =
+    let m = r % 2 ^ 64 in
+    let same : encoded v ≡ mirrored 64 m 0 =
+      sym (ap encoded_some gives)
+      ∙ to_bits-from_bits i64 (bits_reversed 64 (to_bits i64 a)) (reversed-lt 64 (to_bits i64 a))
+      ∙ ap (bits_reversed 64) (sym held)
+      ∙ sym (mirrored_places 64 m) in
+    (
+      ap (λ n. mirrored 64 n 0) is ∙ mirrored_wide 64 0 m omega ∙ ap (λ n. n * 2 ^ 0) (sym same),
+      omega only (same, Arm64Ops.Counts.mirrored-lt 64 m),
+    )
+
+pub trail_i64 : (r : ℕ) (a : ℤ) (v : Value) → r % 2 ^ 64 ≡ to_bits i64 a
+    → unary_value S.trailing_zeros (int i64 a) ≡ some v
+    → (n : ℕ) → n ≡ r % 2 ^ 64
+    → (leading 64 (mirrored 64 n 0) ≡ encoded v) × (encoded v ≤ 64)
+trail_i64 r a v held gives n is =
+    let m = r % 2 ^ 64 in
+    let few : count_places 64 (is_under m) ≤ 64 = few_places 64 (is_under m) in
+    let same : m % 2 ^ 64 ≡ m = omega in
+    let count_is : encoded v ≡ count_places 64 (is_under m) =
+      sym (ap encoded_some gives) ∙ ap (λ b. count_places 64 (is_under b) % 2 ^ 64) (sym held) ∙ omega only few in
+    (leading_mirrored 64 n
+    ∙ ap (trailing 64) is
+    ∙ trailing_places 64 m
+    ∙ sym count_is,
+      omega only (count_is, few))
+
+pub is_kept_i64 : (r : ℕ) (a : ℤ) → fits i64 a ≡ true → r % 2 ^ 64 ≡ to_bits i64 a
+    → cond_holds ge (compared (r % 2 ^ 64) 0) ≡ true
+    → (r % 2 ^ 64 ≡ to_bits i64 (pos (magnitude a))) × (fits i64 (pos (magnitude a)) ≡ true)
+unfolding xor
+is_kept_i64 r (pos a) fit held is = grind_qf
+is_kept_i64 r (negsuc a) fit held is = absurd (std.Bool.false≢true (grind_qf only (fit, held, is)))
+
+pub is_turned_i64 : (r : ℕ) (a : ℤ) → fits i64 a ≡ true → r % 2 ^ 64 ≡ to_bits i64 a
+    → cond_holds ge (compared (r % 2 ^ 64) 0) ≡ false
+    → ((2 ^ 64 - r % 2 ^ 64) % 2 ^ 64 ≡ to_bits i64 (pos (magnitude a)))
+      × ((r % 2 ^ 64 ≡ 2 ^ 64 - 2 ^ 63) → clamp i64 (pos (magnitude a)) ≡ pos (2 ^ 63 - 1))
+      × ((r % 2 ^ 64 ≡ 2 ^ 64 - 2 ^ 63 → ⊥) → fits i64 (pos (magnitude a)) ≡ true)
+unfolding xor
+is_turned_i64 r (pos a) fit held is = absurd (std.Bool.false≢true (grind_qf only (fit, held, is)))
+is_turned_i64 r (negsuc a) fit held is = (grind_qf, grind_qf, grind_qf)
+

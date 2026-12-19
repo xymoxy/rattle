@@ -9,7 +9,7 @@ Writes `src/Instructions.antt`, a module for each group of operations, and `src/
 `--words` it only prints the words. If the backend changes, run it again: `git diff` shows the
 operations whose code changed, and AnTT says whether the new code is still right.
 
-Copies `arm64.rt`, `buf.rt` and `ops.rt` byte for byte, and cuts the operator and type enums out of
+Copies `arm64.rt`, `buf.rt` with its modules, and `ops.rt` byte for byte, and cuts the operator and type enums out of
 `compiler/mir`, so that nothing here restates what the backend does.
 """
 
@@ -22,6 +22,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import more  # noqa: E402
 import proofs  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -46,6 +47,7 @@ def write_sources(rattle, work):
     app.mkdir()
     for name in ["arm64.rt", "buf.rt", "ops.rt"]:
         shutil.copyfile(backend / name, app / name)
+    shutil.copytree(backend / "buf", app / "buf")
     shutil.copyfile(HERE / "main.rt", app / "main.rt")
     runtime = (backend / "runtime.rt").read_text()
     rt_key = re.search(r"pub fn rt_key.*?\n\}\n", runtime, re.S).group(0)
@@ -93,7 +95,7 @@ def main():
     rows = [line.split() for line in text.splitlines()]
     words = {(row[0], row[1]): [int(w) for w in row[3:]] for row in rows}
     proofs.write_instructions(words)
-    proofs.write_operations(words)
+    proofs.write_operations(words, more.write_more(words))
 
 
 if __name__ == "__main__":
