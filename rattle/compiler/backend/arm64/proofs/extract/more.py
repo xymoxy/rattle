@@ -960,5 +960,64 @@ def write_floats(W):
     return ["FloatOperations"]
 
 
+def write_float_casts(W):
+    out = []
+    formats = {"f32": "binary32", "f64": "binary64"}
+    W64 = "% 2 ^ 64"
+    for f, fmt in formats.items():
+        for t, w in BITS.items():
+            # ---- from an integer
+            ws, name = W["cast", f"{t}_{f}"], f"{t}_to_{f}"
+            assert ws == W["saturating_cast", f"{t}_{f}"]
+            n = len(ws)
+            law = "signed_to_float" if t[0] == "i" else "unsigned_to_float"
+            whole = f"extended_{t} (x cpu 0) a fit held"
+            start = "cpu" if w == 64 else "c1"
+            fits_ = "fit" if w == 64 else f"(wide_{t} a fit)"
+            s = f"pub {name} : CorrectIntToFloat {t} {fmt} {words_list(ws)}\n{name} forgets a v fit turns image rights cpu start code held =\n"
+            value = (f"{law} {fmt} forgets {t} a v (x {start} 0) (x c{n} 0) {fits_}"
+                     f" ({'reduced_once' if w < 64 else 'same_word'} ({whole})) turns omega")
+            out.append(s + proof(ws, value, (), None, done(1)) + "\n")
+        for sign in ("signed", "unsigned"):
+            ws = W["cast", f"{f}_{'i64' if sign == 'signed' else 'u64'}"]
+            wide = "i64" if sign == "signed" else "u64"
+            number = f"({sign}_of {fmt} r0)" if sign == "signed" else f"(pos (unsigned_of {fmt} r0))"
+            name = f"{f}_to_{sign}_word"
+            s = (f"{name} : (r0 : ℕ) → Computes {words_list(ws)} is_scratch 1 (λ cpu. x cpu 0 ≡ r0) (λ after. Holds {wide} (x after 0) {number})\n"
+                 f"{name} r0 image rights cpu start code held =\n")
+            value = f"read_{sign} {fmt} r0 (c1.registers.v 0) (x c2 0) (omega only held) refl"
+            out.append(s + proof(ws, value, (), None, done(1)) + "\n")
+        for t, w in BITS.items():
+            # ---- to an integer
+            sign = "signed" if t[0] == "i" else "unsigned"
+            wide = "i64" if sign == "signed" else "u64"
+            first = W["cast", f"{f}_{wide}"]
+            number = f"({sign}_of {fmt} (x cpu 0))" if sign == "signed" else f"(pos (unsigned_of {fmt} (x cpu 0)))"
+            for key, statement, law, rest in (("cast", "CorrectFloatToInt", "casts", "cast"), ("saturating_cast", "CorrectSaturatingToInt", "saturates", "saturated")):
+                ws = W[key, f"{f}_{t}"]
+                tail = ws[len(first):]
+                assert ws[:len(first)] == first
+                name = f"{f}_to_{t}" + ("_saturated" if key != "cast" else "")
+                if tail == W[key, f"{wide}_{t}"]:
+                    second = f"with_vectors 1 {words_list(tail)} ({rest}_{wide}_{t} {number} v ({sign}_fits {fmt} (x cpu 0)) ({law}_{t} {fmt} (x cpu 0) a v held gives))"
+                else:
+                    raise SystemExit(f"{key} {f}_{t}: its end is not the cast from {wide}")
+                out.append(
+                    f"pub {name} : {statement} {fmt} {t} {words_list(ws)}\n{name} a v gives image rights cpu start code held =\n"
+                    f"    one_then {words_list(first)} {words_list(tail)} ({f}_to_{sign}_word (x cpu 0))\n      ({second})\n"
+                    f"      image rights cpu start code refl\n")
+        # ---- between floats
+        for g, to in formats.items():
+            ws, name = W["cast", f"{f}_{g}"], f"{f}_to_{g}"
+            assert ws == W["saturating_cast", f"{f}_{g}"]
+            n = len(ws)
+            s = f"pub {name} : CorrectFloatToFloat {fmt} {to} {words_list(ws)}\n{name} forgets a v turns image rights cpu start code held =\n"
+            value = (f"float_to_float {fmt} {to} forgets (x cpu 0) (c1.registers.v 0) (x c{n} 0) a v held turns omega omega" if ws
+                     else f"float_to_itself {fmt} forgets (x cpu 0) a v held turns")
+            out.append(s + proof(ws, value, (), None, done(1)) + "\n")
+    write_module("CastsOfFloats", "Casts to and from floats.", out, uses=["RattleLanguage.Syntax as S"])
+    return ["CastsOfFloats"]
+
+
 def write_more(words):
-    return write_unary(words) + write_bools(words) + write_casts(words) + write_two_results(words) + write_floats(words) + write_carryless(words) + write_division(words) + write_long(words)
+    return write_unary(words) + write_bools(words) + write_casts(words) + write_two_results(words) + write_floats(words) + write_float_casts(words) + write_carryless(words) + write_division(words) + write_long(words)

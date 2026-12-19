@@ -18,9 +18,11 @@ from RattleIeee.Arithmetic use
 from RattleIeee.Bits use hid, nan_bits, of_bits, of_fields, ones, quiet, to_bits, top
 use RattleIeee.Compare
 from RattleIeee.Float use
-    Float, Format, binary32, binary64, canonical_nan, canonicalize, fin, inf, is_nan, is_sign_negative, low, nan,
-    neg, prec, with_sign
-from RattleIeee.Round use odd
+    Float, Format, binary32, binary64, canonical_nan, canonicalize, down, fin, inf, is_nan, is_sign_negative, low, nan,
+    neg, prec, up, with_sign
+from RattleIeee.Convert use rounded
+from RattleIeee.Round use odd, round, size
+from RattleIntegers.Integer use ℤ
 from RattleLanguage.Floats use FloatTy, as_float, float_result, float_value
 from RattleLanguage.Operators use binary_value, float_binary, float_unary, unary_value
 from RattleLanguage.Options use bind, only_if
@@ -29,8 +31,10 @@ use RattleLanguage.Syntax as S
 from RattleLanguage.Value use Value, float, maybe_nan
 from RattleSep.Proofs.Ieee.Bits use nan_bits_is, of_bits-fits, to_bits-of_bits
 use RattleSep.Proofs.Ieee.Fits
+from RattleSep.Proofs.Ieee.Nearest use div_same
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
 from native.Bool use eqb, leb
-from std.Bool use Bool, cond, false, false≢true, not, true, ◌||◌
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
 from std.List use List
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -297,7 +301,7 @@ canonical_holds format r0 r v c held gives which is =
 
 -- ---- One of two floats
 
-result_seen : (mode : Mode) (format : Format) (pq p : Bool) (x : Float)
+pub result_seen : (mode : Mode) (format : Format) (pq p : Bool) (x : Float)
     → float_result mode (float_type format pq) (seen p x) ≡ float_result mode (float_type format pq) x
 result_seen strict f true true (nan _ _ _) = refl
 result_seen strict f false true (nan _ _ _) = refl
@@ -604,3 +608,35 @@ min-lt binary64 r s = grind_qf
 pub max-lt : (format : Format) (r s : ℕ) → fp_maxnm format r s < 2 ^ fp_bits format
 max-lt binary32 r s = grind_qf
 max-lt binary64 r s = grind_qf
+
+-- ---- Equal floats have the same pattern
+
+sign_of_signed : (z : Bool → Float) → IsSigned z → (s : Bool) → is_sign_negative (z s) ≡ s
+sign_of_signed z is s = ap is_sign_negative (sym (is s s)) ∙ sign-with_sign s (z s)
+
+same_fraction : (format : Format) (y : Float) (sign : Bool) (m : ℕ) (e : ℤ)
+    → is_sign_negative y ≡ sign
+    → Compare.eq y (fin sign m e) ≡ true
+    → (is_nan y ≡ false) × (to_bits format y ≡ to_bits format (fin sign m e))
+same_fraction format (fin own n d) sign m e same_sign equal =
+    let cross : n * up d * down e ≡ m * up e * down d = level_words _ _ _ equal in
+    let scaled =
+      div_same (n * up d * 2 ^ low format) (down d) (m * up e * 2 ^ low format) (down e) (Fits.down_pos d) (Fits.down_pos e)
+        (native.Nat.mul_right_comm (n * up d) _ (down e) ∙ ap (λ k. k * 2 ^ low format) cross ∙ native.Nat.mul_right_comm (m * up e) (down d) _) in
+    (refl,
+      ap (λ s. to_bits format (fin s n d)) same_sign
+      ∙ ap (λ k. cond sign (top format) 0 + (size k - prec format) * hid format + k / 2 ^ (size k - prec format)) scaled)
+  where
+    level_words : (a b : ℕ) (rest : Bool) → (eqb a b && rest) ≡ true → a ≡ b
+    level_words a b rest both = grind_qf only both
+same_fraction format (nan _ _ _) sign m e _ equal = absurd (false≢true equal)
+same_fraction format (inf _) sign m e _ equal = absurd (false≢true equal)
+
+pub same_pattern : (format : Format) (y : Float) → Compare.eq (rounded format y) y ≡ true
+    → (is_nan (rounded format y) ≡ is_nan y) × (to_bits format (rounded format y) ≡ to_bits format y)
+same_pattern format (nan _ _ _) equal = absurd (false≢true equal)
+same_pattern format (inf _) _ = (refl, refl)
+same_pattern format (fin sign m e) equal =
+    same_fraction format (round format sign (m * up e) (down e)) sign m e
+      (sign_of_signed (λ s. round format s (m * up e) (down e)) (λ s t. with_sign-round t format s (m * up e) (down e)) sign)
+      equal

@@ -129,7 +129,7 @@ def proof(ws,value,extra=(),decide=None,tail=leaves):
     final=value if callable(value) else (tuple(extra),value)
     return "    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in\n"+emit(ws,decide,final,tail=tail)
 
-HAND = "Blocks Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns Instructions".split()
+HAND = "Blocks Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns RoundTrip FloatCasts Instructions".split()
 
 
 ROUNDS = "divide divide_words make_positive give_quotient give_clamped give_rest move_quotient move_rest"
@@ -168,6 +168,7 @@ NAMES = {
     "Arm64Ops.Values": "to_bits-lt encoded-strict encoded-wrapping encoded_some to_bits-from_bits",
     "RattleArm64.Words": "add_with_carry al cc clz_op cond_holds cs eq ge gt hi le ls lt mi msub_op ne nv pl rbit_op rev16_op rev32_op rev64_op sbfm_op sdiv_op shift_asr shift_lsl shift_lsr shift_ror sign_extend smulh_op sub_with_borrow trunc ubfm_op udiv_op umulh_op vc vs",
     "Arm64Ops.Rounds": ROUNDS,
+    "Arm64Ops.Casts": " ".join(f"{how}_{f}_{t}" for how in ("cast", "saturated") for f in ("i64", "u64") for t in BITS),
     "RattleArm64.Simd": "fcvtzs fcvtzu fp_abs fp_add fp_cmp fp_cvt fp_div fp_maxnm fp_minnm fp_mul fp_neg fp_rint fp_sqrt fp_sub scvtf ucvtf",
     "RattleIeee.Arithmetic": "ties_away ties_even toward_negative toward_positive toward_zero",
     "RattleIeee.Float": "binary32 binary64 is_nan",
@@ -400,6 +401,6 @@ def write_operations(W, others):
     for g,bs in G.items():
         body=PRE.get(g,"")+"\n".join(bs)
         open(f"src/{g}.antt","w").write(f"-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- {DOC[g]}\n-- Written by `extract/extract.py` from the words that the emitter gave.\n\n{names_in(body)}\n{body}")
-    lib="Run Counts Bytes Instructions Spec Results Blocks Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns".split()+list(G)+others
+    lib="Run Counts Bytes Instructions Spec Results Blocks Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns RoundTrip FloatCasts".split()+list(G)+others
     open("src/Lib.antt","w").write("-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- The ARM64 backend's scalar operations, proved against the language's semantics.\n\n"+"".join(f"pub mod {m}\n" for m in lib))
 

@@ -1,0 +1,774 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Casts to and from floats.
+-- Written by `extract/extract.py` from the words that the emitter gave.
+
+from Arm64Ops.Blocks use one_then, with_vectors
+from Arm64Ops.Casts use cast_i64_i8, cast_i64_i16, cast_i64_i32, cast_i64_i64, cast_u64_u8, cast_u64_u16, cast_u64_u32, cast_u64_u64, saturated_i64_i8, saturated_i64_i16, saturated_i64_i32, saturated_i64_i64, saturated_u64_u8, saturated_u64_u16, saturated_u64_u32, saturated_u64_u64
+from Arm64Ops.Facts use wide_i8, wide_i16, wide_i32, wide_u8, wide_u16, wide_u32
+from Arm64Ops.FloatCasts use CorrectIntToFloat, CorrectFloatToFloat, CorrectFloatToInt, CorrectSaturatingToInt, signed_to_float, unsigned_to_float, signed_of, unsigned_of, signed_fits, unsigned_fits, casts_u8, saturates_u8, casts_u16, saturates_u16, casts_u32, saturates_u32, casts_u64, saturates_u64, casts_i8, saturates_i8, casts_i16, saturates_i16, casts_i32, saturates_i32, casts_i64, saturates_i64, read_signed, read_unsigned, float_to_float, float_to_itself, same_word, reduced_once
+from Arm64Ops.Instructions use does_1e22c000, does_1e624000, does_9e380000, does_9e780000, does_9e390000, does_9e790000, does_1e270000, does_9e670000, does_1e260000, does_9e660000, does_9e220000, does_9e620000, does_93401c00, does_93403c00, does_93407c00, does_9e230000, does_9e630000, does_d3401c00, does_d3403c00, does_d3407c00
+from Arm64Ops.Order use extended_i8, extended_u8, extended_i16, extended_u16, extended_i32, extended_u32, extended_i64, extended_u64
+from Arm64Ops.Results use Computes
+from Arm64Ops.Run use put, put_v, x
+from Arm64Ops.Spec use Holds, is_scratch, arrived, fetch_at, step
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌^◌
+from RattleArm64.Simd use fcvtzs, fcvtzu, fp_cvt, scvtf, ucvtf
+from RattleArm64.Words use sign_extend, trunc
+from RattleIeee.Float use binary32, binary64
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use i16, i32, i64, i8, u16, u32, u64, u8
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+use RattleLanguage.Syntax as S
+
+pub u8_to_f32 : CorrectIntToFloat u8 binary32 [ 0xd3401c00, 0x9e230000, 0x1e260000 ]
+u8_to_f32 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 8) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3401c00 c1 (fetch_at code 0 0xd3401c00 refl p0) refl (does_d3401c00 rights cpu) (
+    let c2 = put_v 0 (ucvtf 64 binary32 (x c1 0 % 2 ^ 64 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e230000 c2 (fetch_at code 1 0x9e230000 refl p1) refl (does_9e230000 rights c1) (
+    let c3 = put 0 (c2.registers.v 0 % 2 ^ 32) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x1e260000 c3 (fetch_at code 2 0x1e260000 refl p2) refl (does_1e260000 rights c2) (
+    arrived (record {
+      result = unsigned_to_float binary32 forgets u8 a v (x c1 0) (x c3 0) (wide_u8 a fit) (reduced_once (extended_u8 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub u16_to_f32 : CorrectIntToFloat u16 binary32 [ 0xd3403c00, 0x9e230000, 0x1e260000 ]
+u16_to_f32 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 16) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3403c00 c1 (fetch_at code 0 0xd3403c00 refl p0) refl (does_d3403c00 rights cpu) (
+    let c2 = put_v 0 (ucvtf 64 binary32 (x c1 0 % 2 ^ 64 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e230000 c2 (fetch_at code 1 0x9e230000 refl p1) refl (does_9e230000 rights c1) (
+    let c3 = put 0 (c2.registers.v 0 % 2 ^ 32) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x1e260000 c3 (fetch_at code 2 0x1e260000 refl p2) refl (does_1e260000 rights c2) (
+    arrived (record {
+      result = unsigned_to_float binary32 forgets u16 a v (x c1 0) (x c3 0) (wide_u16 a fit) (reduced_once (extended_u16 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub u32_to_f32 : CorrectIntToFloat u32 binary32 [ 0xd3407c00, 0x9e230000, 0x1e260000 ]
+u32_to_f32 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3407c00 c1 (fetch_at code 0 0xd3407c00 refl p0) refl (does_d3407c00 rights cpu) (
+    let c2 = put_v 0 (ucvtf 64 binary32 (x c1 0 % 2 ^ 64 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e230000 c2 (fetch_at code 1 0x9e230000 refl p1) refl (does_9e230000 rights c1) (
+    let c3 = put 0 (c2.registers.v 0 % 2 ^ 32) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x1e260000 c3 (fetch_at code 2 0x1e260000 refl p2) refl (does_1e260000 rights c2) (
+    arrived (record {
+      result = unsigned_to_float binary32 forgets u32 a v (x c1 0) (x c3 0) (wide_u32 a fit) (reduced_once (extended_u32 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub u64_to_f32 : CorrectIntToFloat u64 binary32 [ 0x9e230000, 0x1e260000 ]
+u64_to_f32 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (ucvtf 64 binary32 (x cpu 0 % 2 ^ 64 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9e230000 c1 (fetch_at code 0 0x9e230000 refl p0) refl (does_9e230000 rights cpu) (
+    let c2 = put 0 (c1.registers.v 0 % 2 ^ 32) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x1e260000 c2 (fetch_at code 1 0x1e260000 refl p1) refl (does_1e260000 rights c1) (
+    arrived (record {
+      result = unsigned_to_float binary32 forgets u64 a v (x cpu 0) (x c2 0) fit (same_word (extended_u64 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub i8_to_f32 : CorrectIntToFloat i8 binary32 [ 0x93401c00, 0x9e220000, 0x1e260000 ]
+i8_to_f32 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (sign_extend 8 64 (x cpu 0)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x93401c00 c1 (fetch_at code 0 0x93401c00 refl p0) refl (does_93401c00 rights cpu) (
+    let c2 = put_v 0 (scvtf 64 binary32 (x c1 0 % 2 ^ 64 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e220000 c2 (fetch_at code 1 0x9e220000 refl p1) refl (does_9e220000 rights c1) (
+    let c3 = put 0 (c2.registers.v 0 % 2 ^ 32) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x1e260000 c3 (fetch_at code 2 0x1e260000 refl p2) refl (does_1e260000 rights c2) (
+    arrived (record {
+      result = signed_to_float binary32 forgets i8 a v (x c1 0) (x c3 0) (wide_i8 a fit) (reduced_once (extended_i8 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub i16_to_f32 : CorrectIntToFloat i16 binary32 [ 0x93403c00, 0x9e220000, 0x1e260000 ]
+i16_to_f32 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (sign_extend 16 64 (x cpu 0)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x93403c00 c1 (fetch_at code 0 0x93403c00 refl p0) refl (does_93403c00 rights cpu) (
+    let c2 = put_v 0 (scvtf 64 binary32 (x c1 0 % 2 ^ 64 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e220000 c2 (fetch_at code 1 0x9e220000 refl p1) refl (does_9e220000 rights c1) (
+    let c3 = put 0 (c2.registers.v 0 % 2 ^ 32) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x1e260000 c3 (fetch_at code 2 0x1e260000 refl p2) refl (does_1e260000 rights c2) (
+    arrived (record {
+      result = signed_to_float binary32 forgets i16 a v (x c1 0) (x c3 0) (wide_i16 a fit) (reduced_once (extended_i16 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub i32_to_f32 : CorrectIntToFloat i32 binary32 [ 0x93407c00, 0x9e220000, 0x1e260000 ]
+i32_to_f32 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (sign_extend 32 64 (x cpu 0)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x93407c00 c1 (fetch_at code 0 0x93407c00 refl p0) refl (does_93407c00 rights cpu) (
+    let c2 = put_v 0 (scvtf 64 binary32 (x c1 0 % 2 ^ 64 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e220000 c2 (fetch_at code 1 0x9e220000 refl p1) refl (does_9e220000 rights c1) (
+    let c3 = put 0 (c2.registers.v 0 % 2 ^ 32) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x1e260000 c3 (fetch_at code 2 0x1e260000 refl p2) refl (does_1e260000 rights c2) (
+    arrived (record {
+      result = signed_to_float binary32 forgets i32 a v (x c1 0) (x c3 0) (wide_i32 a fit) (reduced_once (extended_i32 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub i64_to_f32 : CorrectIntToFloat i64 binary32 [ 0x9e220000, 0x1e260000 ]
+i64_to_f32 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (scvtf 64 binary32 (x cpu 0 % 2 ^ 64 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9e220000 c1 (fetch_at code 0 0x9e220000 refl p0) refl (does_9e220000 rights cpu) (
+    let c2 = put 0 (c1.registers.v 0 % 2 ^ 32) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x1e260000 c2 (fetch_at code 1 0x1e260000 refl p1) refl (does_1e260000 rights c1) (
+    arrived (record {
+      result = signed_to_float binary32 forgets i64 a v (x cpu 0) (x c2 0) fit (same_word (extended_i64 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+f32_to_signed_word : (r0 : ℕ) → Computes [ 0x1e270000, 0x9e380000 ] is_scratch 1 (λ cpu. x cpu 0 ≡ r0) (λ after. Holds i64 (x after 0) (signed_of binary32 r0))
+f32_to_signed_word r0 image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x1e270000 c1 (fetch_at code 0 0x1e270000 refl p0) refl (does_1e270000 rights cpu) (
+    let c2 = put 0 (fcvtzs binary32 64 (c1.registers.v 0)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e380000 c2 (fetch_at code 1 0x9e380000 refl p1) refl (does_9e380000 rights c1) (
+    arrived (record {
+      result = read_signed binary32 r0 (c1.registers.v 0) (x c2 0) (omega only held) refl;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+f32_to_unsigned_word : (r0 : ℕ) → Computes [ 0x1e270000, 0x9e390000 ] is_scratch 1 (λ cpu. x cpu 0 ≡ r0) (λ after. Holds u64 (x after 0) (pos (unsigned_of binary32 r0)))
+f32_to_unsigned_word r0 image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x1e270000 c1 (fetch_at code 0 0x1e270000 refl p0) refl (does_1e270000 rights cpu) (
+    let c2 = put 0 (fcvtzu binary32 64 (c1.registers.v 0)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e390000 c2 (fetch_at code 1 0x9e390000 refl p1) refl (does_9e390000 rights c1) (
+    arrived (record {
+      result = read_unsigned binary32 r0 (c1.registers.v 0) (x c2 0) (omega only held) refl;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub f32_to_u8 : CorrectFloatToInt binary32 u8 [ 0x1e270000, 0x9e390000, 0xd3401c00 ]
+f32_to_u8 a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e390000 ] [ 0xd3401c00 ] (f32_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [ 0xd3401c00 ] (cast_u64_u8 (pos (unsigned_of binary32 (x cpu 0))) v (unsigned_fits binary32 (x cpu 0)) (casts_u8 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_u8_saturated : CorrectSaturatingToInt binary32 u8 [ 0x1e270000, 0x9e390000, 0xd2801fe9, 0xeb09001f, 0x9a808120, 0xd3401c00 ]
+f32_to_u8_saturated a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e390000 ] [ 0xd2801fe9, 0xeb09001f, 0x9a808120, 0xd3401c00 ] (f32_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [ 0xd2801fe9, 0xeb09001f, 0x9a808120, 0xd3401c00 ] (saturated_u64_u8 (pos (unsigned_of binary32 (x cpu 0))) v (unsigned_fits binary32 (x cpu 0)) (saturates_u8 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_u16 : CorrectFloatToInt binary32 u16 [ 0x1e270000, 0x9e390000, 0xd3403c00 ]
+f32_to_u16 a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e390000 ] [ 0xd3403c00 ] (f32_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [ 0xd3403c00 ] (cast_u64_u16 (pos (unsigned_of binary32 (x cpu 0))) v (unsigned_fits binary32 (x cpu 0)) (casts_u16 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_u16_saturated : CorrectSaturatingToInt binary32 u16 [ 0x1e270000, 0x9e390000, 0xd29fffe9, 0xeb09001f, 0x9a808120, 0xd3403c00 ]
+f32_to_u16_saturated a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e390000 ] [ 0xd29fffe9, 0xeb09001f, 0x9a808120, 0xd3403c00 ] (f32_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [ 0xd29fffe9, 0xeb09001f, 0x9a808120, 0xd3403c00 ] (saturated_u64_u16 (pos (unsigned_of binary32 (x cpu 0))) v (unsigned_fits binary32 (x cpu 0)) (saturates_u16 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_u32 : CorrectFloatToInt binary32 u32 [ 0x1e270000, 0x9e390000, 0xd3407c00 ]
+f32_to_u32 a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e390000 ] [ 0xd3407c00 ] (f32_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [ 0xd3407c00 ] (cast_u64_u32 (pos (unsigned_of binary32 (x cpu 0))) v (unsigned_fits binary32 (x cpu 0)) (casts_u32 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_u32_saturated : CorrectSaturatingToInt binary32 u32 [ 0x1e270000, 0x9e390000, 0xd29fffe9, 0xf2bfffe9, 0xeb09001f, 0x9a808120, 0xd3407c00 ]
+f32_to_u32_saturated a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e390000 ] [ 0xd29fffe9, 0xf2bfffe9, 0xeb09001f, 0x9a808120, 0xd3407c00 ] (f32_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [ 0xd29fffe9, 0xf2bfffe9, 0xeb09001f, 0x9a808120, 0xd3407c00 ] (saturated_u64_u32 (pos (unsigned_of binary32 (x cpu 0))) v (unsigned_fits binary32 (x cpu 0)) (saturates_u32 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_u64 : CorrectFloatToInt binary32 u64 [ 0x1e270000, 0x9e390000 ]
+f32_to_u64 a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e390000 ] [] (f32_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [] (cast_u64_u64 (pos (unsigned_of binary32 (x cpu 0))) v (unsigned_fits binary32 (x cpu 0)) (casts_u64 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_u64_saturated : CorrectSaturatingToInt binary32 u64 [ 0x1e270000, 0x9e390000 ]
+f32_to_u64_saturated a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e390000 ] [] (f32_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [] (saturated_u64_u64 (pos (unsigned_of binary32 (x cpu 0))) v (unsigned_fits binary32 (x cpu 0)) (saturates_u64 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_i8 : CorrectFloatToInt binary32 i8 [ 0x1e270000, 0x9e380000, 0xd3401c00 ]
+f32_to_i8 a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e380000 ] [ 0xd3401c00 ] (f32_to_signed_word (x cpu 0))
+      (with_vectors 1 [ 0xd3401c00 ] (cast_i64_i8 (signed_of binary32 (x cpu 0)) v (signed_fits binary32 (x cpu 0)) (casts_i8 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_i8_saturated : CorrectSaturatingToInt binary32 i8 [ 0x1e270000, 0x9e380000, 0xd2800fe9, 0xeb09001f, 0x9a80c120, 0xd29ff009, 0xf2bfffe9, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3401c00 ]
+f32_to_i8_saturated a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e380000 ] [ 0xd2800fe9, 0xeb09001f, 0x9a80c120, 0xd29ff009, 0xf2bfffe9, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3401c00 ] (f32_to_signed_word (x cpu 0))
+      (with_vectors 1 [ 0xd2800fe9, 0xeb09001f, 0x9a80c120, 0xd29ff009, 0xf2bfffe9, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3401c00 ] (saturated_i64_i8 (signed_of binary32 (x cpu 0)) v (signed_fits binary32 (x cpu 0)) (saturates_i8 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_i16 : CorrectFloatToInt binary32 i16 [ 0x1e270000, 0x9e380000, 0xd3403c00 ]
+f32_to_i16 a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e380000 ] [ 0xd3403c00 ] (f32_to_signed_word (x cpu 0))
+      (with_vectors 1 [ 0xd3403c00 ] (cast_i64_i16 (signed_of binary32 (x cpu 0)) v (signed_fits binary32 (x cpu 0)) (casts_i16 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_i16_saturated : CorrectSaturatingToInt binary32 i16 [ 0x1e270000, 0x9e380000, 0xd28fffe9, 0xeb09001f, 0x9a80c120, 0xd2900009, 0xf2bfffe9, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3403c00 ]
+f32_to_i16_saturated a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e380000 ] [ 0xd28fffe9, 0xeb09001f, 0x9a80c120, 0xd2900009, 0xf2bfffe9, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3403c00 ] (f32_to_signed_word (x cpu 0))
+      (with_vectors 1 [ 0xd28fffe9, 0xeb09001f, 0x9a80c120, 0xd2900009, 0xf2bfffe9, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3403c00 ] (saturated_i64_i16 (signed_of binary32 (x cpu 0)) v (signed_fits binary32 (x cpu 0)) (saturates_i16 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_i32 : CorrectFloatToInt binary32 i32 [ 0x1e270000, 0x9e380000, 0xd3407c00 ]
+f32_to_i32 a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e380000 ] [ 0xd3407c00 ] (f32_to_signed_word (x cpu 0))
+      (with_vectors 1 [ 0xd3407c00 ] (cast_i64_i32 (signed_of binary32 (x cpu 0)) v (signed_fits binary32 (x cpu 0)) (casts_i32 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_i32_saturated : CorrectSaturatingToInt binary32 i32 [ 0x1e270000, 0x9e380000, 0xd29fffe9, 0xf2afffe9, 0xeb09001f, 0x9a80c120, 0xd2b00009, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3407c00 ]
+f32_to_i32_saturated a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e380000 ] [ 0xd29fffe9, 0xf2afffe9, 0xeb09001f, 0x9a80c120, 0xd2b00009, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3407c00 ] (f32_to_signed_word (x cpu 0))
+      (with_vectors 1 [ 0xd29fffe9, 0xf2afffe9, 0xeb09001f, 0x9a80c120, 0xd2b00009, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3407c00 ] (saturated_i64_i32 (signed_of binary32 (x cpu 0)) v (signed_fits binary32 (x cpu 0)) (saturates_i32 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_i64 : CorrectFloatToInt binary32 i64 [ 0x1e270000, 0x9e380000 ]
+f32_to_i64 a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e380000 ] [] (f32_to_signed_word (x cpu 0))
+      (with_vectors 1 [] (cast_i64_i64 (signed_of binary32 (x cpu 0)) v (signed_fits binary32 (x cpu 0)) (casts_i64 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_i64_saturated : CorrectSaturatingToInt binary32 i64 [ 0x1e270000, 0x9e380000 ]
+f32_to_i64_saturated a v gives image rights cpu start code held =
+    one_then [ 0x1e270000, 0x9e380000 ] [] (f32_to_signed_word (x cpu 0))
+      (with_vectors 1 [] (saturated_i64_i64 (signed_of binary32 (x cpu 0)) v (signed_fits binary32 (x cpu 0)) (saturates_i64 binary32 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f32_to_f32 : CorrectFloatToFloat binary32 binary32 []
+f32_to_f32 forgets a v turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    arrived (record {
+      result = float_to_itself binary32 forgets (x cpu 0) a v held turns;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p0;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })
+
+pub f32_to_f64 : CorrectFloatToFloat binary32 binary64 [ 0x1e270000, 0x1e22c000, 0x9e660000 ]
+f32_to_f64 forgets a v turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x1e270000 c1 (fetch_at code 0 0x1e270000 refl p0) refl (does_1e270000 rights cpu) (
+    let c2 = put_v 0 (fp_cvt binary32 binary64 (c1.registers.v 0)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x1e22c000 c2 (fetch_at code 1 0x1e22c000 refl p1) refl (does_1e22c000 rights c1) (
+    let c3 = put 0 (c2.registers.v 0 % 2 ^ 64) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9e660000 c3 (fetch_at code 2 0x9e660000 refl p2) refl (does_9e660000 rights c2) (
+    arrived (record {
+      result = float_to_float binary32 binary64 forgets (x cpu 0) (c1.registers.v 0) (x c3 0) a v held turns omega omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub u8_to_f64 : CorrectIntToFloat u8 binary64 [ 0xd3401c00, 0x9e630000, 0x9e660000 ]
+u8_to_f64 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 8) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3401c00 c1 (fetch_at code 0 0xd3401c00 refl p0) refl (does_d3401c00 rights cpu) (
+    let c2 = put_v 0 (ucvtf 64 binary64 (x c1 0 % 2 ^ 64 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e630000 c2 (fetch_at code 1 0x9e630000 refl p1) refl (does_9e630000 rights c1) (
+    let c3 = put 0 (c2.registers.v 0 % 2 ^ 64) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9e660000 c3 (fetch_at code 2 0x9e660000 refl p2) refl (does_9e660000 rights c2) (
+    arrived (record {
+      result = unsigned_to_float binary64 forgets u8 a v (x c1 0) (x c3 0) (wide_u8 a fit) (reduced_once (extended_u8 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub u16_to_f64 : CorrectIntToFloat u16 binary64 [ 0xd3403c00, 0x9e630000, 0x9e660000 ]
+u16_to_f64 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 16) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3403c00 c1 (fetch_at code 0 0xd3403c00 refl p0) refl (does_d3403c00 rights cpu) (
+    let c2 = put_v 0 (ucvtf 64 binary64 (x c1 0 % 2 ^ 64 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e630000 c2 (fetch_at code 1 0x9e630000 refl p1) refl (does_9e630000 rights c1) (
+    let c3 = put 0 (c2.registers.v 0 % 2 ^ 64) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9e660000 c3 (fetch_at code 2 0x9e660000 refl p2) refl (does_9e660000 rights c2) (
+    arrived (record {
+      result = unsigned_to_float binary64 forgets u16 a v (x c1 0) (x c3 0) (wide_u16 a fit) (reduced_once (extended_u16 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub u32_to_f64 : CorrectIntToFloat u32 binary64 [ 0xd3407c00, 0x9e630000, 0x9e660000 ]
+u32_to_f64 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3407c00 c1 (fetch_at code 0 0xd3407c00 refl p0) refl (does_d3407c00 rights cpu) (
+    let c2 = put_v 0 (ucvtf 64 binary64 (x c1 0 % 2 ^ 64 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e630000 c2 (fetch_at code 1 0x9e630000 refl p1) refl (does_9e630000 rights c1) (
+    let c3 = put 0 (c2.registers.v 0 % 2 ^ 64) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9e660000 c3 (fetch_at code 2 0x9e660000 refl p2) refl (does_9e660000 rights c2) (
+    arrived (record {
+      result = unsigned_to_float binary64 forgets u32 a v (x c1 0) (x c3 0) (wide_u32 a fit) (reduced_once (extended_u32 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub u64_to_f64 : CorrectIntToFloat u64 binary64 [ 0x9e630000, 0x9e660000 ]
+u64_to_f64 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (ucvtf 64 binary64 (x cpu 0 % 2 ^ 64 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9e630000 c1 (fetch_at code 0 0x9e630000 refl p0) refl (does_9e630000 rights cpu) (
+    let c2 = put 0 (c1.registers.v 0 % 2 ^ 64) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e660000 c2 (fetch_at code 1 0x9e660000 refl p1) refl (does_9e660000 rights c1) (
+    arrived (record {
+      result = unsigned_to_float binary64 forgets u64 a v (x cpu 0) (x c2 0) fit (same_word (extended_u64 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub i8_to_f64 : CorrectIntToFloat i8 binary64 [ 0x93401c00, 0x9e620000, 0x9e660000 ]
+i8_to_f64 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (sign_extend 8 64 (x cpu 0)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x93401c00 c1 (fetch_at code 0 0x93401c00 refl p0) refl (does_93401c00 rights cpu) (
+    let c2 = put_v 0 (scvtf 64 binary64 (x c1 0 % 2 ^ 64 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e620000 c2 (fetch_at code 1 0x9e620000 refl p1) refl (does_9e620000 rights c1) (
+    let c3 = put 0 (c2.registers.v 0 % 2 ^ 64) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9e660000 c3 (fetch_at code 2 0x9e660000 refl p2) refl (does_9e660000 rights c2) (
+    arrived (record {
+      result = signed_to_float binary64 forgets i8 a v (x c1 0) (x c3 0) (wide_i8 a fit) (reduced_once (extended_i8 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub i16_to_f64 : CorrectIntToFloat i16 binary64 [ 0x93403c00, 0x9e620000, 0x9e660000 ]
+i16_to_f64 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (sign_extend 16 64 (x cpu 0)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x93403c00 c1 (fetch_at code 0 0x93403c00 refl p0) refl (does_93403c00 rights cpu) (
+    let c2 = put_v 0 (scvtf 64 binary64 (x c1 0 % 2 ^ 64 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e620000 c2 (fetch_at code 1 0x9e620000 refl p1) refl (does_9e620000 rights c1) (
+    let c3 = put 0 (c2.registers.v 0 % 2 ^ 64) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9e660000 c3 (fetch_at code 2 0x9e660000 refl p2) refl (does_9e660000 rights c2) (
+    arrived (record {
+      result = signed_to_float binary64 forgets i16 a v (x c1 0) (x c3 0) (wide_i16 a fit) (reduced_once (extended_i16 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub i32_to_f64 : CorrectIntToFloat i32 binary64 [ 0x93407c00, 0x9e620000, 0x9e660000 ]
+i32_to_f64 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (sign_extend 32 64 (x cpu 0)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x93407c00 c1 (fetch_at code 0 0x93407c00 refl p0) refl (does_93407c00 rights cpu) (
+    let c2 = put_v 0 (scvtf 64 binary64 (x c1 0 % 2 ^ 64 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e620000 c2 (fetch_at code 1 0x9e620000 refl p1) refl (does_9e620000 rights c1) (
+    let c3 = put 0 (c2.registers.v 0 % 2 ^ 64) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9e660000 c3 (fetch_at code 2 0x9e660000 refl p2) refl (does_9e660000 rights c2) (
+    arrived (record {
+      result = signed_to_float binary64 forgets i32 a v (x c1 0) (x c3 0) (wide_i32 a fit) (reduced_once (extended_i32 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub i64_to_f64 : CorrectIntToFloat i64 binary64 [ 0x9e620000, 0x9e660000 ]
+i64_to_f64 forgets a v fit turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (scvtf 64 binary64 (x cpu 0 % 2 ^ 64 % 2 ^ 64)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9e620000 c1 (fetch_at code 0 0x9e620000 refl p0) refl (does_9e620000 rights cpu) (
+    let c2 = put 0 (c1.registers.v 0 % 2 ^ 64) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e660000 c2 (fetch_at code 1 0x9e660000 refl p1) refl (does_9e660000 rights c1) (
+    arrived (record {
+      result = signed_to_float binary64 forgets i64 a v (x cpu 0) (x c2 0) fit (same_word (extended_i64 (x cpu 0) a fit held)) turns omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+f64_to_signed_word : (r0 : ℕ) → Computes [ 0x9e670000, 0x9e780000 ] is_scratch 1 (λ cpu. x cpu 0 ≡ r0) (λ after. Holds i64 (x after 0) (signed_of binary64 r0))
+f64_to_signed_word r0 image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 64) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9e670000 c1 (fetch_at code 0 0x9e670000 refl p0) refl (does_9e670000 rights cpu) (
+    let c2 = put 0 (fcvtzs binary64 64 (c1.registers.v 0)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e780000 c2 (fetch_at code 1 0x9e780000 refl p1) refl (does_9e780000 rights c1) (
+    arrived (record {
+      result = read_signed binary64 r0 (c1.registers.v 0) (x c2 0) (omega only held) refl;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+f64_to_unsigned_word : (r0 : ℕ) → Computes [ 0x9e670000, 0x9e790000 ] is_scratch 1 (λ cpu. x cpu 0 ≡ r0) (λ after. Holds u64 (x after 0) (pos (unsigned_of binary64 r0)))
+f64_to_unsigned_word r0 image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 64) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9e670000 c1 (fetch_at code 0 0x9e670000 refl p0) refl (does_9e670000 rights cpu) (
+    let c2 = put 0 (fcvtzu binary64 64 (c1.registers.v 0)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x9e790000 c2 (fetch_at code 1 0x9e790000 refl p1) refl (does_9e790000 rights c1) (
+    arrived (record {
+      result = read_unsigned binary64 r0 (c1.registers.v 0) (x c2 0) (omega only held) refl;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p2;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))
+
+pub f64_to_u8 : CorrectFloatToInt binary64 u8 [ 0x9e670000, 0x9e790000, 0xd3401c00 ]
+f64_to_u8 a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e790000 ] [ 0xd3401c00 ] (f64_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [ 0xd3401c00 ] (cast_u64_u8 (pos (unsigned_of binary64 (x cpu 0))) v (unsigned_fits binary64 (x cpu 0)) (casts_u8 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_u8_saturated : CorrectSaturatingToInt binary64 u8 [ 0x9e670000, 0x9e790000, 0xd2801fe9, 0xeb09001f, 0x9a808120, 0xd3401c00 ]
+f64_to_u8_saturated a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e790000 ] [ 0xd2801fe9, 0xeb09001f, 0x9a808120, 0xd3401c00 ] (f64_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [ 0xd2801fe9, 0xeb09001f, 0x9a808120, 0xd3401c00 ] (saturated_u64_u8 (pos (unsigned_of binary64 (x cpu 0))) v (unsigned_fits binary64 (x cpu 0)) (saturates_u8 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_u16 : CorrectFloatToInt binary64 u16 [ 0x9e670000, 0x9e790000, 0xd3403c00 ]
+f64_to_u16 a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e790000 ] [ 0xd3403c00 ] (f64_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [ 0xd3403c00 ] (cast_u64_u16 (pos (unsigned_of binary64 (x cpu 0))) v (unsigned_fits binary64 (x cpu 0)) (casts_u16 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_u16_saturated : CorrectSaturatingToInt binary64 u16 [ 0x9e670000, 0x9e790000, 0xd29fffe9, 0xeb09001f, 0x9a808120, 0xd3403c00 ]
+f64_to_u16_saturated a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e790000 ] [ 0xd29fffe9, 0xeb09001f, 0x9a808120, 0xd3403c00 ] (f64_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [ 0xd29fffe9, 0xeb09001f, 0x9a808120, 0xd3403c00 ] (saturated_u64_u16 (pos (unsigned_of binary64 (x cpu 0))) v (unsigned_fits binary64 (x cpu 0)) (saturates_u16 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_u32 : CorrectFloatToInt binary64 u32 [ 0x9e670000, 0x9e790000, 0xd3407c00 ]
+f64_to_u32 a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e790000 ] [ 0xd3407c00 ] (f64_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [ 0xd3407c00 ] (cast_u64_u32 (pos (unsigned_of binary64 (x cpu 0))) v (unsigned_fits binary64 (x cpu 0)) (casts_u32 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_u32_saturated : CorrectSaturatingToInt binary64 u32 [ 0x9e670000, 0x9e790000, 0xd29fffe9, 0xf2bfffe9, 0xeb09001f, 0x9a808120, 0xd3407c00 ]
+f64_to_u32_saturated a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e790000 ] [ 0xd29fffe9, 0xf2bfffe9, 0xeb09001f, 0x9a808120, 0xd3407c00 ] (f64_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [ 0xd29fffe9, 0xf2bfffe9, 0xeb09001f, 0x9a808120, 0xd3407c00 ] (saturated_u64_u32 (pos (unsigned_of binary64 (x cpu 0))) v (unsigned_fits binary64 (x cpu 0)) (saturates_u32 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_u64 : CorrectFloatToInt binary64 u64 [ 0x9e670000, 0x9e790000 ]
+f64_to_u64 a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e790000 ] [] (f64_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [] (cast_u64_u64 (pos (unsigned_of binary64 (x cpu 0))) v (unsigned_fits binary64 (x cpu 0)) (casts_u64 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_u64_saturated : CorrectSaturatingToInt binary64 u64 [ 0x9e670000, 0x9e790000 ]
+f64_to_u64_saturated a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e790000 ] [] (f64_to_unsigned_word (x cpu 0))
+      (with_vectors 1 [] (saturated_u64_u64 (pos (unsigned_of binary64 (x cpu 0))) v (unsigned_fits binary64 (x cpu 0)) (saturates_u64 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_i8 : CorrectFloatToInt binary64 i8 [ 0x9e670000, 0x9e780000, 0xd3401c00 ]
+f64_to_i8 a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e780000 ] [ 0xd3401c00 ] (f64_to_signed_word (x cpu 0))
+      (with_vectors 1 [ 0xd3401c00 ] (cast_i64_i8 (signed_of binary64 (x cpu 0)) v (signed_fits binary64 (x cpu 0)) (casts_i8 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_i8_saturated : CorrectSaturatingToInt binary64 i8 [ 0x9e670000, 0x9e780000, 0xd2800fe9, 0xeb09001f, 0x9a80c120, 0xd29ff009, 0xf2bfffe9, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3401c00 ]
+f64_to_i8_saturated a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e780000 ] [ 0xd2800fe9, 0xeb09001f, 0x9a80c120, 0xd29ff009, 0xf2bfffe9, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3401c00 ] (f64_to_signed_word (x cpu 0))
+      (with_vectors 1 [ 0xd2800fe9, 0xeb09001f, 0x9a80c120, 0xd29ff009, 0xf2bfffe9, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3401c00 ] (saturated_i64_i8 (signed_of binary64 (x cpu 0)) v (signed_fits binary64 (x cpu 0)) (saturates_i8 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_i16 : CorrectFloatToInt binary64 i16 [ 0x9e670000, 0x9e780000, 0xd3403c00 ]
+f64_to_i16 a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e780000 ] [ 0xd3403c00 ] (f64_to_signed_word (x cpu 0))
+      (with_vectors 1 [ 0xd3403c00 ] (cast_i64_i16 (signed_of binary64 (x cpu 0)) v (signed_fits binary64 (x cpu 0)) (casts_i16 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_i16_saturated : CorrectSaturatingToInt binary64 i16 [ 0x9e670000, 0x9e780000, 0xd28fffe9, 0xeb09001f, 0x9a80c120, 0xd2900009, 0xf2bfffe9, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3403c00 ]
+f64_to_i16_saturated a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e780000 ] [ 0xd28fffe9, 0xeb09001f, 0x9a80c120, 0xd2900009, 0xf2bfffe9, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3403c00 ] (f64_to_signed_word (x cpu 0))
+      (with_vectors 1 [ 0xd28fffe9, 0xeb09001f, 0x9a80c120, 0xd2900009, 0xf2bfffe9, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3403c00 ] (saturated_i64_i16 (signed_of binary64 (x cpu 0)) v (signed_fits binary64 (x cpu 0)) (saturates_i16 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_i32 : CorrectFloatToInt binary64 i32 [ 0x9e670000, 0x9e780000, 0xd3407c00 ]
+f64_to_i32 a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e780000 ] [ 0xd3407c00 ] (f64_to_signed_word (x cpu 0))
+      (with_vectors 1 [ 0xd3407c00 ] (cast_i64_i32 (signed_of binary64 (x cpu 0)) v (signed_fits binary64 (x cpu 0)) (casts_i32 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_i32_saturated : CorrectSaturatingToInt binary64 i32 [ 0x9e670000, 0x9e780000, 0xd29fffe9, 0xf2afffe9, 0xeb09001f, 0x9a80c120, 0xd2b00009, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3407c00 ]
+f64_to_i32_saturated a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e780000 ] [ 0xd29fffe9, 0xf2afffe9, 0xeb09001f, 0x9a80c120, 0xd2b00009, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3407c00 ] (f64_to_signed_word (x cpu 0))
+      (with_vectors 1 [ 0xd29fffe9, 0xf2afffe9, 0xeb09001f, 0x9a80c120, 0xd2b00009, 0xf2dfffe9, 0xf2ffffe9, 0xeb09001f, 0x9a80b120, 0xd3407c00 ] (saturated_i64_i32 (signed_of binary64 (x cpu 0)) v (signed_fits binary64 (x cpu 0)) (saturates_i32 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_i64 : CorrectFloatToInt binary64 i64 [ 0x9e670000, 0x9e780000 ]
+f64_to_i64 a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e780000 ] [] (f64_to_signed_word (x cpu 0))
+      (with_vectors 1 [] (cast_i64_i64 (signed_of binary64 (x cpu 0)) v (signed_fits binary64 (x cpu 0)) (casts_i64 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_i64_saturated : CorrectSaturatingToInt binary64 i64 [ 0x9e670000, 0x9e780000 ]
+f64_to_i64_saturated a v gives image rights cpu start code held =
+    one_then [ 0x9e670000, 0x9e780000 ] [] (f64_to_signed_word (x cpu 0))
+      (with_vectors 1 [] (saturated_i64_i64 (signed_of binary64 (x cpu 0)) v (signed_fits binary64 (x cpu 0)) (saturates_i64 binary64 (x cpu 0) a v held gives)))
+      image rights cpu start code refl
+
+pub f64_to_f32 : CorrectFloatToFloat binary64 binary32 [ 0x9e670000, 0x1e624000, 0x1e260000 ]
+f64_to_f32 forgets a v turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put_v 0 (x cpu 0 % 2 ^ 64 % 2 ^ 64) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x9e670000 c1 (fetch_at code 0 0x9e670000 refl p0) refl (does_9e670000 rights cpu) (
+    let c2 = put_v 0 (fp_cvt binary64 binary32 (c1.registers.v 0)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x1e624000 c2 (fetch_at code 1 0x1e624000 refl p1) refl (does_1e624000 rights c1) (
+    let c3 = put 0 (c2.registers.v 0 % 2 ^ 32) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x1e260000 c3 (fetch_at code 2 0x1e260000 refl p2) refl (does_1e260000 rights c2) (
+    arrived (record {
+      result = float_to_float binary64 binary32 forgets (x cpu 0) (c1.registers.v 0) (x c3 0) a v held turns omega omega;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub f64_to_f64 : CorrectFloatToFloat binary64 binary64 []
+f64_to_f64 forgets a v turns image rights cpu start code held =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    arrived (record {
+      result = float_to_itself binary64 forgets (x cpu 0) a v held turns;
+      untouched = λ i other. grind_qf only other;
+      untouched_v = λ i other. grind_qf only other;
+      next = p0;
+      same_memory = refl;
+      same_sp = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })

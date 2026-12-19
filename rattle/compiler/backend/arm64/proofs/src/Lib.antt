@@ -29,6 +29,8 @@ pub mod LongQuotient
 pub mod Carryless
 pub mod FloatValues
 pub mod FloatSigns
+pub mod RoundTrip
+pub mod FloatCasts
 pub mod Arithmetic
 pub mod Logic
 pub mod Comparison
@@ -42,6 +44,7 @@ pub mod Bools
 pub mod Casts
 pub mod Wider
 pub mod FloatOperations
+pub mod CastsOfFloats
 pub mod CarrylessProducts
 pub mod Rounds
 pub mod LongDivision

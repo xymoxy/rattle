@@ -181,3 +181,21 @@ around words {is_free} {vectors} Inv {R = R} again out (suc n) image rights cpu 
       and_then
         (around words Inv again out n image rights back (omega only (same, start)) (subst (λ p. Loaded image p words) (sym same) code) done.result)
         λ after finished. arrived (subst (λ k. Done k is_free vectors R cpu after) {x = 0 + length words} {y = length words} omega (done_both done finished))
+
+-- A block that leaves every V register alone leaves all but the first ones.
+pub with_vectors : (vectors : ℕ) (words : List ℕ) {is_free : ℕ → Bool} {P Q : Cpu Registers → Type 0}
+    → Computes words is_free 0 P Q → Computes words is_free vectors P Q
+with_vectors vectors words block image rights cpu start code held =
+    and_then (block image rights cpu start code held) λ after done.
+      arrived (record {
+        result = done.result;
+        untouched = done.untouched;
+        untouched_v = λ i above. done.untouched_v i omega;
+        next = done.next;
+        same_memory = done.same_memory;
+        same_sp = done.same_sp;
+        same_fpcr = done.same_fpcr;
+        same_fpsr = done.same_fpsr;
+        same_tpidrro = done.same_tpidrro;
+        same_exclusive = done.same_exclusive;
+      })

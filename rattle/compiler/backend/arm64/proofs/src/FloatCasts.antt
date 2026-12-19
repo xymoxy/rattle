@@ -1,0 +1,856 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The last steps of the proofs about casts to and from floats.
+
+from Prim.Native.Nat use min, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Arm64Ops.FloatSigns use result_seen, same_pattern
+from Arm64Ops.FloatValues use
+    HoldsFloat, exactly, float_type, found, holds_result, holds_value, if_number, in_format, in_register, reads, seen,
+    small_pattern
+from Arm64Ops.Order use word_of
+from Arm64Ops.Results use Computes
+from Arm64Ops.RoundTrip use round_keeps
+from Arm64Ops.Run use x
+from Arm64Ops.Spec use Holds, by_cases, encoded, is_scratch
+from Arm64Ops.Values use encoded_some
+from Arm64Ops.Wide use to_signed-word_of
+from RattleArm64.Simd use fcvtzs, fcvtzu, fp_bits, fp_cvt, fp_load, scvtf, ucvtf
+from RattleIeee.Bits use of_bits, to_bits
+use RattleIeee.Compare
+from RattleIeee.Convert use of_int, rounded, to_signed
+from RattleIeee.Float use Float, Format, canonical_nan, canonicalize, down, fin, inf, is_nan, nan, up
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, ℤ
+from RattleLanguage.Floats use FloatTy, as_float, float_result, float_value
+from RattleLanguage.Operators use cast_value, clamp, exact, rounded_value, saturated_value, truncated_value
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Syntax use IntTy, Mode, any_nan, i16, i32, i64, i8, saturating, strict, u16, u32, u64, u8, wrapping
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value, fits, int, width, float as S_float, maybe_nan as S_maybe
+from RattleSep.Proofs.Ieee.Bits use of_bits-fits, to_bits-of_bits
+use RattleSep.Proofs.Ieee.Fits
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.List use List
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The type of a float, or of one that may be a NaN.
+abbrev pub float_ty : Format → (is_maybe_nan : Bool) → S.Ty
+float_ty format forgets = cond forgets (S.Ty.maybe_nan format) (S.Ty.float format)
+
+-- The casts that the backend gives the same code.
+pub data Turns (to : S.Ty) (value v : Value) : Type 0 where
+  by_cast : cast_value to value ≡ some v → Turns to value v
+  by_truncating : truncated_value to value ≡ some v → Turns to value v
+  by_rounding : (mode : Mode) → rounded_value mode to value ≡ some v → Turns to value v
+
+abbrev pub CorrectIntToFloat : IntTy → Format → List ℕ → Type 0
+CorrectIntToFloat from_ format words =
+    (forgets : Bool) (a : ℤ) (v : Value)
+    → fits from_ a ≡ true
+    → Turns (float_ty format forgets) (int from_ a) v
+    → Computes words is_scratch 1 (λ cpu. Holds from_ (x cpu 0) a) (λ after. HoldsFloat format (x after 0) v)
+
+abbrev pub CorrectFloatToFloat : (from_ to : Format) → List ℕ → Type 0
+CorrectFloatToFloat from_ to words =
+    (forgets : Bool) (a v : Value)
+    → Turns (float_ty to forgets) a v
+    → Computes words is_scratch 1 (λ cpu. HoldsFloat from_ (x cpu 0) a) (λ after. HoldsFloat to (x after 0) v)
+
+abbrev pub CorrectFloatToInt : Format → IntTy → List ℕ → Type 0
+CorrectFloatToInt format to words =
+    (a v : Value)
+    → Turns (S.Ty.int to) a v
+    → Computes words is_scratch 1 (λ cpu. HoldsFloat format (x cpu 0) a) (λ after. x after 0 % 2 ^ 64 ≡ encoded v)
+
+abbrev pub CorrectSaturatingToInt : Format → IntTy → List ℕ → Type 0
+CorrectSaturatingToInt format to words =
+    (a v : Value)
+    → saturated_value (S.Ty.int to) a ≡ some v
+    → Computes words is_scratch 1 (λ cpu. HoldsFloat format (x cpu 0) a) (λ after. x after 0 % 2 ^ 64 ≡ encoded v)
+
+-- ---- From an integer
+
+from_int : (format : Format) (forgets : Bool) (own : IntTy) (a : ℤ) (v : Value)
+    → Turns (float_ty format forgets) (int own a) v
+    → (mode : Mode) × (float_result mode (float_type format forgets) (of_int format a) ≡ some v)
+from_int format true own a v (by_cast gives) = (strict, when _ _ v gives)
+  where
+    when : (c : Bool) (r : Option Value) (v : Value) → cond c r none ≡ some v → r ≡ some v
+    when true r v is = is
+    when false r v is = absurd (none-ne-some v is)
+from_int format false own a v (by_cast gives) = (strict, when _ _ v gives)
+  where
+    when : (c : Bool) (r : Option Value) (v : Value) → cond c r none ≡ some v → r ≡ some v
+    when true r v is = is
+    when false r v is = absurd (none-ne-some v is)
+from_int format true own a v (by_truncating gives) = absurd (none-ne-some v gives)
+from_int format false own a v (by_truncating gives) = absurd (none-ne-some v gives)
+from_int format true own a v (by_rounding strict gives) = (strict, gives)
+from_int format true own a v (by_rounding any_nan gives) = absurd (none-ne-some v gives)
+from_int format true own a v (by_rounding wrapping gives) = absurd (none-ne-some v gives)
+from_int format true own a v (by_rounding saturating gives) = absurd (none-ne-some v gives)
+from_int format false own a v (by_rounding strict gives) = (strict, gives)
+from_int format false own a v (by_rounding any_nan gives) = (any_nan, gives)
+from_int format false own a v (by_rounding wrapping gives) = (wrapping, gives)
+from_int format false own a v (by_rounding saturating gives) = (saturating, gives)
+
+holds_int : (format : Format) (forgets : Bool) (own : IntTy) (a : ℤ) (v : Value) (r : ℕ)
+    → Turns (float_ty format forgets) (int own a) v
+    → r % 2 ^ fp_bits format ≡ to_bits format (of_int format a) % 2 ^ fp_bits format
+    → HoldsFloat format r v
+holds_int format forgets own a v r turns is =
+    let (mode, gives) = from_int format forgets own a v turns in
+    let it = in_format format (of_int format a) (Fits.of_int-fits format a) in
+    holds_result mode format r forgets (of_int format a) v it (is ∙ native.Nat.mod-eq_of_lt it.small) gives
+
+pub signed_to_float : (format : Format) (forgets : Bool) (own : IntTy) (a : ℤ) (v : Value) (s r : ℕ)
+    → fits i64 a ≡ true → s % 2 ^ 64 ≡ word_of a
+    → Turns (float_ty format forgets) (int own a) v
+    → r % 2 ^ fp_bits format ≡ scvtf 64 format (s % 2 ^ 64 % 2 ^ 64)
+    → HoldsFloat format r v
+signed_to_float format forgets own a v s r fit held turns is =
+    let number : RattleArm64.Words.to_signed 64 (s % 2 ^ 64 % 2 ^ 64) ≡ a =
+      ap (λ n. RattleArm64.Words.to_signed 64 (n % 2 ^ 64)) held ∙ to_signed-word_of a fit in
+    holds_int format forgets own a v r turns (is ∙ ap (λ n. to_bits format (of_int format n) % 2 ^ fp_bits format) number)
+
+pub unsigned_to_float : (format : Format) (forgets : Bool) (own : IntTy) (a : ℤ) (v : Value) (s r : ℕ)
+    → fits u64 a ≡ true → s % 2 ^ 64 ≡ word_of a
+    → Turns (float_ty format forgets) (int own a) v
+    → r % 2 ^ fp_bits format ≡ ucvtf 64 format (s % 2 ^ 64 % 2 ^ 64)
+    → HoldsFloat format r v
+unsigned_to_float format forgets own (pos a) v s r fit held turns is =
+    let number : s % 2 ^ 64 % 2 ^ 64 % 2 ^ 64 ≡ a = grind_qf only (held, fit) in
+    holds_int format forgets own (pos a) v r turns (is ∙ ap (λ n. to_bits format (of_int format (pos n)) % 2 ^ fp_bits format) number)
+unsigned_to_float format forgets own (negsuc a) v s r fit held turns is = absurd (false≢true (grind_qf only fit))
+
+-- ---- To an integer. The instruction reads the number with more room than the type has.
+
+pub signed_of : Format → (register : ℕ) → ℤ
+signed_of format r = to_signed 63 (fp_load format r)
+
+pub unsigned_of : Format → (register : ℕ) → ℕ
+unsigned_of format r = fcvtzu format 64 r
+
+unfoldable to_unsigned : Float → ℕ
+to_unsigned (nan _ _ _) = 0
+to_unsigned (inf true) = 0
+to_unsigned (inf false) = 2 ^ 64 - 1
+to_unsigned (fin true _ _) = 0
+to_unsigned (fin false m e) = min (m * up e / down e) (2 ^ 64 - 1)
+
+unsigned_is : (format : Format) (r : ℕ) → unsigned_of format r ≡ to_unsigned (fp_load format r)
+unfolding unsigned_of to_unsigned
+unsigned_is format r = go (fp_load format r)
+  where
+    go : (x : Float) → elim x [
+          | nan _ _ _ ↦ 0
+          | inf true ↦ 0
+          | inf false ↦ RattleArm64.Words.ones 64
+          | fin true _ _ ↦ 0
+          | fin false m e ↦ min (m * up e / down e) (RattleArm64.Words.ones 64)
+        ] ≡ to_unsigned x
+    go (nan _ _ _) = refl
+    go (inf true) = refl
+    go (inf false) = refl
+    go (fin true _ _) = refl
+    go (fin false _ _) = refl
+
+pub signed_fits : (format : Format) (r : ℕ) → fits i64 (signed_of format r) ≡ true
+unfolding signed_of
+signed_fits format r = go (fp_load format r)
+  where
+    go : (x : Float) → fits i64 (to_signed 63 x) ≡ true
+    go (nan _ _ _) = refl
+    go (inf true) = refl
+    go (inf false) = refl
+    go (fin true m e) = grind_qf
+    go (fin false m e) = grind_qf
+
+pub unsigned_fits : (format : Format) (r : ℕ) → fits u64 (pos (unsigned_of format r)) ≡ true
+unfolding to_unsigned
+unsigned_fits format r = ap (λ n. fits u64 (pos n)) (unsigned_is format r) ∙ go (fp_load format r)
+  where
+    go : (x : Float) → fits u64 (pos (to_unsigned x)) ≡ true
+    go (nan _ _ _) = refl
+    go (inf true) = refl
+    go (inf false) = refl
+    go (fin true m e) = refl
+    go (fin false m e) = grind_qf
+
+ignores : (h : ℕ) (p : Bool) (x : Float) → to_signed h (seen p x) ≡ to_signed h x
+ignores h true (nan _ _ _) = refl
+ignores h true (inf _) = refl
+ignores h true (fin _ _ _) = refl
+ignores h false x = refl
+
+whole_u8 : (y : Float) → fits u8 (to_signed 64 y) ≡ true → pos (to_unsigned y) ≡ to_signed 64 y
+unfolding to_unsigned
+whole_u8 (nan _ _ _) fit = refl
+whole_u8 (inf true) fit = absurd (false≢true fit)
+whole_u8 (inf false) fit = absurd (false≢true fit)
+whole_u8 (fin true m e) fit = grind_qf only fit
+whole_u8 (fin false m e) fit = grind_qf only fit
+
+cut_u8 : (y : Float) → fits u8 (to_signed 9 y) ≡ true → pos (to_unsigned y) ≡ to_signed 9 y
+unfolding to_unsigned
+cut_u8 (nan _ _ _) fit = refl
+cut_u8 (inf true) fit = absurd (false≢true fit)
+cut_u8 (inf false) fit = absurd (false≢true fit)
+cut_u8 (fin true m e) fit = grind_qf only fit
+cut_u8 (fin false m e) fit = grind_qf only fit
+
+ends_u8 : (y : Float) → clamp u8 (pos (to_unsigned y)) ≡ clamp u8 (to_signed 8 y)
+unfolding to_unsigned
+ends_u8 (nan _ _ _) = refl
+ends_u8 (inf true) = refl
+ends_u8 (inf false) = refl
+ends_u8 (fin true m e) = grind_qf
+ends_u8 (fin false m e) = grind_qf
+
+whole_u16 : (y : Float) → fits u16 (to_signed 64 y) ≡ true → pos (to_unsigned y) ≡ to_signed 64 y
+unfolding to_unsigned
+whole_u16 (nan _ _ _) fit = refl
+whole_u16 (inf true) fit = absurd (false≢true fit)
+whole_u16 (inf false) fit = absurd (false≢true fit)
+whole_u16 (fin true m e) fit = grind_qf only fit
+whole_u16 (fin false m e) fit = grind_qf only fit
+
+cut_u16 : (y : Float) → fits u16 (to_signed 17 y) ≡ true → pos (to_unsigned y) ≡ to_signed 17 y
+unfolding to_unsigned
+cut_u16 (nan _ _ _) fit = refl
+cut_u16 (inf true) fit = absurd (false≢true fit)
+cut_u16 (inf false) fit = absurd (false≢true fit)
+cut_u16 (fin true m e) fit = grind_qf only fit
+cut_u16 (fin false m e) fit = grind_qf only fit
+
+ends_u16 : (y : Float) → clamp u16 (pos (to_unsigned y)) ≡ clamp u16 (to_signed 16 y)
+unfolding to_unsigned
+ends_u16 (nan _ _ _) = refl
+ends_u16 (inf true) = refl
+ends_u16 (inf false) = refl
+ends_u16 (fin true m e) = grind_qf
+ends_u16 (fin false m e) = grind_qf
+
+whole_u32 : (y : Float) → fits u32 (to_signed 64 y) ≡ true → pos (to_unsigned y) ≡ to_signed 64 y
+unfolding to_unsigned
+whole_u32 (nan _ _ _) fit = refl
+whole_u32 (inf true) fit = absurd (false≢true fit)
+whole_u32 (inf false) fit = absurd (false≢true fit)
+whole_u32 (fin true m e) fit = grind_qf only fit
+whole_u32 (fin false m e) fit = grind_qf only fit
+
+cut_u32 : (y : Float) → fits u32 (to_signed 33 y) ≡ true → pos (to_unsigned y) ≡ to_signed 33 y
+unfolding to_unsigned
+cut_u32 (nan _ _ _) fit = refl
+cut_u32 (inf true) fit = absurd (false≢true fit)
+cut_u32 (inf false) fit = absurd (false≢true fit)
+cut_u32 (fin true m e) fit = grind_qf only fit
+cut_u32 (fin false m e) fit = grind_qf only fit
+
+ends_u32 : (y : Float) → clamp u32 (pos (to_unsigned y)) ≡ clamp u32 (to_signed 32 y)
+unfolding to_unsigned
+ends_u32 (nan _ _ _) = refl
+ends_u32 (inf true) = refl
+ends_u32 (inf false) = refl
+ends_u32 (fin true m e) = grind_qf
+ends_u32 (fin false m e) = grind_qf
+
+whole_u64 : (y : Float) → fits u64 (to_signed 64 y) ≡ true → pos (to_unsigned y) ≡ to_signed 64 y
+unfolding to_unsigned
+whole_u64 (nan _ _ _) fit = refl
+whole_u64 (inf true) fit = absurd (false≢true fit)
+whole_u64 (inf false) fit = refl
+whole_u64 (fin true m e) fit = grind_qf only fit
+whole_u64 (fin false m e) fit = grind_qf only fit
+
+cut_u64 : (y : Float) → fits u64 (to_signed 65 y) ≡ true → pos (to_unsigned y) ≡ to_signed 65 y
+unfolding to_unsigned
+cut_u64 (nan _ _ _) fit = refl
+cut_u64 (inf true) fit = absurd (false≢true fit)
+cut_u64 (inf false) fit = absurd (false≢true fit)
+cut_u64 (fin true m e) fit = grind_qf only fit
+cut_u64 (fin false m e) fit = grind_qf only fit
+
+ends_u64 : (y : Float) → clamp u64 (pos (to_unsigned y)) ≡ clamp u64 (to_signed 64 y)
+unfolding to_unsigned
+ends_u64 (nan _ _ _) = refl
+ends_u64 (inf true) = refl
+ends_u64 (inf false) = refl
+ends_u64 (fin true m e) = grind_qf
+ends_u64 (fin false m e) = grind_qf
+
+whole_i8 : (y : Float) → fits i8 (to_signed 64 y) ≡ true → to_signed 63 y ≡ to_signed 64 y
+whole_i8 (nan _ _ _) fit = refl
+whole_i8 (inf true) fit = absurd (false≢true fit)
+whole_i8 (inf false) fit = absurd (false≢true fit)
+whole_i8 (fin true m e) fit = grind_qf only fit
+whole_i8 (fin false m e) fit = grind_qf only fit
+
+cut_i8 : (y : Float) → fits i8 (to_signed 9 y) ≡ true → to_signed 63 y ≡ to_signed 9 y
+cut_i8 (nan _ _ _) fit = refl
+cut_i8 (inf true) fit = absurd (false≢true fit)
+cut_i8 (inf false) fit = absurd (false≢true fit)
+cut_i8 (fin true m e) fit = grind_qf only fit
+cut_i8 (fin false m e) fit = grind_qf only fit
+
+ends_i8 : (y : Float) → clamp i8 (to_signed 63 y) ≡ clamp i8 (to_signed 8 y)
+ends_i8 (nan _ _ _) = refl
+ends_i8 (inf true) = refl
+ends_i8 (inf false) = refl
+ends_i8 (fin true m e) = grind_qf
+ends_i8 (fin false m e) = grind_qf
+
+whole_i16 : (y : Float) → fits i16 (to_signed 64 y) ≡ true → to_signed 63 y ≡ to_signed 64 y
+whole_i16 (nan _ _ _) fit = refl
+whole_i16 (inf true) fit = absurd (false≢true fit)
+whole_i16 (inf false) fit = absurd (false≢true fit)
+whole_i16 (fin true m e) fit = grind_qf only fit
+whole_i16 (fin false m e) fit = grind_qf only fit
+
+cut_i16 : (y : Float) → fits i16 (to_signed 17 y) ≡ true → to_signed 63 y ≡ to_signed 17 y
+cut_i16 (nan _ _ _) fit = refl
+cut_i16 (inf true) fit = absurd (false≢true fit)
+cut_i16 (inf false) fit = absurd (false≢true fit)
+cut_i16 (fin true m e) fit = grind_qf only fit
+cut_i16 (fin false m e) fit = grind_qf only fit
+
+ends_i16 : (y : Float) → clamp i16 (to_signed 63 y) ≡ clamp i16 (to_signed 16 y)
+ends_i16 (nan _ _ _) = refl
+ends_i16 (inf true) = refl
+ends_i16 (inf false) = refl
+ends_i16 (fin true m e) = grind_qf
+ends_i16 (fin false m e) = grind_qf
+
+whole_i32 : (y : Float) → fits i32 (to_signed 64 y) ≡ true → to_signed 63 y ≡ to_signed 64 y
+whole_i32 (nan _ _ _) fit = refl
+whole_i32 (inf true) fit = absurd (false≢true fit)
+whole_i32 (inf false) fit = absurd (false≢true fit)
+whole_i32 (fin true m e) fit = grind_qf only fit
+whole_i32 (fin false m e) fit = grind_qf only fit
+
+cut_i32 : (y : Float) → fits i32 (to_signed 33 y) ≡ true → to_signed 63 y ≡ to_signed 33 y
+cut_i32 (nan _ _ _) fit = refl
+cut_i32 (inf true) fit = absurd (false≢true fit)
+cut_i32 (inf false) fit = absurd (false≢true fit)
+cut_i32 (fin true m e) fit = grind_qf only fit
+cut_i32 (fin false m e) fit = grind_qf only fit
+
+ends_i32 : (y : Float) → clamp i32 (to_signed 63 y) ≡ clamp i32 (to_signed 32 y)
+ends_i32 (nan _ _ _) = refl
+ends_i32 (inf true) = refl
+ends_i32 (inf false) = refl
+ends_i32 (fin true m e) = grind_qf
+ends_i32 (fin false m e) = grind_qf
+
+whole_i64 : (y : Float) → fits i64 (to_signed 64 y) ≡ true → to_signed 63 y ≡ to_signed 64 y
+whole_i64 (nan _ _ _) fit = refl
+whole_i64 (inf true) fit = absurd (false≢true fit)
+whole_i64 (inf false) fit = absurd (false≢true fit)
+whole_i64 (fin true m e) fit = grind_qf only fit
+whole_i64 (fin false m e) fit = grind_qf only fit
+
+cut_i64 : (y : Float) → fits i64 (to_signed 65 y) ≡ true → to_signed 63 y ≡ to_signed 65 y
+cut_i64 (nan _ _ _) fit = refl
+cut_i64 (inf true) fit = absurd (false≢true fit)
+cut_i64 (inf false) fit = absurd (false≢true fit)
+cut_i64 (fin true m e) fit = grind_qf only fit
+cut_i64 (fin false m e) fit = grind_qf only fit
+
+ends_i64 : (y : Float) → clamp i64 (to_signed 63 y) ≡ clamp i64 (to_signed 64 y)
+ends_i64 (nan _ _ _) = refl
+ends_i64 (inf true) = refl
+ends_i64 (inf false) = refl
+ends_i64 (fin true m e) = grind_qf
+ends_i64 (fin false m e) = grind_qf
+
+-- ---- What the language asks for
+
+Asked : IntTy → ℕ → Float → Value → Type 0
+Asked ty h y v = (fits ty (to_signed h y) ≡ true) × (int ty (to_signed h y) ≡ v)
+
+exactly_this : (ty : IntTy) (h : ℕ) (y : Float) (v : Value) → exact ty (to_signed h y) ≡ some v → Asked ty h y v
+unfolding Asked
+exactly_this ty h y v gives = go (fits ty (to_signed h y)) refl gives
+  where
+    go : (c : Bool) → fits ty (to_signed h y) ≡ c → only_if c (int ty (to_signed h y)) ≡ some v
+        → (fits ty (to_signed h y) ≡ true) × (int ty (to_signed h y) ≡ v)
+    go true is same = (is, some-injective _ v same)
+    go false is never = absurd (none-ne-some v never)
+
+unless : (c : Bool) (r : Option Value) (v : Value) → cond c none r ≡ some v → r ≡ some v
+unless true r v is = absurd (none-ne-some v is)
+unless false r v is = is
+
+only_when : (c : Bool) (r : Option Value) (v : Value) → cond c r none ≡ some v → r ≡ some v
+only_when true r v is = is
+only_when false r v is = absurd (none-ne-some v is)
+
+to_int : (ty : IntTy) (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → Turns (S.Ty.int ty) a v
+    → (h : ℕ) × ((h ≡ 64) ⊎ (h ≡ width ty + 1)) × Asked ty h (in_register format r0) v
+unfolding Asked
+to_int ty format r0 a v held turns =
+    let (p, is) = reads format r0 held in
+    let x = in_register format r0 in
+    go p is turns
+  where
+    cast_is : {a : Value} → HoldsFloat format r0 a → cast_value (S.Ty.int ty) a
+        ≡ bind (as_float a) λ (from_, y). cond (RattleIeee.Convert.whole from_.format y) (exact ty (to_signed 64 y)) none
+    cast_is (exactly _ _) = refl
+    cast_is (if_number _ _) = refl
+    cut_is : {a : Value} → HoldsFloat format r0 a → truncated_value (S.Ty.int ty) a
+        ≡ bind (as_float a) λ (_, y). cond (is_nan y) none (exact ty (to_signed (width ty + 1) y))
+    cut_is (exactly _ _) = refl
+    cut_is (if_number _ _) = refl
+    none_is : {a : Value} (mode : Mode) → HoldsFloat format r0 a → rounded_value mode (S.Ty.int ty) a ≡ none
+    none_is strict (exactly _ _) = refl
+    none_is strict (if_number _ _) = refl
+    none_is any_nan (exactly _ _) = refl
+    none_is any_nan (if_number _ _) = refl
+    none_is wrapping (exactly _ _) = refl
+    none_is wrapping (if_number _ _) = refl
+    none_is saturating (exactly _ _) = refl
+    none_is saturating (if_number _ _) = refl
+    go : (p : Bool) → as_float a ≡ some (float_type format p, seen p (in_register format r0)) → Turns (S.Ty.int ty) a v
+        → (h : ℕ) × ((h ≡ 64) ⊎ (h ≡ width ty + 1)) × Asked ty h (in_register format r0) v
+    go p is (by_cast gives) =
+        let y = seen p (in_register format r0) in
+        let it = ap (λ o. bind o λ (from_, y). cond (RattleIeee.Convert.whole from_.format y) (exact ty (to_signed 64 y)) none) (sym is)
+          ∙ sym (cast_is held) ∙ gives in
+        (64, inl refl,
+          subst (λ n. (fits ty n ≡ true) × (int ty n ≡ v)) (ignores 64 p (in_register format r0))
+            (exactly_this ty 64 y v (only_when _ _ v it)))
+    go p is (by_truncating gives) =
+        let y = seen p (in_register format r0) in
+        let it = ap (λ o. bind o λ (_, y). cond (is_nan y) none (exact ty (to_signed (width ty + 1) y))) (sym is)
+          ∙ sym (cut_is held) ∙ gives in
+        (width ty + 1, inr refl,
+          subst (λ n. (fits ty n ≡ true) × (int ty n ≡ v)) (ignores (width ty + 1) p (in_register format r0))
+            (exactly_this ty (width ty + 1) y v (unless _ _ v it)))
+    go p is (by_rounding mode gives) = absurd (none-ne-some v (sym (none_is mode held) ∙ gives))
+
+-- Such a cast does to the number in the wide register what a cast from that integer does.
+
+pub casts_u8 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → Turns (S.Ty.int u8) a v
+    → cast_value (S.Ty.int u8) (int u64 (pos (unsigned_of format r0))) ≡ some v
+unfolding Asked signed_of
+casts_u8 format r0 a v held turns =
+    let (h, which, asked) = to_int u8 format r0 a v held turns in
+    go h which asked.0 asked.1
+  where
+    go : (h : ℕ) → (h ≡ 64) ⊎ (h ≡ width u8 + 1) → fits u8 (to_signed h (in_register format r0)) ≡ true
+        → int u8 (to_signed h (in_register format r0)) ≡ v
+        → cast_value (S.Ty.int u8) (int u64 (pos (unsigned_of format r0))) ≡ some v
+    go h (inl e) fit is =
+        let fit' = subst (λ k. fits u8 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = ap pos (unsigned_is format r0) ∙ whole_u8 (in_register format r0) fit' in
+        ap (λ m. only_if (fits u8 m) (int u8 m)) same ∙ ap (λ c. only_if c (int u8 (to_signed 64 (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int u8 (to_signed k (in_register format r0)) ≡ v) e is)
+    go h (inr e) fit is =
+        let fit' = subst (λ k. fits u8 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = ap pos (unsigned_is format r0) ∙ cut_u8 (in_register format r0) fit' in
+        ap (λ m. only_if (fits u8 m) (int u8 m)) same ∙ ap (λ c. only_if c (int u8 (to_signed (width u8 + 1) (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int u8 (to_signed k (in_register format r0)) ≡ v) e is)
+
+pub saturates_u8 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → saturated_value (S.Ty.int u8) a ≡ some v
+    → saturated_value (S.Ty.int u8) (int u64 (pos (unsigned_of format r0))) ≡ some v
+unfolding signed_of
+saturates_u8 format r0 a v held gives =
+    let (p, is) = reads format r0 held in
+    let x = in_register format r0 in
+    ap (λ m. some (int u8 m)) (ap (clamp u8) (ap pos (unsigned_is format r0)) ∙ ends_u8 x ∙ ap (clamp u8) (sym (ignores (width u8) p x)))
+    ∙ ap (λ o. bind o λ (_, y). some (int u8 (clamp u8 (to_signed (width u8) y)))) (sym is)
+    ∙ sym (saturated_is held) ∙ gives
+  where
+    saturated_is : {a : Value} → HoldsFloat format r0 a → saturated_value (S.Ty.int u8) a
+        ≡ bind (as_float a) λ (_, y). some (int u8 (clamp u8 (to_signed (width u8) y)))
+    saturated_is (exactly _ _) = refl
+    saturated_is (if_number _ _) = refl
+
+pub casts_u16 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → Turns (S.Ty.int u16) a v
+    → cast_value (S.Ty.int u16) (int u64 (pos (unsigned_of format r0))) ≡ some v
+unfolding Asked signed_of
+casts_u16 format r0 a v held turns =
+    let (h, which, asked) = to_int u16 format r0 a v held turns in
+    go h which asked.0 asked.1
+  where
+    go : (h : ℕ) → (h ≡ 64) ⊎ (h ≡ width u16 + 1) → fits u16 (to_signed h (in_register format r0)) ≡ true
+        → int u16 (to_signed h (in_register format r0)) ≡ v
+        → cast_value (S.Ty.int u16) (int u64 (pos (unsigned_of format r0))) ≡ some v
+    go h (inl e) fit is =
+        let fit' = subst (λ k. fits u16 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = ap pos (unsigned_is format r0) ∙ whole_u16 (in_register format r0) fit' in
+        ap (λ m. only_if (fits u16 m) (int u16 m)) same ∙ ap (λ c. only_if c (int u16 (to_signed 64 (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int u16 (to_signed k (in_register format r0)) ≡ v) e is)
+    go h (inr e) fit is =
+        let fit' = subst (λ k. fits u16 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = ap pos (unsigned_is format r0) ∙ cut_u16 (in_register format r0) fit' in
+        ap (λ m. only_if (fits u16 m) (int u16 m)) same ∙ ap (λ c. only_if c (int u16 (to_signed (width u16 + 1) (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int u16 (to_signed k (in_register format r0)) ≡ v) e is)
+
+pub saturates_u16 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → saturated_value (S.Ty.int u16) a ≡ some v
+    → saturated_value (S.Ty.int u16) (int u64 (pos (unsigned_of format r0))) ≡ some v
+unfolding signed_of
+saturates_u16 format r0 a v held gives =
+    let (p, is) = reads format r0 held in
+    let x = in_register format r0 in
+    ap (λ m. some (int u16 m)) (ap (clamp u16) (ap pos (unsigned_is format r0)) ∙ ends_u16 x ∙ ap (clamp u16) (sym (ignores (width u16) p x)))
+    ∙ ap (λ o. bind o λ (_, y). some (int u16 (clamp u16 (to_signed (width u16) y)))) (sym is)
+    ∙ sym (saturated_is held) ∙ gives
+  where
+    saturated_is : {a : Value} → HoldsFloat format r0 a → saturated_value (S.Ty.int u16) a
+        ≡ bind (as_float a) λ (_, y). some (int u16 (clamp u16 (to_signed (width u16) y)))
+    saturated_is (exactly _ _) = refl
+    saturated_is (if_number _ _) = refl
+
+pub casts_u32 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → Turns (S.Ty.int u32) a v
+    → cast_value (S.Ty.int u32) (int u64 (pos (unsigned_of format r0))) ≡ some v
+unfolding Asked signed_of
+casts_u32 format r0 a v held turns =
+    let (h, which, asked) = to_int u32 format r0 a v held turns in
+    go h which asked.0 asked.1
+  where
+    go : (h : ℕ) → (h ≡ 64) ⊎ (h ≡ width u32 + 1) → fits u32 (to_signed h (in_register format r0)) ≡ true
+        → int u32 (to_signed h (in_register format r0)) ≡ v
+        → cast_value (S.Ty.int u32) (int u64 (pos (unsigned_of format r0))) ≡ some v
+    go h (inl e) fit is =
+        let fit' = subst (λ k. fits u32 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = ap pos (unsigned_is format r0) ∙ whole_u32 (in_register format r0) fit' in
+        ap (λ m. only_if (fits u32 m) (int u32 m)) same ∙ ap (λ c. only_if c (int u32 (to_signed 64 (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int u32 (to_signed k (in_register format r0)) ≡ v) e is)
+    go h (inr e) fit is =
+        let fit' = subst (λ k. fits u32 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = ap pos (unsigned_is format r0) ∙ cut_u32 (in_register format r0) fit' in
+        ap (λ m. only_if (fits u32 m) (int u32 m)) same ∙ ap (λ c. only_if c (int u32 (to_signed (width u32 + 1) (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int u32 (to_signed k (in_register format r0)) ≡ v) e is)
+
+pub saturates_u32 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → saturated_value (S.Ty.int u32) a ≡ some v
+    → saturated_value (S.Ty.int u32) (int u64 (pos (unsigned_of format r0))) ≡ some v
+unfolding signed_of
+saturates_u32 format r0 a v held gives =
+    let (p, is) = reads format r0 held in
+    let x = in_register format r0 in
+    ap (λ m. some (int u32 m)) (ap (clamp u32) (ap pos (unsigned_is format r0)) ∙ ends_u32 x ∙ ap (clamp u32) (sym (ignores (width u32) p x)))
+    ∙ ap (λ o. bind o λ (_, y). some (int u32 (clamp u32 (to_signed (width u32) y)))) (sym is)
+    ∙ sym (saturated_is held) ∙ gives
+  where
+    saturated_is : {a : Value} → HoldsFloat format r0 a → saturated_value (S.Ty.int u32) a
+        ≡ bind (as_float a) λ (_, y). some (int u32 (clamp u32 (to_signed (width u32) y)))
+    saturated_is (exactly _ _) = refl
+    saturated_is (if_number _ _) = refl
+
+pub casts_u64 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → Turns (S.Ty.int u64) a v
+    → cast_value (S.Ty.int u64) (int u64 (pos (unsigned_of format r0))) ≡ some v
+unfolding Asked signed_of
+casts_u64 format r0 a v held turns =
+    let (h, which, asked) = to_int u64 format r0 a v held turns in
+    go h which asked.0 asked.1
+  where
+    go : (h : ℕ) → (h ≡ 64) ⊎ (h ≡ width u64 + 1) → fits u64 (to_signed h (in_register format r0)) ≡ true
+        → int u64 (to_signed h (in_register format r0)) ≡ v
+        → cast_value (S.Ty.int u64) (int u64 (pos (unsigned_of format r0))) ≡ some v
+    go h (inl e) fit is =
+        let fit' = subst (λ k. fits u64 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = ap pos (unsigned_is format r0) ∙ whole_u64 (in_register format r0) fit' in
+        ap (λ m. only_if (fits u64 m) (int u64 m)) same ∙ ap (λ c. only_if c (int u64 (to_signed 64 (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int u64 (to_signed k (in_register format r0)) ≡ v) e is)
+    go h (inr e) fit is =
+        let fit' = subst (λ k. fits u64 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = ap pos (unsigned_is format r0) ∙ cut_u64 (in_register format r0) fit' in
+        ap (λ m. only_if (fits u64 m) (int u64 m)) same ∙ ap (λ c. only_if c (int u64 (to_signed (width u64 + 1) (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int u64 (to_signed k (in_register format r0)) ≡ v) e is)
+
+pub saturates_u64 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → saturated_value (S.Ty.int u64) a ≡ some v
+    → saturated_value (S.Ty.int u64) (int u64 (pos (unsigned_of format r0))) ≡ some v
+unfolding signed_of
+saturates_u64 format r0 a v held gives =
+    let (p, is) = reads format r0 held in
+    let x = in_register format r0 in
+    ap (λ m. some (int u64 m)) (ap (clamp u64) (ap pos (unsigned_is format r0)) ∙ ends_u64 x ∙ ap (clamp u64) (sym (ignores (width u64) p x)))
+    ∙ ap (λ o. bind o λ (_, y). some (int u64 (clamp u64 (to_signed (width u64) y)))) (sym is)
+    ∙ sym (saturated_is held) ∙ gives
+  where
+    saturated_is : {a : Value} → HoldsFloat format r0 a → saturated_value (S.Ty.int u64) a
+        ≡ bind (as_float a) λ (_, y). some (int u64 (clamp u64 (to_signed (width u64) y)))
+    saturated_is (exactly _ _) = refl
+    saturated_is (if_number _ _) = refl
+
+pub casts_i8 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → Turns (S.Ty.int i8) a v
+    → cast_value (S.Ty.int i8) (int i64 (signed_of format r0)) ≡ some v
+unfolding Asked signed_of
+casts_i8 format r0 a v held turns =
+    let (h, which, asked) = to_int i8 format r0 a v held turns in
+    go h which asked.0 asked.1
+  where
+    go : (h : ℕ) → (h ≡ 64) ⊎ (h ≡ width i8 + 1) → fits i8 (to_signed h (in_register format r0)) ≡ true
+        → int i8 (to_signed h (in_register format r0)) ≡ v
+        → cast_value (S.Ty.int i8) (int i64 (signed_of format r0)) ≡ some v
+    go h (inl e) fit is =
+        let fit' = subst (λ k. fits i8 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = refl ∙ whole_i8 (in_register format r0) fit' in
+        ap (λ m. only_if (fits i8 m) (int i8 m)) same ∙ ap (λ c. only_if c (int i8 (to_signed 64 (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int i8 (to_signed k (in_register format r0)) ≡ v) e is)
+    go h (inr e) fit is =
+        let fit' = subst (λ k. fits i8 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = refl ∙ cut_i8 (in_register format r0) fit' in
+        ap (λ m. only_if (fits i8 m) (int i8 m)) same ∙ ap (λ c. only_if c (int i8 (to_signed (width i8 + 1) (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int i8 (to_signed k (in_register format r0)) ≡ v) e is)
+
+pub saturates_i8 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → saturated_value (S.Ty.int i8) a ≡ some v
+    → saturated_value (S.Ty.int i8) (int i64 (signed_of format r0)) ≡ some v
+unfolding signed_of
+saturates_i8 format r0 a v held gives =
+    let (p, is) = reads format r0 held in
+    let x = in_register format r0 in
+    ap (λ m. some (int i8 m)) (ends_i8 x ∙ ap (clamp i8) (sym (ignores (width i8) p x)))
+    ∙ ap (λ o. bind o λ (_, y). some (int i8 (clamp i8 (to_signed (width i8) y)))) (sym is)
+    ∙ sym (saturated_is held) ∙ gives
+  where
+    saturated_is : {a : Value} → HoldsFloat format r0 a → saturated_value (S.Ty.int i8) a
+        ≡ bind (as_float a) λ (_, y). some (int i8 (clamp i8 (to_signed (width i8) y)))
+    saturated_is (exactly _ _) = refl
+    saturated_is (if_number _ _) = refl
+
+pub casts_i16 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → Turns (S.Ty.int i16) a v
+    → cast_value (S.Ty.int i16) (int i64 (signed_of format r0)) ≡ some v
+unfolding Asked signed_of
+casts_i16 format r0 a v held turns =
+    let (h, which, asked) = to_int i16 format r0 a v held turns in
+    go h which asked.0 asked.1
+  where
+    go : (h : ℕ) → (h ≡ 64) ⊎ (h ≡ width i16 + 1) → fits i16 (to_signed h (in_register format r0)) ≡ true
+        → int i16 (to_signed h (in_register format r0)) ≡ v
+        → cast_value (S.Ty.int i16) (int i64 (signed_of format r0)) ≡ some v
+    go h (inl e) fit is =
+        let fit' = subst (λ k. fits i16 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = refl ∙ whole_i16 (in_register format r0) fit' in
+        ap (λ m. only_if (fits i16 m) (int i16 m)) same ∙ ap (λ c. only_if c (int i16 (to_signed 64 (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int i16 (to_signed k (in_register format r0)) ≡ v) e is)
+    go h (inr e) fit is =
+        let fit' = subst (λ k. fits i16 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = refl ∙ cut_i16 (in_register format r0) fit' in
+        ap (λ m. only_if (fits i16 m) (int i16 m)) same ∙ ap (λ c. only_if c (int i16 (to_signed (width i16 + 1) (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int i16 (to_signed k (in_register format r0)) ≡ v) e is)
+
+pub saturates_i16 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → saturated_value (S.Ty.int i16) a ≡ some v
+    → saturated_value (S.Ty.int i16) (int i64 (signed_of format r0)) ≡ some v
+unfolding signed_of
+saturates_i16 format r0 a v held gives =
+    let (p, is) = reads format r0 held in
+    let x = in_register format r0 in
+    ap (λ m. some (int i16 m)) (ends_i16 x ∙ ap (clamp i16) (sym (ignores (width i16) p x)))
+    ∙ ap (λ o. bind o λ (_, y). some (int i16 (clamp i16 (to_signed (width i16) y)))) (sym is)
+    ∙ sym (saturated_is held) ∙ gives
+  where
+    saturated_is : {a : Value} → HoldsFloat format r0 a → saturated_value (S.Ty.int i16) a
+        ≡ bind (as_float a) λ (_, y). some (int i16 (clamp i16 (to_signed (width i16) y)))
+    saturated_is (exactly _ _) = refl
+    saturated_is (if_number _ _) = refl
+
+pub casts_i32 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → Turns (S.Ty.int i32) a v
+    → cast_value (S.Ty.int i32) (int i64 (signed_of format r0)) ≡ some v
+unfolding Asked signed_of
+casts_i32 format r0 a v held turns =
+    let (h, which, asked) = to_int i32 format r0 a v held turns in
+    go h which asked.0 asked.1
+  where
+    go : (h : ℕ) → (h ≡ 64) ⊎ (h ≡ width i32 + 1) → fits i32 (to_signed h (in_register format r0)) ≡ true
+        → int i32 (to_signed h (in_register format r0)) ≡ v
+        → cast_value (S.Ty.int i32) (int i64 (signed_of format r0)) ≡ some v
+    go h (inl e) fit is =
+        let fit' = subst (λ k. fits i32 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = refl ∙ whole_i32 (in_register format r0) fit' in
+        ap (λ m. only_if (fits i32 m) (int i32 m)) same ∙ ap (λ c. only_if c (int i32 (to_signed 64 (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int i32 (to_signed k (in_register format r0)) ≡ v) e is)
+    go h (inr e) fit is =
+        let fit' = subst (λ k. fits i32 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = refl ∙ cut_i32 (in_register format r0) fit' in
+        ap (λ m. only_if (fits i32 m) (int i32 m)) same ∙ ap (λ c. only_if c (int i32 (to_signed (width i32 + 1) (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int i32 (to_signed k (in_register format r0)) ≡ v) e is)
+
+pub saturates_i32 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → saturated_value (S.Ty.int i32) a ≡ some v
+    → saturated_value (S.Ty.int i32) (int i64 (signed_of format r0)) ≡ some v
+unfolding signed_of
+saturates_i32 format r0 a v held gives =
+    let (p, is) = reads format r0 held in
+    let x = in_register format r0 in
+    ap (λ m. some (int i32 m)) (ends_i32 x ∙ ap (clamp i32) (sym (ignores (width i32) p x)))
+    ∙ ap (λ o. bind o λ (_, y). some (int i32 (clamp i32 (to_signed (width i32) y)))) (sym is)
+    ∙ sym (saturated_is held) ∙ gives
+  where
+    saturated_is : {a : Value} → HoldsFloat format r0 a → saturated_value (S.Ty.int i32) a
+        ≡ bind (as_float a) λ (_, y). some (int i32 (clamp i32 (to_signed (width i32) y)))
+    saturated_is (exactly _ _) = refl
+    saturated_is (if_number _ _) = refl
+
+pub casts_i64 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → Turns (S.Ty.int i64) a v
+    → cast_value (S.Ty.int i64) (int i64 (signed_of format r0)) ≡ some v
+unfolding Asked signed_of
+casts_i64 format r0 a v held turns =
+    let (h, which, asked) = to_int i64 format r0 a v held turns in
+    go h which asked.0 asked.1
+  where
+    go : (h : ℕ) → (h ≡ 64) ⊎ (h ≡ width i64 + 1) → fits i64 (to_signed h (in_register format r0)) ≡ true
+        → int i64 (to_signed h (in_register format r0)) ≡ v
+        → cast_value (S.Ty.int i64) (int i64 (signed_of format r0)) ≡ some v
+    go h (inl e) fit is =
+        let fit' = subst (λ k. fits i64 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = refl ∙ whole_i64 (in_register format r0) fit' in
+        ap (λ m. only_if (fits i64 m) (int i64 m)) same ∙ ap (λ c. only_if c (int i64 (to_signed 64 (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int i64 (to_signed k (in_register format r0)) ≡ v) e is)
+    go h (inr e) fit is =
+        let fit' = subst (λ k. fits i64 (to_signed k (in_register format r0)) ≡ true) e fit in
+        let same = refl ∙ cut_i64 (in_register format r0) fit' in
+        ap (λ m. only_if (fits i64 m) (int i64 m)) same ∙ ap (λ c. only_if c (int i64 (to_signed (width i64 + 1) (in_register format r0)))) fit'
+        ∙ ap some (subst (λ k. int i64 (to_signed k (in_register format r0)) ≡ v) e is)
+
+pub saturates_i64 : (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → saturated_value (S.Ty.int i64) a ≡ some v
+    → saturated_value (S.Ty.int i64) (int i64 (signed_of format r0)) ≡ some v
+unfolding signed_of
+saturates_i64 format r0 a v held gives =
+    let (p, is) = reads format r0 held in
+    let x = in_register format r0 in
+    ap (λ m. some (int i64 m)) (ends_i64 x ∙ ap (clamp i64) (sym (ignores (width i64) p x)))
+    ∙ ap (λ o. bind o λ (_, y). some (int i64 (clamp i64 (to_signed (width i64) y)))) (sym is)
+    ∙ sym (saturated_is held) ∙ gives
+  where
+    saturated_is : {a : Value} → HoldsFloat format r0 a → saturated_value (S.Ty.int i64) a
+        ≡ bind (as_float a) λ (_, y). some (int i64 (clamp i64 (to_signed (width i64) y)))
+    saturated_is (exactly _ _) = refl
+    saturated_is (if_number _ _) = refl
+
+abbrev pub to_bits_i64 : ℤ → ℕ
+to_bits_i64 n = RattleLanguage.Value.to_bits i64 n
+
+shorten : (m n : ℕ) → m ≡ n → m % 2 ^ 64 % 2 ^ 64 ≡ n % 2 ^ 64
+shorten m n same = omega
+
+word : (n : ℤ) → RattleArm64.Words.from_signed 64 n % 2 ^ 64 % 2 ^ 64 ≡ to_bits_i64 n
+word (pos n) = omega
+word (negsuc n) = omega
+
+pub read_signed : (format : Format) (r0 s r : ℕ) → s % 2 ^ fp_bits format ≡ r0 % 2 ^ fp_bits format
+    → r % 2 ^ 64 ≡ fcvtzs format 64 s % 2 ^ 64 % 2 ^ 64 → r % 2 ^ 64 ≡ to_bits_i64 (signed_of format r0)
+unfolding signed_of
+read_signed format r0 s r same is =
+    let n = to_signed 63 (in_register format r0) in
+    let number : to_signed 63 (fp_load format s) ≡ n = ap (λ m. to_signed 63 (of_bits format m)) same in
+    is ∙ ap (λ m. RattleArm64.Words.from_signed 64 m % 2 ^ 64 % 2 ^ 64) number ∙ word n
+
+pub read_unsigned : (format : Format) (r0 s r : ℕ) → s % 2 ^ fp_bits format ≡ r0 % 2 ^ fp_bits format
+    → r % 2 ^ 64 ≡ fcvtzu format 64 s % 2 ^ 64 % 2 ^ 64 → r % 2 ^ 64 ≡ unsigned_of format r0 % 2 ^ 64
+unfolding unsigned_of
+read_unsigned format r0 s r same is =
+    let one : unsigned_of format s ≡ unsigned_of format r0 =
+      unsigned_is format s ∙ ap (λ m. to_unsigned (of_bits format m)) same ∙ sym (unsigned_is format r0) in
+    is ∙ shorten (fcvtzu format 64 s) (unsigned_of format r0) one
+
+-- ---- Between the two formats
+
+rounded_seen : (format : Format) (p : Bool) (y : Float) → rounded format (seen p y) ≡ rounded format y
+rounded_seen format true (nan _ _ _) = refl
+rounded_seen format true (inf _) = refl
+rounded_seen format true (fin _ _ _) = refl
+rounded_seen format false y = refl
+
+same_value : (ty : FloatTy) (y z : Float) → is_nan z ≡ is_nan y → to_bits ty.format z ≡ to_bits ty.format y
+    → float_result strict ty z ≡ float_result strict ty y
+same_value ty y z n b =
+    ap₂ (λ c w. only_if (ty.is_maybe_nan || not c)
+      (cond ty.is_maybe_nan (S_maybe ty.format (only_if (not c) w)) (S_float ty.format w))) n b
+
+asked_float : (from_ to : Format) (forgets : Bool) (r0 : ℕ) (a v : Value) → HoldsFloat from_ r0 a
+    → Turns (float_ty to forgets) a v
+    → (mode : Mode) × (float_result mode (float_type to forgets) (rounded to (in_register from_ r0)) ≡ some v)
+asked_float from_ to forgets r0 a v held turns =
+    let (p, is) = reads from_ r0 held in
+    go p forgets is turns
+  where
+    y : Bool → Float
+    y p = seen p (in_register from_ r0)
+    cast_is : (forgets : Bool) {a : Value} → HoldsFloat from_ r0 a → cast_value (float_ty to forgets) a
+        ≡ bind (as_float a) λ (_, y). cond (Compare.eq (rounded to y) y) (float_result strict (float_type to forgets) y) none
+    cast_is true (exactly _ _) = refl
+    cast_is true (if_number _ _) = refl
+    cast_is false (exactly _ _) = refl
+    cast_is false (if_number _ _) = refl
+    cut_is : (forgets : Bool) {a : Value} → HoldsFloat from_ r0 a → truncated_value (float_ty to forgets) a ≡ none
+    cut_is true (exactly _ _) = refl
+    cut_is true (if_number _ _) = refl
+    cut_is false (exactly _ _) = refl
+    cut_is false (if_number _ _) = refl
+    by_mode : (mode : Mode) (forgets : Bool) {a : Value} → HoldsFloat from_ r0 a
+        → rounded_value mode (float_ty to forgets) a ≡ some v
+        → bind (as_float a) (λ (_, y). float_result mode (float_type to forgets) (rounded to y)) ≡ some v
+    by_mode strict true (exactly _ _) gives = gives
+    by_mode strict true (if_number _ _) gives = gives
+    by_mode any_nan true (exactly _ _) gives = absurd (none-ne-some v gives)
+    by_mode any_nan true (if_number _ _) gives = absurd (none-ne-some v gives)
+    by_mode wrapping true (exactly _ _) gives = gives
+    by_mode wrapping true (if_number _ _) gives = gives
+    by_mode saturating true (exactly _ _) gives = gives
+    by_mode saturating true (if_number _ _) gives = gives
+    by_mode strict false (exactly _ _) gives = gives
+    by_mode strict false (if_number _ _) gives = gives
+    by_mode any_nan false (exactly _ _) gives = gives
+    by_mode any_nan false (if_number _ _) gives = gives
+    by_mode wrapping false (exactly _ _) gives = gives
+    by_mode wrapping false (if_number _ _) gives = gives
+    by_mode saturating false (exactly _ _) gives = gives
+    by_mode saturating false (if_number _ _) gives = gives
+    go : (p : Bool) (forgets : Bool) → as_float a ≡ some (float_type from_ p, y p) → Turns (float_ty to forgets) a v
+        → (mode : Mode) × (float_result mode (float_type to forgets) (rounded to (in_register from_ r0)) ≡ some v)
+    go p forgets is (by_cast gives) =
+        let it = ap (λ o. bind o λ (_, y). cond (Compare.eq (rounded to y) y) (float_result strict (float_type to forgets) y) none) (sym is)
+          ∙ sym (cast_is forgets held) ∙ gives in
+        (strict, by_cases (Compare.eq (rounded to (y p)) (y p))
+          (λ same.
+            let result = ap (λ c. cond c (float_result strict (float_type to forgets) (y p)) none) (sym same) ∙ it in
+            let (n, b) = same_pattern to (y p) same in
+            ap (float_result strict (float_type to forgets)) (sym (rounded_seen to p (in_register from_ r0)))
+            ∙ same_value (float_type to forgets) (y p) (rounded to (y p)) n b ∙ result)
+          (λ differ. absurd (none-ne-some v (ap (λ c. cond c (float_result strict (float_type to forgets) (y p)) none) (sym differ) ∙ it))))
+    go p forgets is (by_truncating gives) = absurd (none-ne-some v (sym (cut_is forgets held) ∙ gives))
+    go p forgets is (by_rounding mode gives) =
+        (mode,
+          ap (float_result mode (float_type to forgets)) (sym (rounded_seen to p (in_register from_ r0)))
+          ∙ ap (λ o. bind o λ (_, y). float_result mode (float_type to forgets) (rounded to y)) (sym is) ∙ by_mode mode forgets held gives)
+
+pub float_to_float : (from_ to : Format) (forgets : Bool) (r0 s r : ℕ) (a v : Value) → HoldsFloat from_ r0 a
+    → Turns (float_ty to forgets) a v
+    → s % 2 ^ fp_bits from_ ≡ r0 % 2 ^ fp_bits from_
+    → r % 2 ^ fp_bits to ≡ fp_cvt from_ to s
+    → HoldsFloat to r v
+float_to_float from_ to forgets r0 s r a v held turns same is =
+    let (mode, gives) = asked_float from_ to forgets r0 a v held turns in
+    let z = rounded to (in_register from_ r0) in
+    let it = in_format to z (Fits.rounded-fits to (in_register from_ r0)) in
+    holds_result mode to r forgets z v it
+      (is ∙ ap (λ n. to_bits to (rounded to (of_bits from_ n)) % 2 ^ fp_bits to) same ∙ native.Nat.mod-eq_of_lt it.small) gives
+
+-- From a format to itself there is nothing to do, since what a register holds is a value of the format.
+rounded_is : (format : Format) (r0 : ℕ) → rounded format (in_register format r0) ≡ canonicalize (in_register format r0)
+rounded_is format r0 = go (in_register format r0) (of_bits-fits format (r0 % 2 ^ fp_bits format))
+  where
+    go : (y : Float) → RattleTriples.Tests.T (RattleSep.Proofs.Ieee.Class.fits format y) → rounded format y ≡ canonicalize y
+    go (nan _ _ _) _ = refl
+    go (inf _) _ = refl
+    go (fin s m e) is = round_keeps format s m e is
+
+pub float_to_itself : (format : Format) (forgets : Bool) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a
+    → Turns (float_ty format forgets) a v → HoldsFloat format r0 v
+float_to_itself format forgets r0 a v held turns =
+    let (mode, gives) = asked_float format format forgets r0 a v held turns in
+    let y = in_register format r0 in
+    let word = r0 % 2 ^ fp_bits format in
+    let small = (small_pattern format word).0 (native.Nat.mod-lt r0 (native.Bits.two-pow-pos (fp_bits format))) in
+    holds_result mode format r0 forgets y v (in_format format y (of_bits-fits format word)) (sym (to_bits-of_bits format word small))
+      (sym (result_seen mode format forgets true y) ∙ ap (float_result mode (float_type format forgets)) (sym (rounded_is format r0)) ∙ gives)
+
+pub same_word : {r : ℕ} {a : ℤ} → r % 2 ^ 64 ≡ word_of a → r % 2 ^ 64 ≡ word_of a
+same_word is = is
+
+pub reduced_once : {r : ℕ} {a : ℤ} → r ≡ word_of a → r % 2 ^ 64 % 2 ^ 64 ≡ word_of a
+reduced_once {r} {a} is = Arm64Ops.Order.reduced is
