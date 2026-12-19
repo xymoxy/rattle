@@ -1,0 +1,18 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Loop invariants for verbatim `CodeBuf` methods from `rattle/compiler/backend/arm64/src/buf.rt`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌≤◌
+from Rattle.arm64_buf.crate.given use impl-CodeBuf-resolve_labels-given
+from Rattle.arm64_buf.specs use ResolvedPrefix
+from native.List use length
+
+abbrev pub impl-CodeBuf-resolve_labels {𝓁} : impl-CodeBuf-resolve_labels-given {𝓁, _}
+impl-CodeBuf-resolve_labels = record {
+  loop-i = λ it.
+      (it.i ≤ length it.args.self.old.patches)
+      × ResolvedPrefix it.args.self.old it.i it.self.old.words;
+}

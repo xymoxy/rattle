@@ -7,12 +7,15 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^�
 from Arm64Stage2.Exec use Execs
 from Arm64Stage2.StepLemmas use Frame
 from Rattle.arm64_buf.types use BranchKind, BranchPatch, CodeBuf
-from Rattle.arm64_encoders.specs use width_bits, width_bytes
+from Rattle.arm64_encoders.specs use cond_code, width_bits, width_bytes
 from Rattle.arm64_encoders.types use Width
+from RattleArm64.Decode use decode
 from RattleArm64.Step use Registers, all_read, all_write, read_sp, read_xzr, sp_aligned
-from RattleArm64.Words use from_signed, read_le, trunc, write_le
+from RattleArm64.Syntax use
+    Instr, adr, branch_cond, branch_imm, compare_branch
+from RattleArm64.Words use cond_decode, from_signed, read_le, trunc, write_le
 from RattleFunction.Processor use Cpu, Rights
-from RattleIntegers.Integer use ℤ
+from RattleIntegers.Integer use difference, pos, ℤ, ◌*ℤ◌
 from native.Bool use eqb
 from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, true, ◌||◌
@@ -22,10 +25,10 @@ from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 -- Label binding updates `labels[label] = Some(pos)` when `label < len(labels)`, leaving others unchanged.
-abbrev pub LabelBound : List (Option ℕ) → (label pos : ℕ) → List (Option ℕ) → Type 0
-LabelBound old label pos new =
+abbrev pub LabelBound : List (Option ℕ) → (label target_pos : ℕ) → List (Option ℕ) → Type 0
+LabelBound old label target_pos new =
     (length new ≡ length old)
-    × ((i : ℕ) → i < length old → get_elem? new i ≡ cond (eqb i label) (some (some pos)) (get_elem? old i))
+    × ((i : ℕ) → i < length old → get_elem? new i ≡ cond (eqb i label) (some (some target_pos)) (get_elem? old i))
 
 -- Emitting an unresolved branch pushes `NOP` and appends a `BranchPatch` pointing to `word_idx = old len`.
 abbrev pub EmittedBranch : CodeBuf → CodeBuf → (label : ℕ) → BranchKind → Type 0
@@ -170,3 +173,61 @@ EmitsStoreAt old new w rt base off =
         (λ before after.
           (after.bytes ≡ write_le (width_bytes w) (trunc (cond (eqb (width_bytes w) 8) 64 32) (read_xzr before.registers rt)) (eff_addr before.registers base off) before.bytes)
           × Frame (λ i. eqb i 15) false false true before after)
+
+-- ---- Label resolution (`resolve_labels`)
+
+abbrev pub PatchKindValid : BranchKind → Type 0
+PatchKindValid BranchKind.B = Unit
+PatchKindValid (BranchKind.Cond _) = Unit
+PatchKindValid (BranchKind.Cbz rt) = rt < 32
+PatchKindValid (BranchKind.Cbnz rt) = rt < 32
+PatchKindValid (BranchKind.Test _) = Unit
+PatchKindValid (BranchKind.Flags bits) = bits < 16
+PatchKindValid (BranchKind.Adr rd) = rd < 32
+
+abbrev pub patch_instr : BranchKind → ℤ → Instr
+patch_instr BranchKind.B d = branch_imm false (from_signed 64 d)
+patch_instr (BranchKind.Cond c) d = branch_cond (from_signed 64 d) (cond_decode (cond_code c))
+patch_instr (BranchKind.Cbz rt) d = compare_branch true false (from_signed 64 d) rt
+patch_instr (BranchKind.Cbnz rt) d = compare_branch true true (from_signed 64 d) rt
+patch_instr (BranchKind.Test true) d = compare_branch true true (from_signed 64 d) 0
+patch_instr (BranchKind.Test false) d = compare_branch true false (from_signed 64 d) 0
+patch_instr (BranchKind.Flags bits) d = branch_cond (from_signed 64 d) (cond_decode bits)
+patch_instr (BranchKind.Adr rd) d = adr false (from_signed 64 (d *ℤ pos 4)) rd
+
+-- Precondition for `resolve_labels`: code buffer fits in 19-bit branch range (`< 2^18` words),
+-- all bound labels fit in `< 2^18`, all patch sites are in-bounds and distinct, and register/flag operands are valid.
+abbrev pub PatchesValid : CodeBuf → Type 0
+PatchesValid buf =
+    (length buf.words < 2 ^ 18)
+    × ((l t : ℕ) → get_elem? buf.labels l ≡ some (some t) → t < 2 ^ 18)
+    × ((i : ℕ) (p : BranchPatch) → get_elem? buf.patches i ≡ some p
+        → (p.word_idx < length buf.words) × PatchKindValid p.kind)
+    × ((i j : ℕ) (pi pj : BranchPatch)
+        → get_elem? buf.patches i ≡ some pi
+        → get_elem? buf.patches j ≡ some pj
+        → pi.word_idx ≡ pj.word_idx → i ≡ j)
+
+-- State after resolving patches `0 .. upto`: every resolved patch decodes to `patch_instr`,
+-- and all other words remain untouched.
+abbrev pub ResolvedPrefix : CodeBuf → (upto : ℕ) → List ℕ → Type 0
+ResolvedPrefix old upto words =
+    (length words ≡ length old.words)
+    × ((j : ℕ) (p : BranchPatch) (t : ℕ)
+        → j < upto
+        → get_elem? old.patches j ≡ some p
+        → get_elem? old.labels p.label ≡ some (some t)
+        → (w : ℕ) × (get_elem? words p.word_idx ≡ some w)
+          × (decode w ≡ some (patch_instr p.kind (difference t p.word_idx))))
+    × ((k : ℕ)
+        → ((j : ℕ) (p : BranchPatch) (t : ℕ) → j < upto → get_elem? old.patches j ≡ some p
+            → get_elem? old.labels p.label ≡ some (some t) → p.word_idx ≡ k → ⊥)
+        → get_elem? words k ≡ get_elem? old.words k)
+
+abbrev pub LabelsResolved : CodeBuf → CodeBuf → Type 0
+LabelsResolved old new =
+    (new.patches ≡ old.patches)
+    × (new.labels ≡ old.labels)
+    × (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+    × ResolvedPrefix old (length old.patches) new.words

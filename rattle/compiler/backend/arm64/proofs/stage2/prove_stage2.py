@@ -351,6 +351,7 @@ def build_buf_source(out_rt: Path) -> None:
         ("test", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Test nonzero) }"),
         ("cbnz", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Cbnz rt) }"),
         ("adr_label", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Adr rd) }"),
+        ("resolve_labels", "        requires { specs.PatchesValid self.old }\n        ensures { specs.LabelsResolved self.old self.new }"),
         ("load_imm", "        requires { rd < 31 }\n        ensures { specs.EmitsLoadImm self.old self.new rd val }"),
         ("add_const", "        requires { rd < 32 × rn < 32 × (rn ≡ 15 → n < 16777216) }\n        ensures { specs.EmitsAddConst self.old self.new rd rn n }"),
         ("sub_const", "        requires { rd < 32 × rn < 32 × (rn ≡ 15 → n < 16777216) }\n        ensures { specs.EmitsSubConst self.old self.new rd rn n }"),
@@ -363,7 +364,7 @@ def build_buf_source(out_rt: Path) -> None:
 
     method_blocks = []
     for name, ctr in methods:
-        raw = extract_block(impl_raw, rf"(?m)^\s+(?:pub )?fn {re.escape(name)}\b")
+        raw = extract_block(impl_raw, rf"(?m)^\s+(?:#\[partial\]\n\s+)?(?:pub )?fn {re.escape(name)}\b")
         method_blocks.append(attach_contract(raw, ctr))
 
     source = "\n\n".join([

@@ -678,8 +678,8 @@ mod _ where
         ∙ ap (λ t. bit_or t cc) s1
         ∙ s2 in
       let hse = sign_extend_in_range 19 known.args.words omega omega hrange in
-      ap decode hpack ∙ decode_b_cond cc imm19 hcc himm19
-      ∙ ap (λ s. some (RattleArm64.Syntax.branch_cond s (RattleArm64.Words.cond_decode cc))) hse
+      (hpack, ap decode hpack ∙ decode_b_cond cc imm19 hcc himm19
+        ∙ ap (λ s. some (RattleArm64.Syntax.branch_cond s (RattleArm64.Words.cond_decode cc))) hse)
 
   pub cbz-returns {𝓁} : cbz-returns-goal {𝓁}
   cbz-returns known =

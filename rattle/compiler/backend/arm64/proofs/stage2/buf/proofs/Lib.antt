@@ -7,7 +7,7 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
 from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Arm64Stage2.Bits use bit_and_lt, bit_and_mask, bit_or_aligned, bit_or_shift_add
-from Arm64Stage2.Decode use decode_add_reg_lsl, decode_madd, decode_str_uoff, decode_stur
+from Arm64Stage2.Decode use decode_add_reg_lsl, decode_b_cond, decode_madd, decode_str_uoff, decode_stur
 from Arm64Stage2.Exec use Execs, exec_conseq, exec_nil, exec_seq
 from Arm64Stage2.StepLemmas use
     Frame, exec_add_reg_lsl, exec_add_sub_imm, exec_add_sub_sp_reg, exec_ldr_uoff, exec_ldur,
@@ -15,16 +15,19 @@ from Arm64Stage2.StepLemmas use
     exec_ubfm_low, frame_refl, frame_trans, frame_weaken
 from Rattle.arm64_buf.specs use
     EmitsAddConst, EmitsAddIndex, EmitsLoadAt, EmitsLoadImm, EmitsStoreAt, EmitsSubConst,
-    ForwardedOk, HasFrame, LabelBound, StackOffsetOk, eff_addr
+    ForwardedOk, HasFrame, LabelBound, PatchKindValid, PatchesValid, ResolvedPrefix, StackOffsetOk,
+    eff_addr, patch_instr
+from Rattle.arm64_buf.types use BranchKind, BranchPatch
 from Rattle.arm64_encoders.specs use width_bits, width_bytes
 from Rattle.arm64_encoders.types use Width
+from RattleArm64.Decode use decode
 from RattleArm64.Step use Registers, all_read, all_write, read_sp, read_xzr, sp_aligned
 from RattleArm64.Syntax use
     atomic_size_bytes, decode_atomic_size, load_store, load_u, store_m, unscaled_off, unsigned_off
-from RattleArm64.Words use from_signed, read_le, trunc, write_le
+from RattleArm64.Words use from_signed, read_le, sign_extend, trunc, write_le
 from RattleFunction.Processor use Cpu, Rights
 from RattleGenerated.Prelude use ThisTarget
-from RattleIntegers.Integer use magnitude, modulo, negsuc, pos, positive_part, ℤ
+from RattleIntegers.Integer use difference, magnitude, modulo, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌-ℤ◌
 from native.Bits use
     bit_and-bit_or_distrib_right, bit_and-eq-zero, bit_and_comm, bit_or-eq-add,
     mul-two-pow-bit_and, two-pow-le-two-pow, two-pow-pos
@@ -34,7 +37,7 @@ from native.Nat use add-mul-mod_self_left, div-add-mod, mod-eq_of_lt, mod-lt, po
 from std.Bool use Bool, cond, false, true, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, none, some
+from std.Option use Option, none, none-ne-some, some, some_inj
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 mod proofs ⦃this_target : ThisTarget⦄ where
@@ -167,6 +170,81 @@ get_set (_ ∷ xs) (suc k) zero v _ = grind_qf
 get_set (_ ∷ xs) (suc k) (suc i) v hi =
     get_set xs k i v (omega only hi) ∙ grind_qf
 
+get_some_lt : {A : Type 0} (xs : List A) (i : ℕ) (v : A) → get_elem? xs i ≡ some v → i < length xs
+get_some_lt [] _ v h = absurd (none-ne-some v h)
+get_some_lt (_ ∷ _) zero _ _ = omega
+get_some_lt (_ ∷ xs) (suc i) v h = omega only (get_some_lt xs i v h)
+
+get_none_of_ge : {A : Type 0} (xs : List A) (i : ℕ) → length xs ≤ i → get_elem? xs i ≡ none
+get_none_of_ge [] _ _ = refl
+get_none_of_ge (_ ∷ _) zero h = absurd (omega only h)
+get_none_of_ge (_ ∷ xs) (suc i) h = get_none_of_ge xs i (omega only h)
+
+-- Wrapping 64-bit arithmetic is exact for differences of indices `< 2^18` (and `* 4`).
+wrapped64_diff : (t w : ℕ) → t < 2 ^ 18 → w < 2 ^ 18
+    → Rattle.core.specs.Numbers.Int.wrapped 64 (pos t -ℤ pos w) ≡ difference t w
+wrapped64_diff t w ht hw =
+    let hle_or : (w ≤ t) ⊎ (t < w) = omega in
+    elim hle_or [
+      | inl hle ↦
+          let h1 : pos t -ℤ pos w ≡ pos (t - w) = grind_qf only hle in
+          let h2 : difference t w ≡ pos (t - w) = grind_qf only hle in
+          ap (Rattle.core.specs.Numbers.Int.wrapped 64) h1 ∙ grind_qf only (ht, hle) ∙ sym h2
+      | inr hlt ↦
+          let d = w - suc t in
+          let h1 : pos t -ℤ pos w ≡ negsuc d = grind_qf only hlt in
+          let h2 : difference t w ≡ negsuc d = grind_qf only hlt in
+          let hd_lt : d < 2 ^ 18 = omega only (hw, hlt) in
+          let hm : d % 2 ^ 64 ≡ d = mod-eq_of_lt (omega only hd_lt) in
+          ap (Rattle.core.specs.Numbers.Int.wrapped 64) h1
+          ∙ grind_qf only (hd_lt, hm)
+          ∙ sym h2
+    ]
+
+wrapped64_mul4_diff : (t w : ℕ) → t < 2 ^ 18 → w < 2 ^ 18
+    → Rattle.core.specs.Numbers.Int.wrapped 64 (difference t w *ℤ pos 4) ≡ difference t w *ℤ pos 4
+wrapped64_mul4_diff t w ht hw =
+    let hle_or : (w ≤ t) ⊎ (t < w) = omega in
+    elim hle_or [
+      | inl hle ↦
+          let h2 : difference t w ≡ pos (t - w) = grind_qf only hle in
+          ap (λ z. Rattle.core.specs.Numbers.Int.wrapped 64 (z *ℤ pos 4)) h2
+          ∙ grind_qf only (ht, hle)
+          ∙ ap (λ z. z *ℤ pos 4) (sym h2)
+      | inr hlt ↦
+          let d = w - suc t in
+          let h2 : difference t w ≡ negsuc d = grind_qf only hlt in
+          let hd_lt : d < 2 ^ 18 = omega only (hw, hlt) in
+          let hprod : suc d * 4 - 1 < 2 ^ 20 = omega only hd_lt in
+          let hm : (suc d * 4 - 1) % 2 ^ 64 ≡ suc d * 4 - 1 = mod-eq_of_lt (omega only hprod) in
+          ap (λ z. Rattle.core.specs.Numbers.Int.wrapped 64 (z *ℤ pos 4)) h2
+          ∙ grind_qf only (hd_lt, hprod, hm)
+          ∙ ap (λ z. z *ℤ pos 4) (sym h2)
+    ]
+
+sign_extend_19_diff : (t w : ℕ) → t < 2 ^ 18 → w < 2 ^ 18
+    → sign_extend 19 64 (from_signed 19 (difference t w)) ≡ from_signed 64 (difference t w)
+sign_extend_19_diff t w ht hw =
+    let hle_or : (w ≤ t) ⊎ (t < w) = omega in
+    elim hle_or [
+      | inl hle ↦
+          let h2 : difference t w ≡ pos (t - w) = grind_qf only hle in
+          let h19 : (t - w) % 2 ^ 19 ≡ t - w = mod-eq_of_lt (omega only ht) in
+          let h64 : (t - w) % 2 ^ 64 ≡ t - w = mod-eq_of_lt (omega only ht) in
+          ap (λ z. sign_extend 19 64 (from_signed 19 z)) h2
+          ∙ grind_qf only (ht, hle, h19, h64)
+          ∙ ap (from_signed 64) (sym h2)
+      | inr hlt ↦
+          let d = w - suc t in
+          let h2 : difference t w ≡ negsuc d = grind_qf only hlt in
+          let hd_lt : d < 2 ^ 18 = omega only (hw, hlt) in
+          let h19 : d % 2 ^ 19 ≡ d = mod-eq_of_lt (omega only hd_lt) in
+          let h64 : d % 2 ^ 64 ≡ d = mod-eq_of_lt (omega only hd_lt) in
+          ap (λ z. sign_extend 19 64 (from_signed 19 z)) h2
+          ∙ grind_qf only (hd_lt, h19, h64)
+          ∙ ap (from_signed 64) (sym h2)
+    ]
+
 -- `trunc 64 (a + trunc 64 (b + c))` helper
 trunc64_add_r : (a b : ℕ) → trunc 64 (a + trunc 64 b) ≡ trunc 64 (a + b)
 trunc64_add_r a b = grind_qf
@@ -276,6 +354,7 @@ mod _ where
       impl-CodeBuf-load_imm-returns-else-c2-ne0-goal, impl-CodeBuf-load_imm-returns-goal,
       impl-CodeBuf-load_imm-returns-then-c2-ne0-goal,
       impl-CodeBuf-load_imm-returns-then-val-eq18446744073709551615-goal,
+      impl-CodeBuf-resolve_labels-loop-i-preserved-goal,
       impl-CodeBuf-stack_offset-returns-goal, impl-CodeBuf-store_at-returns-goal,
       impl-CodeBuf-store_at-returns-in-Some-goal, impl-CodeBuf-sub_const-returns-goal
 
@@ -1186,3 +1265,248 @@ mod _ where
                   ]
             ]
       ]
+
+  -- ---- 10. resolve_labels (`loop-i-preserved`)
+  pub impl-CodeBuf-resolve_labels-loop-i-preserved {𝓁} : impl-CodeBuf-resolve_labels-loop-i-preserved-goal {𝓁}
+  impl-CodeBuf-resolve_labels-loop-i-preserved known =
+      let old = known.args.self.old in
+      let i = known.loop-i.i in
+      let (hw_lt18, hlbl_lt18, hpatch_valid, hpatch_distinct) = known.requires in
+      let (hi_le, (hlen_w, hres_prev, hkeep_prev)) = known.loop-i.invariant in
+      let hi_lt : i < length old.patches =
+        subst (λ n. i < n) known.len.ensures.value known.loop-i-test.is in
+      let hnext_i : known.wrapping_add-i.result ≡ i + 1 =
+        let hlt64 : i + 1 < 2 ^ 64 =
+          omega only (hi_lt, subst (λ a. known.len.result < a) known.wide_words.address_space known.len.range, known.len.ensures.value) in
+        known.wrapping_add-i.ensures.value
+        ∙ ap (λ a. (i + 1) % a) (sym known.target-width ∙ known.wide_words.address_space)
+        ∙ mod-eq_of_lt hlt64 in
+      let hnext_le : known.wrapping_add-i.result ≤ length old.patches =
+        subst (λ k. k ≤ length old.patches) (sym hnext_i) (omega only hi_lt) in
+      let hderef_p : known.deref.result.now ≡ old.patches = known.deref.ensures.value in
+      let hpref : ResolvedPrefix old (i + 1) known.after-match-copied.self-words =
+        elim known.after-match-copied.branch [
+          | inr wnone ↦
+              -- `copied.result ≡ None` contradicts `i < length old.patches`!
+              let hnone_get : known.get.result ≡ none =
+                elim known.get.result as (λ r. known.copied.result ≡ elim r [ some v ↦ some v.now | none ↦ none ] → r ≡ none) [
+                  | some v ↦ λ hc. absurd (none-ne-some v.now (sym wnone.in-None.is ∙ hc))
+                  | none ↦ λ _. refl
+                ] known.copied.ensures.value in
+              let hgets = subst (Rattle.core.specs.Sequences.Slice.Gets (i < length known.deref.result.now) (λ it. get_elem? known.deref.result.now i ≡ some it.now)) hnone_get known.get.ensures.value in
+              absurd (omega only (hgets, hi_lt, ap length hderef_p))
+          | inl wp ↦
+              let patch = wp.in-Some.field-0 in
+              let hget_patch : get_elem? old.patches i ≡ some patch =
+                elim known.get.result as (λ r.
+                    Rattle.core.specs.Sequences.Slice.Gets (i < length known.deref.result.now) (λ it. get_elem? known.deref.result.now i ≡ some it.now) r
+                    → known.copied.result ≡ elim r [ some v ↦ some v.now | none ↦ none ]
+                    → get_elem? old.patches i ≡ some patch) [
+                  | none ↦ λ _ hc. absurd (none-ne-some patch (sym hc ∙ wp.in-Some.is))
+                  | some refv ↦ λ hgets hc.
+                      let hveq : refv.now ≡ patch = some_inj.0 (sym hc ∙ wp.in-Some.is) in
+                      ap (λ xs. get_elem? xs i) (sym hderef_p) ∙ hgets.1 ∙ ap some hveq
+                ] known.get.ensures.value known.copied.ensures.value in
+              let (hidx_lt, hkind_ok) = hpatch_valid i patch hget_patch in
+              let hderef_l : wp.deref-in-Some.result.now ≡ old.labels = wp.deref-in-Some.ensures.value in
+              let hwords_eq : known.after-match-copied.self-words ≡ wp.after-match-copied-in-Some.self-words =
+                wp.self-words-is in
+              subst (ResolvedPrefix old (i + 1)) (sym hwords_eq)
+                (elim wp.after-match-copied-in-Some.branch [
+                  | inr wunb ↦
+                      -- Label is unbound (`None` or `Some None`), so words are unchanged.
+                      let hnot_bound : (t : ℕ) → get_elem? old.labels patch.label ≡ some (some t) → ⊥ = λ t ht.
+                        let ht_ref : get_elem? wp.deref-in-Some.result.now patch.label ≡ some (some t) =
+                          ap (λ xs. get_elem? xs patch.label) hderef_l ∙ ht in
+                        let hcop_is : wp.copied-in-Some.result ≡ some (some t) =
+                          elim wp.get-in-Some.result as (λ r.
+                              Rattle.core.specs.Sequences.Slice.Gets (patch.label < length wp.deref-in-Some.result.now) (λ it. get_elem? wp.deref-in-Some.result.now patch.label ≡ some it.now) r
+                              → wp.copied-in-Some.result ≡ elim r [ some v ↦ some v.now | none ↦ none ]
+                              → wp.copied-in-Some.result ≡ some (some t)) [
+                            | none ↦ λ hge _.
+                                let hlt_l : patch.label < length wp.deref-in-Some.result.now =
+                                  get_some_lt wp.deref-in-Some.result.now patch.label (some t) ht_ref in
+                                absurd (omega only (hge, hlt_l))
+                            | some rv ↦ λ hgets hc.
+                                let hv_eq : rv.now ≡ some t = some_inj.0 (sym hgets.1 ∙ ht_ref) in
+                                hc ∙ ap some hv_eq
+                          ] wp.get-in-Some.ensures.value wp.copied-in-Some.ensures.value in
+                        elim wunb.not-in-Some-in-Some.branch [
+                          | inl wn1 ↦ none-ne-some (some t) (sym wn1.in-None-copied.is ∙ hcop_is)
+                          | inr wn2 ↦
+                              let h1 : wn2.in-Some-copied.field-0 ≡ some t = some_inj.0 (sym wn2.in-Some-copied.is ∙ hcop_is) in
+                              none-ne-some t (sym wn2.in-None-copied-2.is ∙ h1)
+                        ] in
+                      subst (ResolvedPrefix old (i + 1)) (sym wunb.self-words-is)
+                        (hlen_w,
+                         (λ j p t hj hp hl.
+                           let hj_lt : j < i =
+                             let hsplit : (j < i) ⊎ (j ≡ i) = omega only hj in
+                             elim hsplit [
+                               | inl hlt ↦ hlt
+                               | inr heq ↦
+                                   let hp_eq : p ≡ patch = some_inj.0 (sym hp ∙ ap (get_elem? old.patches) heq ∙ hget_patch) in
+                                   absurd (hnot_bound t (subst (λ q. get_elem? old.labels q.label ≡ some (some t)) hp_eq hl))
+                             ] in
+                           hres_prev j p t hj_lt hp hl),
+                         (λ k hno. hkeep_prev k λ j p t hj hp hl hidx. hno j p t (omega only hj) hp hl hidx))
+                  | inl wt ↦
+                      -- Label is bound to `target_idx`; `match-kind` encodes and `get_mut` writes `patch.word_idx`.
+                      let target_idx = wt.in-Some-copied-2.field-0 in
+                      let hget_lbl : get_elem? old.labels patch.label ≡ some (some target_idx) =
+                        elim wp.get-in-Some.result as (λ r.
+                            Rattle.core.specs.Sequences.Slice.Gets (patch.label < length wp.deref-in-Some.result.now) (λ it. get_elem? wp.deref-in-Some.result.now patch.label ≡ some it.now) r
+                            → wp.copied-in-Some.result ≡ elim r [ some v ↦ some v.now | none ↦ none ]
+                            → get_elem? old.labels patch.label ≡ some (some target_idx)) [
+                          | none ↦ λ _ hc. absurd (none-ne-some wt.in-Some-copied.field-0 (sym hc ∙ wt.in-Some-copied.is))
+                          | some rv ↦ λ hgets hc.
+                              let h1 : rv.now ≡ wt.in-Some-copied.field-0 = some_inj.0 (sym hc ∙ wt.in-Some-copied.is) in
+                              ap (λ xs. get_elem? xs patch.label) (sym hderef_l) ∙ hgets.1 ∙ ap some (h1 ∙ wt.in-Some-copied-2.is)
+                        ] wp.get-in-Some.ensures.value wp.copied-in-Some.ensures.value in
+                      let ht_lt18 : target_idx < 2 ^ 18 = hlbl_lt18 patch.label target_idx hget_lbl in
+                      let hidx_lt18 : patch.word_idx < 2 ^ 18 = omega only (hidx_lt, hw_lt18) in
+                      let hdelta : wt.wrapping_sub-delta_words.result ≡ difference target_idx patch.word_idx =
+                        wt.wrapping_sub-delta_words.ensures.value ∙ wrapped64_diff target_idx patch.word_idx ht_lt18 hidx_lt18 in
+                      let hdec_enc : decode wt.match-kind.encoded ≡ some (patch_instr patch.kind (difference target_idx patch.word_idx)) =
+                        elim wt.match-kind.branch [
+                          | inl wb ↦
+                              ap decode wb.encoded-is
+                              ∙ wb.b_rel-encoded.ensures.value
+                              ∙ ap (λ d. some (patch_instr BranchKind.B d)) hdelta
+                              ∙ ap (λ k. some (patch_instr k (difference target_idx patch.word_idx))) (sym wb.in-B.is)
+                          | inr (inl wc) ↦
+                              ap decode wc.encoded-is
+                              ∙ wc.b_cond-encoded.ensures.value.1
+                              ∙ ap (λ d. some (patch_instr (BranchKind.Cond wc.in-Cond.field-0) d)) hdelta
+                              ∙ ap (λ k. some (patch_instr k (difference target_idx patch.word_idx))) (sym wc.in-Cond.is)
+                          | inr (inr (inl wcbz)) ↦
+                              ap decode wcbz.encoded-is
+                              ∙ wcbz.cbz-encoded.ensures.value
+                              ∙ ap (λ d. some (patch_instr (BranchKind.Cbz wcbz.in-Cbz.field-0) d)) hdelta
+                              ∙ ap (λ k. some (patch_instr k (difference target_idx patch.word_idx))) (sym wcbz.in-Cbz.is)
+                          | inr (inr (inr (inl wcbnz))) ↦
+                              ap decode wcbnz.encoded-is
+                              ∙ wcbnz.cbnz-encoded.ensures.value
+                              ∙ ap (λ d. some (patch_instr (BranchKind.Cbnz wcbnz.in-Cbnz.field-0) d)) hdelta
+                              ∙ ap (λ k. some (patch_instr k (difference target_idx patch.word_idx))) (sym wcbnz.in-Cbnz.is)
+                          | inr (inr (inr (inr (inl wtest)))) ↦
+                              let htest : decode wtest.if-kind.encoded ≡ some (patch_instr (BranchKind.Test wtest.in-Test.field-0) (difference target_idx patch.word_idx)) =
+                                elim wtest.if-kind.branch [
+                                  | inl wt1 ↦
+                                      ap decode wt1.encoded-is
+                                      ∙ wt1.cbnz-encoded-then-kind.ensures.value
+                                      ∙ ap (λ d. some (patch_instr (BranchKind.Test true) d)) hdelta
+                                      ∙ ap (λ b. some (patch_instr (BranchKind.Test b) (difference target_idx patch.word_idx))) (sym wt1.if-kind.is)
+                                  | inr wf1 ↦
+                                      ap decode wf1.encoded-is
+                                      ∙ wf1.cbz-encoded-else-kind.ensures.value
+                                      ∙ ap (λ d. some (patch_instr (BranchKind.Test false) d)) hdelta
+                                      ∙ ap (λ b. some (patch_instr (BranchKind.Test b) (difference target_idx patch.word_idx))) (sym wf1.if-kind.is)
+                                ] in
+                              ap decode wtest.encoded-is ∙ htest
+                              ∙ ap (λ k. some (patch_instr k (difference target_idx patch.word_idx))) (sym wtest.in-Test.is)
+                          | inr (inr (inr (inr (inr (inl wfl))))) ↦
+                              let bits = wfl.in-Flags.field-0 in
+                              let hbits_lt : bits < 16 = subst PatchKindValid wfl.in-Flags.is hkind_ok in
+                              let (hbc_w, _) = wfl.b_cond.ensures.value in
+                              let imm19 = from_signed 19 (difference target_idx patch.word_idx) in
+                              let himm19 : imm19 < 2 ^ 19 =
+                                elim (difference target_idx patch.word_idx) as (λ z. from_signed 19 z < 2 ^ 19) [
+                                  | pos n ↦ mod-lt n (two-pow-pos 19)
+                                  | negsuc n ↦ mod-lt _ (two-pow-pos 19)
+                                ] in
+                              let hbc_w' : wfl.b_cond.result ≡ 0x54000000 + imm19 * 32 =
+                                hbc_w ∙ ap (λ d. 0x54000000 + from_signed 19 d * 32 + 0) hdelta ∙ omega in
+                              let hpack : wfl.encoded.result ≡ 0x54000000 + imm19 * 32 + bits =
+                                wfl.encoded.is ∙ ap (λ x. bit_or x bits) hbc_w'
+                                ∙ bit_or_aligned (0x54000000 + imm19 * 32) bits 5 omega (omega only hbits_lt) in
+                              let hse = sign_extend_19_diff target_idx patch.word_idx ht_lt18 hidx_lt18 in
+                              ap decode (wfl.encoded-is ∙ hpack)
+                              ∙ decode_b_cond bits imm19 hbits_lt himm19
+                              ∙ ap (λ s. some (RattleArm64.Syntax.branch_cond s (RattleArm64.Words.cond_decode bits))) hse
+                              ∙ ap (λ k. some (patch_instr k (difference target_idx patch.word_idx))) (sym wfl.in-Flags.is)
+                          | inr (inr (inr (inr (inr (inr wadr))))) ↦
+                              let hmul : wadr.wrapping_mul.result ≡ difference target_idx patch.word_idx *ℤ pos 4 =
+                                wadr.wrapping_mul.ensures.value
+                                ∙ ap (λ d. Rattle.core.specs.Numbers.Int.wrapped 64 (d *ℤ pos 4)) hdelta
+                                ∙ wrapped64_mul4_diff target_idx patch.word_idx ht_lt18 hidx_lt18 in
+                              ap decode wadr.encoded-is
+                              ∙ wadr.adr-encoded.ensures.value
+                              ∙ ap (λ db. some (RattleArm64.Syntax.adr false (from_signed 64 db) wadr.in-Adr.field-0)) hmul
+                              ∙ ap (λ k. some (patch_instr k (difference target_idx patch.word_idx))) (sym wadr.in-Adr.is)
+                        ] in
+                      let hbef_w : wt.deref_mut.result.old ≡ known.loop-i.self-words = wt.deref_mut.ensures.before in
+                      let haft_w : wt.deref_mut.result.new ≡ wt.borrow-deref_mut.new = wt.deref_mut.ensures.after in
+                      let hset_w : wt.borrow-deref_mut.new ≡ Rattle.core.specs.Sequences.Slice.set known.loop-i.self-words patch.word_idx wt.match-kind.encoded =
+                        elim wt.after-match-get_mut.branch [
+                          | inr wnone_m ↦
+                              let hget = subst (λ r. Rattle.core.specs.Sequences.Slice.GetsOr (patch.word_idx < length wt.deref_mut.result.old) (λ it. Rattle.core.specs.Sequences.Slice.LendsAt wt.deref_mut.result patch.word_idx it) (Rattle.core.specs.Sequences.Slice.IsKept wt.deref_mut.result) r) wnone_m.in-None-get_mut.is wt.get_mut.ensures.value in
+                              absurd (omega only (hget.0, hidx_lt, hlen_w, ap length hbef_w))
+                          | inl wsome_m ↦
+                              let hget = subst (λ r. Rattle.core.specs.Sequences.Slice.GetsOr (patch.word_idx < length wt.deref_mut.result.old) (λ it. Rattle.core.specs.Sequences.Slice.LendsAt wt.deref_mut.result patch.word_idx it) (Rattle.core.specs.Sequences.Slice.IsKept wt.deref_mut.result) r) wsome_m.in-Some-get_mut.is wt.get_mut.ensures.value in
+                              sym haft_w ∙ hget.1.1
+                              ∙ ap (λ xs. Rattle.core.specs.Sequences.Slice.set xs patch.word_idx wsome_m.in-Some-get_mut.field-0.new) hbef_w
+                              ∙ ap (Rattle.core.specs.Sequences.Slice.set known.loop-i.self-words patch.word_idx) wsome_m.end-slot
+                        ] in
+                      let hfinal_w : wp.after-match-copied-in-Some.self-words ≡ Rattle.core.specs.Sequences.Slice.set known.loop-i.self-words patch.word_idx wt.match-kind.encoded =
+                        wt.self-words-is ∙ hset_w in
+                      let hlen_new : length wp.after-match-copied-in-Some.self-words ≡ length old.words =
+                        ap length hfinal_w ∙ length_set known.loop-i.self-words patch.word_idx wt.match-kind.encoded ∙ hlen_w in
+                      let hres_new : (j : ℕ) (p : BranchPatch) (t : ℕ)
+                          → j < i + 1 → get_elem? old.patches j ≡ some p → get_elem? old.labels p.label ≡ some (some t)
+                          → (w : ℕ) × (get_elem? wp.after-match-copied-in-Some.self-words p.word_idx ≡ some w)
+                            × (decode w ≡ some (patch_instr p.kind (difference t p.word_idx))) =
+                        λ j p t hj hp hl.
+                          let (hp_idx_lt, _) = hpatch_valid j p hp in
+                          let hp_idx_lt_cur : p.word_idx < length known.loop-i.self-words =
+                            subst (λ n. p.word_idx < n) (sym hlen_w) hp_idx_lt in
+                          let hget_at = ap (λ xs. get_elem? xs p.word_idx) hfinal_w
+                            ∙ get_set known.loop-i.self-words patch.word_idx p.word_idx wt.match-kind.encoded hp_idx_lt_cur in
+                          let hsplit : (j < i) ⊎ (j ≡ i) = omega only hj in
+                          elim hsplit [
+                            | inr heq ↦
+                                let hp_eq : p ≡ patch = some_inj.0 (sym hp ∙ ap (get_elem? old.patches) heq ∙ hget_patch) in
+                                let ht_eq : t ≡ target_idx =
+                                  some_inj.0 (some_inj.0 (sym hl ∙ ap (λ q. get_elem? old.labels q.label) hp_eq ∙ hget_lbl)) in
+                                let heqb : eqb p.word_idx patch.word_idx ≡ true =
+                                  grind_qf only (ap (λ q. q.word_idx) hp_eq) in
+                                (wt.match-kind.encoded,
+                                 hget_at ∙ grind_qf only heqb,
+                                 hdec_enc
+                                 ∙ ap (λ q. some (patch_instr q.kind (difference target_idx q.word_idx))) (sym hp_eq)
+                                 ∙ ap (λ tt. some (patch_instr p.kind (difference tt p.word_idx))) (sym ht_eq))
+                            | inl hlt ↦
+                                let hne_idx : p.word_idx ≡ patch.word_idx → ⊥ = λ e.
+                                  omega only (hlt, hpatch_distinct j i p patch hp hget_patch e) in
+                                let heqb : eqb p.word_idx patch.word_idx ≡ false = grind_qf only hne_idx in
+                                let (w, hgw, hdw) = hres_prev j p t hlt hp hl in
+                                (w, hget_at ∙ grind_qf only heqb ∙ hgw, hdw)
+                          ] in
+                      let hkeep_new : (k : ℕ)
+                          → ((j : ℕ) (p : BranchPatch) (t : ℕ) → j < i + 1 → get_elem? old.patches j ≡ some p
+                              → get_elem? old.labels p.label ≡ some (some t) → p.word_idx ≡ k → ⊥)
+                          → get_elem? wp.after-match-copied-in-Some.self-words k ≡ get_elem? old.words k =
+                        λ k hno.
+                          let hlt_or : (k < length old.words) ⊎ (length old.words ≤ k) = omega in
+                          elim hlt_or [
+                            | inl hk_lt ↦
+                                let hk_cur : k < length known.loop-i.self-words =
+                                  subst (λ n. k < n) (sym hlen_w) hk_lt in
+                                let hne_k : k ≡ patch.word_idx → ⊥ = λ e.
+                                  hno i patch target_idx omega hget_patch hget_lbl (sym e) in
+                                let heqb : eqb k patch.word_idx ≡ false = grind_qf only hne_k in
+                                ap (λ xs. get_elem? xs k) hfinal_w
+                                ∙ get_set known.loop-i.self-words patch.word_idx k wt.match-kind.encoded hk_cur
+                                ∙ grind_qf only heqb
+                                ∙ hkeep_prev k λ j p t hj hp hl he. hno j p t (omega only hj) hp hl he
+                            | inr hk_ge ↦
+                                let h1 : get_elem? wp.after-match-copied-in-Some.self-words k ≡ none =
+                                  get_none_of_ge wp.after-match-copied-in-Some.self-words k (omega only (hk_ge, hlen_new)) in
+                                let h2 : get_elem? old.words k ≡ none =
+                                  get_none_of_ge old.words k hk_ge in
+                                h1 ∙ sym h2
+                          ] in
+                      (hlen_new, hres_new, hkeep_new)
+                ])
+        ] in
+      (hnext_le, subst (λ k. ResolvedPrefix old k known.after-match-copied.self-words) (sym hnext_i) hpref)

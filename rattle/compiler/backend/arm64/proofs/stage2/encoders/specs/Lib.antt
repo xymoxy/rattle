@@ -168,7 +168,9 @@ abbrev pub DecodesBlRel : ℤ → ℕ → Type 0
 DecodesBlRel words w = decode w ≡ some (branch_imm true (from_signed 64 words))
 
 abbrev pub DecodesBCond : Cond → ℤ → ℕ → Type 0
-DecodesBCond c words w = decode w ≡ some (branch_cond (from_signed 64 words) (cond_decode (cond_code c)))
+DecodesBCond c words w =
+    (w ≡ 0x54000000 + from_signed 19 words * 32 + cond_code c)
+    × (decode w ≡ some (branch_cond (from_signed 64 words) (cond_decode (cond_code c))))
 
 abbrev pub DecodesCbz : (rt : ℕ) → ℤ → ℕ → Type 0
 DecodesCbz rt words w = decode w ≡ some (compare_branch true false (from_signed 64 words) rt)
