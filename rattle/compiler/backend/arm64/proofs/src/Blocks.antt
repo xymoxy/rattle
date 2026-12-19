@@ -138,3 +138,22 @@ loop body back counter away {is_free} {vectors} Inv home settled does counts rou
                   same_tpidrro = finished.same_tpidrro ∙ done.same_tpidrro;
                   same_exclusive = finished.same_exclusive ∙ done.same_exclusive;
                 }))
+
+-- A block that needs less, or gives more.
+pub so_also : (words : List ℕ) {is_free : ℕ → Bool} {vectors : ℕ} {P Q P' Q' : Cpu Registers → Type 0}
+    → ((cpu : Cpu Registers) → P' cpu → P cpu) → ((cpu : Cpu Registers) → Q cpu → Q' cpu)
+    → Computes words is_free vectors P Q → Computes words is_free vectors P' Q'
+so_also words needs gives block image rights cpu start code held =
+    and_then (block image rights cpu start code (needs cpu held)) λ after done.
+      arrived (record {
+        result = gives after done.result;
+        untouched = done.untouched;
+        untouched_v = done.untouched_v;
+        next = done.next;
+        same_memory = done.same_memory;
+        same_sp = done.same_sp;
+        same_fpcr = done.same_fpcr;
+        same_fpsr = done.same_fpsr;
+        same_tpidrro = done.same_tpidrro;
+        same_exclusive = done.same_exclusive;
+      })

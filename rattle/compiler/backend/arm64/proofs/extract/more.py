@@ -681,13 +681,138 @@ def write_division(W):
             " held.divisor held.kept (omega only left_is) q_is r_is less"
         )
         return facts + rest, ends
-    s = f"pub divide_round : (N D signs : ℕ) → N < 2 ^ 128 → 0 < D → (n : ℕ)\n    → Computes {words_list(body)} is_wide_scratch 0\n"
-    s += "        (λ cpu. Halfway N D signs (suc n) cpu.registers.x) (λ cpu. Halfway N D signs n cpu.registers.x)\n"
-    s += "divide_round N D signs small divides n image rights cpu start code held =\n"
+    out = []
+
+    def block(name, over, words, needs, gives, value, decide=None):
+        """A proof about a part of an operation's words, to be put together with the others."""
+        types = "".join(f"({n} : {t}) → " for n, t in over)
+        text = f"pub {name} : {types}Computes {words_list(words)} is_wide_scratch 0\n"
+        text += f"        (λ cpu. {needs}) (λ after. {gives})\n"
+        text += f"{name} {' '.join(n for n, _ in over)} image rights cpu start code held =\n"
+        out.append(text + proof(words, value, (), decide, done(0)) + "\n")
+
     split = lambda i, c: ([], "split", f"at{i}")
-    s += proof(body, value, (), split, done(0))
-    write_module("Rounds", "One round of the loops.", [s])
-    return ["Rounds"]
+    numbers = [("N", "ℕ"), ("D", "ℕ"), ("signs", "ℕ"), ("small", "N < 2 ^ 128"), ("divides", "0 < D")]
+    block("divide_round", numbers + [("n", "ℕ")], body,
+          "Halfway N D signs (suc n) cpu.registers.x", "Halfway N D signs n after.registers.x", value, split)
+    first = ws[:start]
+    block("divide_start", numbers, first, "Dividing N D signs cpu.registers.x", "Halfway N D signs 128 after.registers.x",
+          f"first_round N D signs c{start}.registers.x small divides (omega only held.number) (omega only held.divisor) held.kept omega omega omega",
+          lambda i, c: ([], "(not_zero D (x cpu 2) (x cpu 3) held.divisor divides)"))
+    back = ws[last]
+    out.append(
+        f"""abbrev pub divide_words : List ℕ
+divide_words = {words_list(ws[:last + 1])}
+
+pub divide : (N D signs : ℕ) → N < 2 ^ 128 → 0 < D
+    → Computes divide_words is_wide_scratch 0 (λ cpu. Dividing N D signs cpu.registers.x) (λ after. Divided N D signs after.registers.x)
+divide N D signs small divides =
+    one_then {words_list(first)} {words_list(ws[start:last + 1])}
+      (divide_start N D signs small divides)
+      (so_also {words_list(ws[start:last + 1])} (λ cpu held. held) (λ after at. last_round N D signs after.registers.x divides at)
+        (loop {words_list(body)} 0x{back:08x} 12 {desc_jump(back) - 2**19 + 2**64} (Halfway N D signs) refl refl does_{back:08x}
+          (counted N D signs) (divide_round N D signs small divides) 127))
+""")
+    # ---- What comes before the loop and after it
+    signed, whole = W["div:strict", "i128"], len(ws[:last + 1])
+    at = next(i for i in range(len(signed)) if signed[i:i + whole] == ws[:whole])
+    before = signed[:at]
+    ints = [("a", "ℤ"), ("b", "ℤ"), ("fit_a", "fits i128 a ≡ true"), ("fit_b", "fits i128 b ≡ true")]
+
+    def value(tags):
+        i, j = (int(t.name[2:]) for t in tags)
+        a = f"made_positive (x cpu 0) (x cpu 1) a fit_a held.0"
+        b = f"made_positive (x cpu 2) (x cpu 3) b fit_b held.1"
+        c = f"c{len(before)}"
+        return ([
+            f"let sign_a : x c1 13 {W64} ≡ cond (is_negative a) 1 0 = grind_qf only (sign_bit (x cpu 0) (x cpu 1) a fit_a held.0).0 in",
+            f"let sign_b : x c2 14 {W64} ≡ cond (is_negative b) 1 0 = grind_qf only (sign_bit (x cpu 2) (x cpu 3) b fit_b held.1).0 in",
+            f"let number : long (x {c} 0) (x {c} 1) ≡ magnitude a = omega only (({a}).{0 if tags[0] else 1} {tags[0].name}) in",
+            f"let divisor : long (x {c} 2) (x {c} 3) ≡ magnitude b = omega only (({b}).{0 if tags[1] else 1} {tags[1].name}) in",
+        ], f"record {{ number = number; divisor = divisor; kept = signs_built a b (x c1 13 {W64}) (x c2 14 {W64}) sign_a sign_b }}")
+    block("make_positive", ints, before, "HoldsLong i128 (x cpu 0) (x cpu 1) a × HoldsLong i128 (x cpu 2) (x cpu 3) b",
+          "Dividing (magnitude a) (magnitude b) (signs_of a b) after.registers.x", value, split)
+    after = {key: W[key, "i128"][at + whole:] for key in ("div:strict", "div:saturating", "rem:strict")}
+    divided = "Divided (magnitude a) (magnitude b) (signs_of a b) cpu.registers.x"
+
+    def ends(q, part, few, test, same, differ, goal, result):
+        def value(tags):
+            n = len(after["div:saturating"]) if goal == "clamp" else 11 if part == "quotient" else 11
+            facts = [f"let few = {few} in"]
+            if not tags[0]:
+                law = f"as_negative (x c2 0) (x c2 1) ({q}) ({result}) (omega only held.{part}) few ({differ} (sym {test} ∙ {tags[0].name}))"
+                facts.append(f"let all = {law} in")
+                if goal == "clamp":
+                    facts.append(f"let end = ap (λ n. to_bits i128 (clamp i128 n)) ({differ} (sym {test} ∙ {tags[0].name})) ∙ clamped_negative ({q}) few ∙ ap (to_bits i128) (sym ({differ} (sym {test} ∙ {tags[0].name}))) in")
+                    return facts, "omega only (all, end)"
+                return facts, "omega only all"
+            if goal == "clamp":
+                facts.append(f"let end = ap (λ n. to_bits i128 (clamp i128 n)) ({same} (sym {test} ∙ {tags[0].name})) ∙ clamped_pos (x c2 0) (x c2 1) ({q}) (omega only held.{part}) few in")
+                return facts, f"grind_qf only (end, held.{part}, {tags[1].name})"
+            return facts, f"omega only (as_it_is (x c2 0) (x c2 1) ({q}) ({result}) (omega only held.{part}) few ({same} (sym {test} ∙ {tags[0].name})))"
+        return value
+
+    Q, R = "magnitude a / magnitude b", "magnitude a % magnitude b"
+    few = "less_still (magnitude a) (magnitude b) (2 ^ 127) (magnitude_i128 a fit_a).0"
+    test = "(quotient_test a b (cpu.registers.x 13) held.kept)"
+    for name, key, goal in (("give_quotient", "div:strict", ""), ("give_clamped", "div:saturating", "clamp")):
+        result = "a /ℤ b"
+        wanted = "clamp i128 (a /ℤ b)" if goal else "a /ℤ b"
+        block(name, ints, after[key], divided, f"long (x after 0) (x after 1) ≡ to_bits i128 ({wanted})",
+              ends(Q, "quotient", few, test, "quotient_same a b", "quotient_differ a b", goal, result), split)
+    block("give_rest", ints, after["rem:strict"], divided, "long (x after 0) (x after 1) ≡ to_bits i128 (a %ℤ b)",
+          ends(R, "rest", "rest_few a b fit_a", "(rest_test a b (cpu.registers.x 13) held.kept)", "rest_same a b", "rest_differ a b", "", "a %ℤ b"), split)
+    unsigned = {part: W[key, "u128"][whole:] for part, key in (("quotient", "div:strict"), ("rest", "rem:strict"))}
+    for part, words in unsigned.items():
+        block(f"move_{part}", numbers[:3], words, "Divided N D signs cpu.registers.x",
+              f"long (x after 0) (x after 1) ≡ {'N / D' if part == 'quotient' else 'N % D'}", f"omega only held.{part}")
+    write_module("Rounds", "The loops.", out)
+
+    # ---- The operations
+    out = []
+    for o in ("div", "rem"):
+        for t in LONG:
+            for m in ("strict", "wrapping", "saturating"):
+                key, s = f"{o}:{m}", t[0] == "i"
+                ws = W[key, t]
+                tail = ws[len(before) * s + whole:]
+                name = f"{o}_{m}_{t}"
+                if o == "div":
+                    nonzero = f"divisor {m} {t} a b v gives"
+                    given = {"strict": f"encoded-strict {t} (a /ℤ b) v (quotient_result strict {t} a b v gives)",
+                             "wrapping": f"encoded-wrapping {t} (a /ℤ b) v (quotient_result wrapping {t} a b v gives)",
+                             "saturating": f"ap encoded_some (quotient_result saturating {t} a b v gives)"}[m]
+                    if m == "saturating" and not s:
+                        given = f"(sym (quotient_u128 a b fit_a fit_b).1 ∙ {given})"
+                    elif m != "saturating":
+                        given = f"sym ({given})"
+                    end = ("give_clamped" if m == "saturating" else "give_quotient") if s else "move_quotient"
+                    law = "(quotient_u128 a b fit_a fit_b).0"
+                else:
+                    nonzero = f"(rem_result {m} {t} a b v gives).0"
+                    given = f"sym (rem_result {m} {t} a b v gives).1"
+                    end = "give_rest" if s else "move_rest"
+                    law = "rest_u128 a b fit_a"
+                text = f"pub {name} : CorrectLong (S.{o} {m}) {t} {words_list(ws)}\n"
+                some = f"(magnitude_pos b ({nonzero}))"
+                if s:
+                    text += (
+                        f"{name} a b v fit_a fit_b gives =\n    one_then {words_list(before)} {words_list(ws[len(before):])}\n"
+                        f"      (make_positive a b fit_a fit_b)\n      (one_then divide_words {words_list(tail)}\n"
+                        f"        (divide (magnitude a) (magnitude b) (signs_of a b) (small_i128 a fit_a) {some})\n"
+                        f"        (so_also {words_list(tail)} (λ cpu held. held) (λ after is. is ∙ {given}) ({end} a b fit_a fit_b)))\n"
+                    )
+                else:
+                    text += (
+                        f"{name} a b v fit_a fit_b gives image rights cpu start code held =\n    one_then divide_words {words_list(tail)}\n"
+                        f"      (divide (magnitude a) (magnitude b) (x cpu 13) (small_u128 a fit_a) {some})\n"
+                        f"      (so_also {words_list(tail)} (λ cpu held. held) (λ after is. is ∙ {law} ∙ {given}) (move_{'quotient' if o == 'div' else 'rest'} (magnitude a) (magnitude b) (x cpu 13)))\n"
+                        "      image rights cpu start code (record {\n"
+                        "        number = held.0 ∙ magnitude_u128 a fit_a;\n        divisor = held.1 ∙ magnitude_u128 b fit_b;\n        kept = refl;\n      })\n"
+                    )
+                out.append(text)
+    write_module("LongDivision", "Division on 128 bits.", out, uses=["RattleLanguage.Syntax as S"])
+    return ["Rounds", "LongDivision"]
 
 
 def write_more(words):

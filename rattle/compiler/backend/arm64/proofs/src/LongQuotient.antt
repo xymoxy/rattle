@@ -5,12 +5,17 @@
 
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Arm64Ops.Long use long_minus
+from Arm64Ops.LongProduct use both_zero
 from Arm64Ops.Order use compared
 from Arm64Ops.Results use long
-from RattleArm64.Words use cc, cond_holds, hi
+from RattleArm64.Words use cc, cond_holds, ge, hi, ubfm_op
+from RattleIntegers.Integer use eqb_ℤ, magnitude, negative, negsuc, pos, ℤ, ◌%ℤ◌, ◌/ℤ◌
+from RattleLanguage.Operators use clamp
+from RattleLanguage.Syntax use i128, u128
+from RattleLanguage.Value use fits, to_bits
 from native.Bool use eqb
 from native.Bits use mul-two-pow-bit_or, two-pow-pos
-from std.Bool use cond, false, true
+from std.Bool use Bool, beq, cond, false, false≢true, not, true, xor
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- One round, as numbers
@@ -136,3 +141,226 @@ pub less_by : (l0 h0 l1 h1 : ℕ) → long l1 h1 ≤ long l0 h0
         + long l1 h1
       ≡ long l0 h0
 less_by l0 h0 l1 h1 enough = omega only (long_minus (l0 % 2 ^ 64) (h0 % 2 ^ 64) (l1 % 2 ^ 64) (h1 % 2 ^ 64) omega omega omega omega, enough)
+
+-- ---- The whole division
+
+pub record Dividing (N D signs : ℕ) (registers : ℕ → ℕ) : Type 0 where
+  pub number : long (registers 0) (registers 1) ≡ N
+  pub divisor : long (registers 2) (registers 3) ≡ D
+  pub kept : registers 13 ≡ signs
+
+pub record Divided (N D signs : ℕ) (registers : ℕ → ℕ) : Type 0 where
+  pub quotient : long (registers 4) (registers 5) ≡ N / D
+  pub rest : long (registers 6) (registers 7) ≡ N % D
+  pub kept : registers 13 ≡ signs
+
+pub not_zero : (D l h : ℕ) → long l h ≡ D → 0 < D
+    → not (eqb (bit_or (l % 2 ^ 64) (h % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) 0) ≡ true
+not_zero D l h is some = ap not (both_zero l h) ∙ grind_qf only (is, some)
+
+pub first_round : (N D signs : ℕ) (registers : ℕ → ℕ) → N < 2 ^ 128 → 0 < D
+    → long (registers 0) (registers 1) ≡ N → long (registers 2) (registers 3) ≡ D → registers 13 ≡ signs
+    → registers 12 % 2 ^ 64 ≡ 128
+    → long (registers 4) (registers 5) ≡ 0 → long (registers 6) (registers 7) ≡ 0
+    → Halfway N D signs 128 registers
+first_round N D signs registers small some number divisor kept rounds q r = record {
+  rounds = rounds;
+  few = omega;
+  divisor = divisor;
+  left = number ∙ omega only small;
+  whole = rw (q, r) (omega only small);
+  less = omega only (r, some);
+  kept = kept;
+}
+
+pub last_round : (N D signs : ℕ) (registers : ℕ → ℕ) → 0 < D → Halfway N D signs 0 registers → Divided N D signs registers
+last_round N D signs registers some at =
+    let q = long (registers 4) (registers 5) in
+    let r = long (registers 6) (registers 7) in
+    let whole : N ≡ r + D * q = omega only at.whole in
+    record {
+      quotient = sym (ap (λ n. n / D) whole ∙ native.Nat.add-mul-div_left r q some ∙ omega only (native.Nat.div-eq_of_lt at.less));
+      rest = sym (ap (λ n. n % D) whole ∙ native.Nat.add-mul-mod_self_left r D q ∙ native.Nat.mod-eq_of_lt at.less);
+      kept = at.kept;
+    }
+
+-- ---- Signs
+
+pub is_negative : ℤ → Bool
+is_negative (pos _) = false
+is_negative (negsuc _) = true
+
+-- Bit 0 says whether the number is negative, and bit 1 whether the quotient is.
+pub signs_of : (a b : ℤ) → ℕ
+signs_of a b = cond (is_negative a) (cond (is_negative b) 1 3) (cond (is_negative b) 2 0)
+
+pub first_sign : (a b : ℤ) → bit_and (signs_of a b) 1 ≡ cond (is_negative a) 1 0
+unfolding signs_of is_negative
+first_sign (pos a) (pos b) = refl
+first_sign (pos a) (negsuc b) = refl
+first_sign (negsuc a) (pos b) = refl
+first_sign (negsuc a) (negsuc b) = refl
+
+pub second_sign : (a b : ℤ) → bit_and (signs_of a b) 2 ≡ cond (beq (is_negative a) (is_negative b)) 0 2
+unfolding signs_of is_negative
+second_sign (pos a) (pos b) = refl
+second_sign (pos a) (negsuc b) = refl
+second_sign (negsuc a) (pos b) = refl
+second_sign (negsuc a) (negsuc b) = refl
+
+pub quotient_same : (a b : ℤ) → beq (is_negative a) (is_negative b) ≡ true → a /ℤ b ≡ pos (magnitude a / magnitude b)
+unfolding is_negative
+quotient_same (pos a) (pos b) same = refl
+quotient_same (pos a) (negsuc b) same = absurd (false≢true same)
+quotient_same (negsuc a) (pos b) same = absurd (false≢true same)
+quotient_same (negsuc a) (negsuc b) same = refl
+
+pub quotient_differ : (a b : ℤ) → beq (is_negative a) (is_negative b) ≡ false → a /ℤ b ≡ negative (magnitude a / magnitude b)
+unfolding is_negative
+quotient_differ (pos a) (pos b) same = absurd (false≢true (sym same))
+quotient_differ (pos a) (negsuc b) same = refl
+quotient_differ (negsuc a) (pos b) same = refl
+quotient_differ (negsuc a) (negsuc b) same = absurd (false≢true (sym same))
+
+pub rest_same : (a b : ℤ) → not (is_negative a) ≡ true → a %ℤ b ≡ pos (magnitude a % magnitude b)
+unfolding is_negative
+rest_same (pos a) b same = refl
+rest_same (negsuc a) b same = absurd (false≢true same)
+
+pub rest_differ : (a b : ℤ) → not (is_negative a) ≡ false → a %ℤ b ≡ negative (magnitude a % magnitude b)
+unfolding is_negative
+rest_differ (pos a) b same = absurd (false≢true (sym same))
+rest_differ (negsuc a) b same = refl
+
+pub magnitude_u128 : (a : ℤ) → fits u128 a ≡ true → to_bits u128 a ≡ magnitude a
+magnitude_u128 (pos a) fit = grind_qf only fit
+magnitude_u128 (negsuc a) fit = absurd (false≢true (grind_qf only fit))
+
+pub magnitude_pos : (b : ℤ) → eqb_ℤ b (pos 0) ≡ false → 0 < magnitude b
+magnitude_pos (pos b) is = grind_qf only is
+magnitude_pos (negsuc b) is = omega
+
+pub unsigned_u128 : (a : ℤ) → fits u128 a ≡ true → is_negative a ≡ false
+unfolding is_negative
+unsigned_u128 (pos a) fit = refl
+unsigned_u128 (negsuc a) fit = absurd (false≢true (grind_qf only fit))
+
+-- A word holds the sign of its number, and the number turned round if it is negative is its magnitude.
+pub sign_bit : (l h : ℕ) (a : ℤ) → fits i128 a ≡ true → long l h ≡ to_bits i128 a
+    → (h % 2 ^ 64 / 2 ^ 63 ≡ cond (is_negative a) 1 0)
+      × (cond_holds ge (compared (h % 2 ^ 64) 0) ≡ not (is_negative a))
+unfolding is_negative xor
+sign_bit l h (pos a) fit held = (grind_qf, grind_qf)
+sign_bit l h (negsuc a) fit held = (grind_qf, grind_qf)
+
+pub magnitude_i128 : (a : ℤ) → fits i128 a ≡ true
+    → (magnitude a ≤ 2 ^ 127)
+      × (is_negative a ≡ false → to_bits i128 a ≡ magnitude a)
+      × (is_negative a ≡ true → (2 ^ 128 - to_bits i128 a) % 2 ^ 128 ≡ magnitude a)
+unfolding is_negative
+magnitude_i128 (pos a) fit = (grind_qf only fit, λ _. grind_qf only fit, λ is. absurd (false≢true is))
+magnitude_i128 (negsuc a) fit = (grind_qf only fit, λ is. absurd (false≢true (sym is)), λ _. grind_qf only fit)
+
+pub turned_round : (l h : ℕ)
+    → long (0 + (2 ^ 64 - l % 2 ^ 64)) (0 + (2 ^ 64 - 1 - h % 2 ^ 64) + cond (compared 0 (l % 2 ^ 64)).c 1 0)
+      ≡ (2 ^ 128 - long l h) % 2 ^ 128
+turned_round l h = long_minus 0 0 (l % 2 ^ 64) (h % 2 ^ 64) omega omega omega omega ∙ omega
+
+pub negative_bits : (q : ℕ) → q ≤ 2 ^ 127 → (2 ^ 128 - q) % 2 ^ 128 ≡ to_bits i128 (negative q)
+negative_bits zero few = refl
+negative_bits (suc q) few = omega only few
+
+pub clamped_negative : (q : ℕ) → q ≤ 2 ^ 127 → to_bits i128 (clamp i128 (negative q)) ≡ to_bits i128 (negative q)
+clamped_negative zero few = refl
+clamped_negative (suc q) few = grind_qf only few
+
+pub clamped_pos : (l h q : ℕ) → long l h ≡ q → q ≤ 2 ^ 127
+    → to_bits i128 (clamp i128 (pos q)) ≡ cond (cond_holds ge (compared (h % 2 ^ 64) 0)) q (2 ^ 127 - 1)
+unfolding xor
+clamped_pos l h q is few = grind_qf
+
+pub less_still : (m n k : ℕ) → m ≤ k → m / n ≤ k
+less_still m n k few = omega only (native.Nat.div-le_self m n, few)
+
+built : (a b : ℤ)
+    → bit_or (cond (is_negative a) 1 0)
+        (ubfm_op 64 (bit_xor (cond (is_negative a) 1 0) (cond (is_negative b) 1 0) % 2 ^ 64 % 2 ^ 64) 63 62 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64
+      ≡ signs_of a b
+unfolding signs_of is_negative
+built (pos a) (pos b) = refl
+built (pos a) (negsuc b) = refl
+built (negsuc a) (pos b) = refl
+built (negsuc a) (negsuc b) = refl
+
+pub signs_built : (a b : ℤ) (m n : ℕ) → m ≡ cond (is_negative a) 1 0 → n ≡ cond (is_negative b) 1 0
+    → bit_or m (ubfm_op 64 (bit_xor m n % 2 ^ 64 % 2 ^ 64) 63 62 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64 ≡ signs_of a b
+signs_built a b m n hm hn = rw (hm, hn) (built a b)
+
+-- A magnitude, from the two ways in which the branch on the sign goes.
+pub made_positive : (l h : ℕ) (a : ℤ) → fits i128 a ≡ true → long l h ≡ to_bits i128 a
+    → (cond_holds ge (compared (h % 2 ^ 64) 0) ≡ true → long l h ≡ magnitude a)
+      × (cond_holds ge (compared (h % 2 ^ 64) 0) ≡ false
+          → long (0 + (2 ^ 64 - l % 2 ^ 64)) (0 + (2 ^ 64 - 1 - h % 2 ^ 64) + cond (compared 0 (l % 2 ^ 64)).c 1 0) ≡ magnitude a)
+made_positive l h a fit held =
+    let sign = (sign_bit l h a fit held).1 in
+    let parts = magnitude_i128 a fit in
+    ( λ is. held ∙ parts.1 (grind_qf only (sign, is)),
+      λ is. turned_round l h ∙ ap (λ n. (2 ^ 128 - n) % 2 ^ 128) held ∙ parts.2 (grind_qf only (sign, is)) )
+
+-- ---- The results, from the quotient and the rest of the magnitudes
+
+-- X13 and a mask, which leave one sign.
+pub masked_sign : (signs mask n : ℕ) (b : Bool) → bit_and signs mask ≡ n → n ≤ 2 → signs ≤ 3 → mask ≤ 2
+    → eqb n 0 ≡ b
+    → eqb (bit_and (signs % 2 ^ 64) (mask % 2 ^ 64 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) 0 ≡ b
+masked_sign signs mask n b is few small low zero_ =
+    ap₂ (λ i j. eqb (bit_and i j % 2 ^ 64 % 2 ^ 64) 0) {x = signs % 2 ^ 64} {y = signs} {u = mask % 2 ^ 64 % 2 ^ 64} {v = mask} (omega only small) (omega only low)
+    ∙ ap (λ m. eqb (m % 2 ^ 64 % 2 ^ 64) 0) is ∙ ap (λ m. eqb m 0) {x = n % 2 ^ 64 % 2 ^ 64} {y = n} (omega only few) ∙ zero_
+
+pub signs_few : (a b : ℤ) → signs_of a b ≤ 3
+unfolding signs_of is_negative
+signs_few (pos a) (pos b) = omega
+signs_few (pos a) (negsuc b) = omega
+signs_few (negsuc a) (pos b) = omega
+signs_few (negsuc a) (negsuc b) = omega
+
+pub rest_test : (a b : ℤ) (kept : ℕ) → kept ≡ signs_of a b
+    → eqb (bit_and (kept % 2 ^ 64) (1 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) 0 ≡ not (is_negative a)
+rest_test a b kept is =
+    rw is (masked_sign (signs_of a b) 1 (cond (is_negative a) 1 0) (not (is_negative a)) (first_sign a b) grind_qf (signs_few a b) omega grind_qf)
+
+pub quotient_test : (a b : ℤ) (kept : ℕ) → kept ≡ signs_of a b
+    → eqb (bit_and (kept % 2 ^ 64) (2 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) 0 ≡ beq (is_negative a) (is_negative b)
+quotient_test a b kept is =
+    rw is (masked_sign (signs_of a b) 2 (cond (beq (is_negative a) (is_negative b)) 0 2) (beq (is_negative a) (is_negative b))
+      (second_sign a b) grind_qf (signs_few a b) omega grind_qf)
+
+-- The number `q` in two words, or what is left of 0 once it is taken off, is the result.
+pub as_it_is : (l h q : ℕ) (n : ℤ) → long l h ≡ q → q ≤ 2 ^ 127 → n ≡ pos q → long l h ≡ to_bits i128 n
+as_it_is l h q n held few is = held ∙ omega only few ∙ ap (to_bits i128) (sym is)
+
+pub as_negative : (l h q : ℕ) (n : ℤ) → long l h ≡ q → q ≤ 2 ^ 127 → n ≡ negative q
+    → long (0 + (2 ^ 64 - l % 2 ^ 64)) (0 + (2 ^ 64 - 1 - h % 2 ^ 64) + cond (compared 0 (l % 2 ^ 64)).c 1 0) ≡ to_bits i128 n
+as_negative l h q n held few is =
+    turned_round l h ∙ ap (λ m. (2 ^ 128 - m) % 2 ^ 128) held ∙ negative_bits q few ∙ ap (to_bits i128) (sym is)
+
+pub rest_few : (a b : ℤ) → fits i128 a ≡ true → magnitude a % magnitude b ≤ 2 ^ 127
+rest_few a b fit = omega only (native.Nat.mod-le (magnitude a) (magnitude b), (magnitude_i128 a fit).0)
+
+pub quotient_u128 : (a b : ℤ) → fits u128 a ≡ true → fits u128 b ≡ true
+    → (magnitude a / magnitude b ≡ to_bits u128 (a /ℤ b)) × (to_bits u128 (clamp u128 (a /ℤ b)) ≡ to_bits u128 (a /ℤ b))
+quotient_u128 (pos a) (pos b) fit_a fit_b =
+    (grind_qf only (fit_a, native.Nat.div-le_self a b), grind_qf only (fit_a, native.Nat.div-le_self a b))
+quotient_u128 (pos a) (negsuc b) fit_a fit_b = absurd (false≢true (grind_qf only fit_b))
+quotient_u128 (negsuc a) b fit_a fit_b = absurd (false≢true (grind_qf only fit_a))
+
+pub rest_u128 : (a b : ℤ) → fits u128 a ≡ true → magnitude a % magnitude b ≡ to_bits u128 (a %ℤ b)
+rest_u128 (pos a) b fit = grind_qf only (fit, native.Nat.mod-le a (magnitude b))
+rest_u128 (negsuc a) b fit = absurd (false≢true (grind_qf only fit))
+
+pub small_u128 : (a : ℤ) → fits u128 a ≡ true → magnitude a < 2 ^ 128
+small_u128 (pos a) fit = grind_qf only fit
+small_u128 (negsuc a) fit = absurd (false≢true (grind_qf only fit))
+
+pub small_i128 : (a : ℤ) → fits i128 a ≡ true → magnitude a < 2 ^ 128
+small_i128 a fit = omega only (magnitude_i128 a fit).0

@@ -39,4 +39,5 @@ pub mod Bools
 pub mod Casts
 pub mod Wider
 pub mod Rounds
+pub mod LongDivision
 pub mod Longer
