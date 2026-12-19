@@ -1,0 +1,392 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The last steps from the words' results to the language's, for each width.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Bitwise use asr_word, lsr_word
+from Arm64Ops.Order use compared, word_of, word_of-lt, is_hi, is_gt, is_lt
+from Arm64Ops.Spec use encoded
+from Arm64Ops.Values use encoded_some
+from RattleArm64.Words use cond_holds, cs, eq, ge, gt, hi, le, lt, shift_asr, shift_lsl, shift_lsr, umulh_op
+from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, modulo, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Modulo use modulo-add, modulo-lt, modulo-mul, modulo-sub
+from RattleLanguage.Operators use clamp, ordering
+from RattleLanguage.Syntax use i16, i32, i64, i8, u16, u32, u64, u8
+from RattleLanguage.Value use Value, bool, fits, to_bits
+from native.Bits use bit_and-mod-two-pow, bit_or-mod-two-pow, bit_xor-mod-two-pow, two-pow-pos
+from native.Bool use eqb
+from native.Nat use div-le_self, mod-eq_of_lt, mod-mod, mul-mod, mul-mod-mod
+from std.Bool use Bool, cond, false, not, true, xor
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub not_ltb : (a b : ℤ) → leb_ℤ b a ≡ not (ltb_ℤ a b)
+not_ltb a b = grind_qf
+
+pub not_leb : (a b : ℤ) → ltb_ℤ a b ≡ not (leb_ℤ b a)
+not_leb a b = grind_qf
+
+pub not_not : (c : Bool) → c ≡ not (not c)
+not_not true = refl
+not_not false = refl
+
+-- `cset` is `csinc` of two zero registers, with the opposite condition.
+pub flag_value : (c answer : Bool) (v : Value)
+    → c ≡ not answer
+    → some (bool answer) ≡ some v
+    → cond c 0 1 % 2 ^ 64 ≡ encoded v
+flag_value c true v is gives = ap (λ c. cond c 0 1 % 2 ^ 64) is ∙ ap encoded_some gives
+flag_value c false v is gives = ap (λ c. cond c 0 1 % 2 ^ 64) is ∙ ap encoded_some gives
+
+pub three_way_value : (a b : ℤ) (le_holds ge_holds : Bool)
+    → le_holds ≡ not (ltb_ℤ b a)
+    → ge_holds ≡ not (ltb_ℤ a b)
+    → (let above = cond le_holds 0 1 % 2 ^ 64 in
+      let below = cond ge_holds 0 1 % 2 ^ 64 in
+      (above % 2 ^ 64 + (2 ^ 64 - below % 2 ^ 64)) % 2 ^ 64 % 2 ^ 8 % 2 ^ 64)
+      ≡ to_bits i8 (ordering a b)
+three_way_value a b le_holds ge_holds p q = grind_qf only (p, q)
+
+pub lsr_int : (a : ℤ) (k : ℕ)
+    → fits u64 a ≡ true
+    → k < 64
+    → shift_lsr 64 (word_of a) k ≡ word_of (floor_div a (2 ^ k))
+lsr_int (pos a) k fit few =
+    let small : a < 2 ^ 64 = grind_qf only fit in
+    let e : a % 2 ^ 64 ≡ a = omega only small in
+    let less : a / 2 ^ k ≤ a = div-le_self a (2 ^ k) in
+    rw e (lsr_word a k small few ∙ omega only (small, less))
+lsr_int (negsuc a) k fit few = absurd (std.Bool.false≢true (grind_qf only fit))
+
+pub fold_8 : (n r : ℕ) → n % 2 ^ 8 ≡ r → n % 2 ^ 64 % 2 ^ 8 % 2 ^ 64 ≡ r
+fold_8 n r same = omega only same
+
+pub low_word_8 : (a : ℤ) → word_of a % 2 ^ 8 ≡ modulo a (2 ^ 8)
+low_word_8 (pos a) = omega
+low_word_8 (negsuc a) = omega
+
+pub low_operand_8 : (m : ℕ) (a : ℤ) → m % 2 ^ 64 ≡ word_of a → m % 2 ^ 8 ≡ modulo a (2 ^ 8)
+low_operand_8 m a same = omega only (same, low_word_8 a)
+
+pub masked_amount_8 : (masked : ℕ) (b : ℤ)
+    → masked ≡ modulo b 8
+    → masked % 2 ^ 64 % 2 ^ 64 ≡ modulo b 8
+masked_amount_8 masked b same = omega only (same, modulo-lt 8 omega b)
+
+pub shl_8 : (m n x0 k : ℕ)
+    → m % 2 ^ 8 ≡ x0 % 2 ^ 8
+    → n ≡ k
+    → k < 8
+    → shift_lsl 64 m n % 2 ^ 8 ≡ x0 % 2 ^ 8 * 2 ^ k % 2 ^ 8
+shl_8 m n x0 k low amount few =
+    let e : k % 64 ≡ k = omega only few in
+    let m' = m % 2 ^ 64 in
+    let lower : m' % 2 ^ 8 ≡ x0 % 2 ^ 8 = omega only low in
+    let inner : m' * 2 ^ k % 2 ^ 64 % 2 ^ 8 ≡ m' * 2 ^ k % 2 ^ 8 = omega in
+    rw (amount, e) (
+      inner
+      ∙ mul-mod m' (2 ^ k) (2 ^ 8)
+      ∙ rw lower (mul-mod-mod (x0 % 2 ^ 8) (2 ^ k) (2 ^ 8)))
+
+pub low_bit_and_8 : (m n : ℕ) → bit_and (m % 2 ^ 64) (n % 2 ^ 64) % 2 ^ 8 ≡ bit_and m n % 2 ^ 8
+low_bit_and_8 m n =
+    let hm : m % 2 ^ 64 % 2 ^ 8 ≡ m % 2 ^ 8 = omega in
+    let hn : n % 2 ^ 64 % 2 ^ 8 ≡ n % 2 ^ 8 = omega in
+    bit_and-mod-two-pow 8 (m % 2 ^ 64) (n % 2 ^ 64) ∙ ap₂ bit_and hm hn ∙ sym (bit_and-mod-two-pow 8 m n)
+
+pub low_bit_or_8 : (m n : ℕ) → bit_or (m % 2 ^ 64) (n % 2 ^ 64) % 2 ^ 8 ≡ bit_or m n % 2 ^ 8
+low_bit_or_8 m n =
+    let hm : m % 2 ^ 64 % 2 ^ 8 ≡ m % 2 ^ 8 = omega in
+    let hn : n % 2 ^ 64 % 2 ^ 8 ≡ n % 2 ^ 8 = omega in
+    bit_or-mod-two-pow 8 (m % 2 ^ 64) (n % 2 ^ 64) ∙ ap₂ bit_or hm hn ∙ sym (bit_or-mod-two-pow 8 m n)
+
+pub low_bit_xor_8 : (m n : ℕ) → bit_xor (m % 2 ^ 64) (n % 2 ^ 64) % 2 ^ 8 ≡ bit_xor m n % 2 ^ 8
+low_bit_xor_8 m n =
+    let hm : m % 2 ^ 64 % 2 ^ 8 ≡ m % 2 ^ 8 = omega in
+    let hn : n % 2 ^ 64 % 2 ^ 8 ≡ n % 2 ^ 8 = omega in
+    bit_xor-mod-two-pow 8 (m % 2 ^ 64) (n % 2 ^ 64) ∙ ap₂ bit_xor hm hn ∙ sym (bit_xor-mod-two-pow 8 m n)
+
+pub fold_16 : (n r : ℕ) → n % 2 ^ 16 ≡ r → n % 2 ^ 64 % 2 ^ 16 % 2 ^ 64 ≡ r
+fold_16 n r same = omega only same
+
+pub low_word_16 : (a : ℤ) → word_of a % 2 ^ 16 ≡ modulo a (2 ^ 16)
+low_word_16 (pos a) = omega
+low_word_16 (negsuc a) = omega
+
+pub low_operand_16 : (m : ℕ) (a : ℤ) → m % 2 ^ 64 ≡ word_of a → m % 2 ^ 16 ≡ modulo a (2 ^ 16)
+low_operand_16 m a same = omega only (same, low_word_16 a)
+
+pub masked_amount_16 : (masked : ℕ) (b : ℤ)
+    → masked ≡ modulo b 16
+    → masked % 2 ^ 64 % 2 ^ 64 ≡ modulo b 16
+masked_amount_16 masked b same = omega only (same, modulo-lt 16 omega b)
+
+pub shl_16 : (m n x0 k : ℕ)
+    → m % 2 ^ 16 ≡ x0 % 2 ^ 16
+    → n ≡ k
+    → k < 16
+    → shift_lsl 64 m n % 2 ^ 16 ≡ x0 % 2 ^ 16 * 2 ^ k % 2 ^ 16
+shl_16 m n x0 k low amount few =
+    let e : k % 64 ≡ k = omega only few in
+    let m' = m % 2 ^ 64 in
+    let lower : m' % 2 ^ 16 ≡ x0 % 2 ^ 16 = omega only low in
+    let inner : m' * 2 ^ k % 2 ^ 64 % 2 ^ 16 ≡ m' * 2 ^ k % 2 ^ 16 = omega in
+    rw (amount, e) (
+      inner
+      ∙ mul-mod m' (2 ^ k) (2 ^ 16)
+      ∙ rw lower (mul-mod-mod (x0 % 2 ^ 16) (2 ^ k) (2 ^ 16)))
+
+pub low_bit_and_16 : (m n : ℕ) → bit_and (m % 2 ^ 64) (n % 2 ^ 64) % 2 ^ 16 ≡ bit_and m n % 2 ^ 16
+low_bit_and_16 m n =
+    let hm : m % 2 ^ 64 % 2 ^ 16 ≡ m % 2 ^ 16 = omega in
+    let hn : n % 2 ^ 64 % 2 ^ 16 ≡ n % 2 ^ 16 = omega in
+    bit_and-mod-two-pow 16 (m % 2 ^ 64) (n % 2 ^ 64) ∙ ap₂ bit_and hm hn ∙ sym (bit_and-mod-two-pow 16 m n)
+
+pub low_bit_or_16 : (m n : ℕ) → bit_or (m % 2 ^ 64) (n % 2 ^ 64) % 2 ^ 16 ≡ bit_or m n % 2 ^ 16
+low_bit_or_16 m n =
+    let hm : m % 2 ^ 64 % 2 ^ 16 ≡ m % 2 ^ 16 = omega in
+    let hn : n % 2 ^ 64 % 2 ^ 16 ≡ n % 2 ^ 16 = omega in
+    bit_or-mod-two-pow 16 (m % 2 ^ 64) (n % 2 ^ 64) ∙ ap₂ bit_or hm hn ∙ sym (bit_or-mod-two-pow 16 m n)
+
+pub low_bit_xor_16 : (m n : ℕ) → bit_xor (m % 2 ^ 64) (n % 2 ^ 64) % 2 ^ 16 ≡ bit_xor m n % 2 ^ 16
+low_bit_xor_16 m n =
+    let hm : m % 2 ^ 64 % 2 ^ 16 ≡ m % 2 ^ 16 = omega in
+    let hn : n % 2 ^ 64 % 2 ^ 16 ≡ n % 2 ^ 16 = omega in
+    bit_xor-mod-two-pow 16 (m % 2 ^ 64) (n % 2 ^ 64) ∙ ap₂ bit_xor hm hn ∙ sym (bit_xor-mod-two-pow 16 m n)
+
+pub fold_32 : (n r : ℕ) → n % 2 ^ 32 ≡ r → n % 2 ^ 64 % 2 ^ 32 % 2 ^ 64 ≡ r
+fold_32 n r same = omega only same
+
+pub low_word_32 : (a : ℤ) → word_of a % 2 ^ 32 ≡ modulo a (2 ^ 32)
+low_word_32 (pos a) = omega
+low_word_32 (negsuc a) = omega
+
+pub low_operand_32 : (m : ℕ) (a : ℤ) → m % 2 ^ 64 ≡ word_of a → m % 2 ^ 32 ≡ modulo a (2 ^ 32)
+low_operand_32 m a same = omega only (same, low_word_32 a)
+
+pub masked_amount_32 : (masked : ℕ) (b : ℤ)
+    → masked ≡ modulo b 32
+    → masked % 2 ^ 64 % 2 ^ 64 ≡ modulo b 32
+masked_amount_32 masked b same = omega only (same, modulo-lt 32 omega b)
+
+pub shl_32 : (m n x0 k : ℕ)
+    → m % 2 ^ 32 ≡ x0 % 2 ^ 32
+    → n ≡ k
+    → k < 32
+    → shift_lsl 64 m n % 2 ^ 32 ≡ x0 % 2 ^ 32 * 2 ^ k % 2 ^ 32
+shl_32 m n x0 k low amount few =
+    let e : k % 64 ≡ k = omega only few in
+    let m' = m % 2 ^ 64 in
+    let lower : m' % 2 ^ 32 ≡ x0 % 2 ^ 32 = omega only low in
+    let inner : m' * 2 ^ k % 2 ^ 64 % 2 ^ 32 ≡ m' * 2 ^ k % 2 ^ 32 = omega in
+    rw (amount, e) (
+      inner
+      ∙ mul-mod m' (2 ^ k) (2 ^ 32)
+      ∙ rw lower (mul-mod-mod (x0 % 2 ^ 32) (2 ^ k) (2 ^ 32)))
+
+pub low_bit_and_32 : (m n : ℕ) → bit_and (m % 2 ^ 64) (n % 2 ^ 64) % 2 ^ 32 ≡ bit_and m n % 2 ^ 32
+low_bit_and_32 m n =
+    let hm : m % 2 ^ 64 % 2 ^ 32 ≡ m % 2 ^ 32 = omega in
+    let hn : n % 2 ^ 64 % 2 ^ 32 ≡ n % 2 ^ 32 = omega in
+    bit_and-mod-two-pow 32 (m % 2 ^ 64) (n % 2 ^ 64) ∙ ap₂ bit_and hm hn ∙ sym (bit_and-mod-two-pow 32 m n)
+
+pub low_bit_or_32 : (m n : ℕ) → bit_or (m % 2 ^ 64) (n % 2 ^ 64) % 2 ^ 32 ≡ bit_or m n % 2 ^ 32
+low_bit_or_32 m n =
+    let hm : m % 2 ^ 64 % 2 ^ 32 ≡ m % 2 ^ 32 = omega in
+    let hn : n % 2 ^ 64 % 2 ^ 32 ≡ n % 2 ^ 32 = omega in
+    bit_or-mod-two-pow 32 (m % 2 ^ 64) (n % 2 ^ 64) ∙ ap₂ bit_or hm hn ∙ sym (bit_or-mod-two-pow 32 m n)
+
+pub low_bit_xor_32 : (m n : ℕ) → bit_xor (m % 2 ^ 64) (n % 2 ^ 64) % 2 ^ 32 ≡ bit_xor m n % 2 ^ 32
+low_bit_xor_32 m n =
+    let hm : m % 2 ^ 64 % 2 ^ 32 ≡ m % 2 ^ 32 = omega in
+    let hn : n % 2 ^ 64 % 2 ^ 32 ≡ n % 2 ^ 32 = omega in
+    bit_xor-mod-two-pow 32 (m % 2 ^ 64) (n % 2 ^ 64) ∙ ap₂ bit_xor hm hn ∙ sym (bit_xor-mod-two-pow 32 m n)
+
+pub fold_64 : (n r : ℕ) → n % 2 ^ 64 ≡ r → n % 2 ^ 64 ≡ r
+fold_64 n r same = omega only same
+
+pub low_word_64 : (a : ℤ) → word_of a % 2 ^ 64 ≡ modulo a (2 ^ 64)
+low_word_64 (pos a) = omega
+low_word_64 (negsuc a) = omega
+
+pub low_operand_64 : (m : ℕ) (a : ℤ) → m % 2 ^ 64 ≡ word_of a → m % 2 ^ 64 ≡ modulo a (2 ^ 64)
+low_operand_64 m a same = omega only (same, low_word_64 a)
+
+pub masked_amount_64 : (masked : ℕ) (b : ℤ)
+    → masked ≡ modulo b 64
+    → masked % 2 ^ 64 % 2 ^ 64 ≡ modulo b 64
+masked_amount_64 masked b same = omega only (same, modulo-lt 64 omega b)
+
+pub shl_64 : (m n x0 k : ℕ)
+    → m % 2 ^ 64 ≡ x0 % 2 ^ 64
+    → n ≡ k
+    → k < 64
+    → shift_lsl 64 m n % 2 ^ 64 ≡ x0 % 2 ^ 64 * 2 ^ k % 2 ^ 64
+shl_64 m n x0 k low amount few =
+    let e : k % 64 ≡ k = omega only few in
+    let m' = m % 2 ^ 64 in
+    let lower : m' % 2 ^ 64 ≡ x0 % 2 ^ 64 = omega only low in
+    let inner : m' * 2 ^ k % 2 ^ 64 % 2 ^ 64 ≡ m' * 2 ^ k % 2 ^ 64 = omega in
+    rw (amount, e) (
+      inner
+      ∙ mul-mod m' (2 ^ k) (2 ^ 64)
+      ∙ rw lower (mul-mod-mod (x0 % 2 ^ 64) (2 ^ k) (2 ^ 64)))
+
+pub low_bit_and_64 : (m n : ℕ) → bit_and (m % 2 ^ 64) (n % 2 ^ 64) % 2 ^ 64 ≡ bit_and m n % 2 ^ 64
+low_bit_and_64 m n =
+    let hm : m % 2 ^ 64 % 2 ^ 64 ≡ m % 2 ^ 64 = omega in
+    let hn : n % 2 ^ 64 % 2 ^ 64 ≡ n % 2 ^ 64 = omega in
+    bit_and-mod-two-pow 64 (m % 2 ^ 64) (n % 2 ^ 64) ∙ ap₂ bit_and hm hn ∙ sym (bit_and-mod-two-pow 64 m n)
+
+pub low_bit_or_64 : (m n : ℕ) → bit_or (m % 2 ^ 64) (n % 2 ^ 64) % 2 ^ 64 ≡ bit_or m n % 2 ^ 64
+low_bit_or_64 m n =
+    let hm : m % 2 ^ 64 % 2 ^ 64 ≡ m % 2 ^ 64 = omega in
+    let hn : n % 2 ^ 64 % 2 ^ 64 ≡ n % 2 ^ 64 = omega in
+    bit_or-mod-two-pow 64 (m % 2 ^ 64) (n % 2 ^ 64) ∙ ap₂ bit_or hm hn ∙ sym (bit_or-mod-two-pow 64 m n)
+
+pub low_bit_xor_64 : (m n : ℕ) → bit_xor (m % 2 ^ 64) (n % 2 ^ 64) % 2 ^ 64 ≡ bit_xor m n % 2 ^ 64
+low_bit_xor_64 m n =
+    let hm : m % 2 ^ 64 % 2 ^ 64 ≡ m % 2 ^ 64 = omega in
+    let hn : n % 2 ^ 64 % 2 ^ 64 ≡ n % 2 ^ 64 = omega in
+    bit_xor-mod-two-pow 64 (m % 2 ^ 64) (n % 2 ^ 64) ∙ ap₂ bit_xor hm hn ∙ sym (bit_xor-mod-two-pow 64 m n)
+
+pub wide_i8 : (a : ℤ) → fits i8 a ≡ true → fits i64 a ≡ true
+wide_i8 (pos a) fit = grind_qf
+wide_i8 (negsuc a) fit = grind_qf
+
+pub wide_i16 : (a : ℤ) → fits i16 a ≡ true → fits i64 a ≡ true
+wide_i16 (pos a) fit = grind_qf
+wide_i16 (negsuc a) fit = grind_qf
+
+pub wide_i32 : (a : ℤ) → fits i32 a ≡ true → fits i64 a ≡ true
+wide_i32 (pos a) fit = grind_qf
+wide_i32 (negsuc a) fit = grind_qf
+
+pub wide_u8 : (a : ℤ) → fits u8 a ≡ true → fits u64 a ≡ true
+wide_u8 (pos a) fit = grind_qf
+wide_u8 (negsuc a) fit = grind_qf
+
+pub wide_u16 : (a : ℤ) → fits u16 a ≡ true → fits u64 a ≡ true
+wide_u16 (pos a) fit = grind_qf
+wide_u16 (negsuc a) fit = grind_qf
+
+pub wide_u32 : (a : ℤ) → fits u32 a ≡ true → fits u64 a ≡ true
+wide_u32 (pos a) fit = grind_qf
+wide_u32 (negsuc a) fit = grind_qf
+
+pub word_add : (m n : ℕ) (a b : ℤ)
+    → m % 2 ^ 64 ≡ word_of a
+    → n % 2 ^ 64 ≡ word_of b
+    → (m + n) % 2 ^ 64 % 2 ^ 64 ≡ word_of (a +ℤ b)
+word_add m n a b hm hn =
+    omega only (hm, hn, modulo-add (2 ^ 64) (two-pow-pos 64) a b)
+
+pub word_sub : (m n : ℕ) (a b : ℤ)
+    → m % 2 ^ 64 ≡ word_of a
+    → n % 2 ^ 64 ≡ word_of b
+    → (m % 2 ^ 64 + (2 ^ 64 - n % 2 ^ 64)) % 2 ^ 64 % 2 ^ 64 ≡ word_of (a -ℤ b)
+word_sub m n a b hm hn =
+    omega only (hm, hn, modulo-sub (2 ^ 64) (two-pow-pos 64) a b)
+
+pub word_mul : (m n : ℕ) (a b : ℤ)
+    → m % 2 ^ 64 ≡ word_of a
+    → n % 2 ^ 64 ≡ word_of b
+    → (m % 2 ^ 64 * (n % 2 ^ 64)) % 2 ^ 64 % 2 ^ 64 ≡ word_of (a *ℤ b)
+word_mul m n a b hm hn =
+    mod-mod (m % 2 ^ 64 * (n % 2 ^ 64)) (2 ^ 64) ∙ ap₂ (λ p q. p * q % 2 ^ 64) hm hn ∙ sym (modulo-mul (2 ^ 64) (two-pow-pos 64) a b)
+
+pub clamped_i8 : (s : ℕ) (n : ℤ)
+    → s % 2 ^ 64 ≡ word_of n
+    → fits i64 n ≡ true
+    → (let top = cond (cond_holds gt (compared (s % 2 ^ 64) 127)) 127 s % 2 ^ 64 in
+      cond (cond_holds lt (compared (top % 2 ^ 64) 18446744073709551488)) 18446744073709551488 top % 2 ^ 64 % 2 ^ 8 % 2 ^ 64)
+      ≡ to_bits i8 (clamp i8 n)
+unfolding xor
+clamped_i8 s (pos n) same fit = grind_qf
+clamped_i8 s (negsuc n) same fit = grind_qf
+
+pub clamped_u8 : (s : ℕ) (n : ℤ)
+    → s % 2 ^ 64 ≡ word_of n
+    → fits u64 n ≡ true
+    → cond (cond_holds hi (compared (s % 2 ^ 64) 255)) 255 s % 2 ^ 64 ≡ to_bits u8 (clamp u8 n)
+clamped_u8 s (pos n) same fit = grind_qf
+clamped_u8 s (negsuc n) same fit = grind_qf
+
+pub clamped_i16 : (s : ℕ) (n : ℤ)
+    → s % 2 ^ 64 ≡ word_of n
+    → fits i64 n ≡ true
+    → (let top = cond (cond_holds gt (compared (s % 2 ^ 64) 32767)) 32767 s % 2 ^ 64 in
+      cond (cond_holds lt (compared (top % 2 ^ 64) 18446744073709518848)) 18446744073709518848 top % 2 ^ 64 % 2 ^ 16 % 2 ^ 64)
+      ≡ to_bits i16 (clamp i16 n)
+unfolding xor
+clamped_i16 s (pos n) same fit = grind_qf
+clamped_i16 s (negsuc n) same fit = grind_qf
+
+pub clamped_u16 : (s : ℕ) (n : ℤ)
+    → s % 2 ^ 64 ≡ word_of n
+    → fits u64 n ≡ true
+    → cond (cond_holds hi (compared (s % 2 ^ 64) 65535)) 65535 s % 2 ^ 64 ≡ to_bits u16 (clamp u16 n)
+clamped_u16 s (pos n) same fit = grind_qf
+clamped_u16 s (negsuc n) same fit = grind_qf
+
+pub clamped_i32 : (s : ℕ) (n : ℤ)
+    → s % 2 ^ 64 ≡ word_of n
+    → fits i64 n ≡ true
+    → (let top = cond (cond_holds gt (compared (s % 2 ^ 64) 2147483647)) 2147483647 s % 2 ^ 64 in
+      cond (cond_holds lt (compared (top % 2 ^ 64) 18446744071562067968)) 18446744071562067968 top % 2 ^ 64 % 2 ^ 32 % 2 ^ 64)
+      ≡ to_bits i32 (clamp i32 n)
+unfolding xor
+clamped_i32 s (pos n) same fit = grind_qf
+clamped_i32 s (negsuc n) same fit = grind_qf
+
+pub clamped_u32 : (s : ℕ) (n : ℤ)
+    → s % 2 ^ 64 ≡ word_of n
+    → fits u64 n ≡ true
+    → cond (cond_holds hi (compared (s % 2 ^ 64) 4294967295)) 4294967295 s % 2 ^ 64 ≡ to_bits u32 (clamp u32 n)
+clamped_u32 s (pos n) same fit = grind_qf
+clamped_u32 s (negsuc n) same fit = grind_qf
+
+-- ---- Products, whose low bits come from the operands' low bits
+
+pub product_8 : (m n : ℕ) → m % 2 ^ 8 * (n % 2 ^ 8) % 2 ^ 8 ≡ m % 2 ^ 64 * (n % 2 ^ 64) % 2 ^ 64 % 2 ^ 8 % 2 ^ 64
+product_8 m n =
+    let m' = m % 2 ^ 64 in
+    let n' = n % 2 ^ 64 in
+    let low_m : m' % 2 ^ 8 ≡ m % 2 ^ 8 = omega in
+    let low_n : n' % 2 ^ 8 ≡ n % 2 ^ 8 = omega in
+    let low : m' * n' % 2 ^ 8 ≡ m % 2 ^ 8 * (n % 2 ^ 8) % 2 ^ 8 =
+      mul-mod m' n' (2 ^ 8) ∙ ap₂ (λ p q. p * q % 2 ^ 8) low_m low_n in
+    sym low ∙ high (m' * n')
+  where
+    high : (p : ℕ) → p % 2 ^ 8 ≡ p % 2 ^ 64 % 2 ^ 8 % 2 ^ 64
+    high p = omega
+
+pub product_16 : (m n : ℕ) → m % 2 ^ 16 * (n % 2 ^ 16) % 2 ^ 16 ≡ m % 2 ^ 64 * (n % 2 ^ 64) % 2 ^ 64 % 2 ^ 16 % 2 ^ 64
+product_16 m n =
+    let m' = m % 2 ^ 64 in
+    let n' = n % 2 ^ 64 in
+    let low_m : m' % 2 ^ 16 ≡ m % 2 ^ 16 = omega in
+    let low_n : n' % 2 ^ 16 ≡ n % 2 ^ 16 = omega in
+    let low : m' * n' % 2 ^ 16 ≡ m % 2 ^ 16 * (n % 2 ^ 16) % 2 ^ 16 =
+      mul-mod m' n' (2 ^ 16) ∙ ap₂ (λ p q. p * q % 2 ^ 16) low_m low_n in
+    sym low ∙ high (m' * n')
+  where
+    high : (p : ℕ) → p % 2 ^ 16 ≡ p % 2 ^ 64 % 2 ^ 16 % 2 ^ 64
+    high p = omega
+
+pub product_32 : (m n : ℕ) → m % 2 ^ 32 * (n % 2 ^ 32) % 2 ^ 32 ≡ m % 2 ^ 64 * (n % 2 ^ 64) % 2 ^ 64 % 2 ^ 32 % 2 ^ 64
+product_32 m n =
+    let m' = m % 2 ^ 64 in
+    let n' = n % 2 ^ 64 in
+    let low_m : m' % 2 ^ 32 ≡ m % 2 ^ 32 = omega in
+    let low_n : n' % 2 ^ 32 ≡ n % 2 ^ 32 = omega in
+    let low : m' * n' % 2 ^ 32 ≡ m % 2 ^ 32 * (n % 2 ^ 32) % 2 ^ 32 =
+      mul-mod m' n' (2 ^ 32) ∙ ap₂ (λ p q. p * q % 2 ^ 32) low_m low_n in
+    sym low ∙ high (m' * n')
+  where
+    high : (p : ℕ) → p % 2 ^ 32 ≡ p % 2 ^ 64 % 2 ^ 32 % 2 ^ 64
+    high p = omega
+
+pub product_64 : (m n : ℕ) → m % 2 ^ 64 * (n % 2 ^ 64) % 2 ^ 64 ≡ m % 2 ^ 64 * (n % 2 ^ 64) % 2 ^ 64
+product_64 m n = refl

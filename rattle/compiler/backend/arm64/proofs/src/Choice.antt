@@ -1,0 +1,89 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Minimum, maximum, the three-way comparison, and results that stop at the ends of their type.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Arm64Ops.Order use compared, is_gt, is_hi, is_lt, word_of
+from RattleArm64.Words use cond_holds, gt, hi, lt
+from RattleIntegers.Integer use ltb_ℤ, modulo, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts
+from RattleLanguage.Operators use clamp
+from RattleLanguage.Syntax use IntTy, i16, i32, i64, i8, u16, u32, u64, u8
+from RattleLanguage.Value use fits, to_bits, width
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+neither : (a b : ℤ) → ltb_ℤ a b ≡ false → ltb_ℤ b a ≡ false → a ≡ b
+neither a b p q = eq_of_parts a b (grind_qf only (p, q))
+
+not_both : (a b : ℤ) → ltb_ℤ a b ≡ true → ltb_ℤ b a ≡ true → false ≡ true
+not_both a b p q = grind_qf only (p, q)
+
+-- `csel` keeps the first operand if it is the lesser, and the language the first unless it is the
+-- greater. They differ only on equal numbers.
+mod _ (ty : IntTy) (m n : ℕ) (a b : ℤ)
+    (left : m % 2 ^ width ty ≡ to_bits ty a) (right : n % 2 ^ width ty ≡ to_bits ty b) where
+  pub least : cond (ltb_ℤ a b) m n % 2 ^ width ty ≡ to_bits ty (cond (ltb_ℤ b a) b a)
+  least = go (ltb_ℤ a b) (ltb_ℤ b a) refl refl
+    where
+      go : (p q : Bool) → ltb_ℤ a b ≡ p → ltb_ℤ b a ≡ q
+          → cond p m n % 2 ^ width ty ≡ to_bits ty (cond q b a)
+      go true true p q = absurd (false≢true (not_both a b p q))
+      go true false p q = left
+      go false true p q = right
+      go false false p q = right ∙ ap (to_bits ty) (sym (neither a b p q))
+
+  pub greatest : cond (ltb_ℤ b a) m n % 2 ^ width ty ≡ to_bits ty (cond (ltb_ℤ a b) b a)
+  greatest = go (ltb_ℤ b a) (ltb_ℤ a b) refl refl
+    where
+      go : (p q : Bool) → ltb_ℤ b a ≡ p → ltb_ℤ a b ≡ q
+          → cond p m n % 2 ^ width ty ≡ to_bits ty (cond q b a)
+      go true true p q = absurd (false≢true (not_both b a p q))
+      go true false p q = left
+      go false true p q = right
+      go false false p q = right ∙ ap (to_bits ty) (sym (neither a b q p))
+
+-- ---- Saturation of an exact result that a whole register can hold
+
+pub clamped_i8 : (n : ℤ)
+    → fits i64 n ≡ true
+    → (let top = cond (cond_holds gt (compared (word_of n) 127)) 127 (word_of n) in
+      cond (cond_holds lt (compared top 18446744073709551488)) 18446744073709551488 top % 2 ^ 8)
+      ≡ to_bits i8 (clamp i8 n)
+unfolding std.Bool.xor
+clamped_i8 (pos n) fit = grind_qf
+clamped_i8 (negsuc n) fit = grind_qf
+
+pub clamped_u8 : (n : ℕ)
+    → n < 2 ^ 64
+    → cond (cond_holds hi (compared n 255)) 255 n ≡ to_bits u8 (clamp u8 (pos n))
+clamped_u8 n small = grind_qf
+
+pub clamped_i16 : (n : ℤ)
+    → fits i64 n ≡ true
+    → (let top = cond (cond_holds gt (compared (word_of n) 32767)) 32767 (word_of n) in
+      cond (cond_holds lt (compared top 18446744073709518848)) 18446744073709518848 top % 2 ^ 16)
+      ≡ to_bits i16 (clamp i16 n)
+unfolding std.Bool.xor
+clamped_i16 (pos n) fit = grind_qf
+clamped_i16 (negsuc n) fit = grind_qf
+
+pub clamped_u16 : (n : ℕ)
+    → n < 2 ^ 64
+    → cond (cond_holds hi (compared n 65535)) 65535 n ≡ to_bits u16 (clamp u16 (pos n))
+clamped_u16 n small = grind_qf
+
+pub clamped_i32 : (n : ℤ)
+    → fits i64 n ≡ true
+    → (let top = cond (cond_holds gt (compared (word_of n) 2147483647)) 2147483647 (word_of n) in
+      cond (cond_holds lt (compared top 18446744071562067968)) 18446744071562067968 top % 2 ^ 32)
+      ≡ to_bits i32 (clamp i32 n)
+unfolding std.Bool.xor
+clamped_i32 (pos n) fit = grind_qf
+clamped_i32 (negsuc n) fit = grind_qf
+
+pub clamped_u32 : (n : ℕ)
+    → n < 2 ^ 64
+    → cond (cond_holds hi (compared n 4294967295)) 4294967295 n ≡ to_bits u32 (clamp u32 (pos n))
+clamped_u32 n small = grind_qf

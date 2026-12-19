@@ -1,0 +1,189 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the flags of a comparison say about the integers that were compared.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from RattleArm64.Words use
+    Condition, Flags, cc, cond_holds, cs, eq, ge, gt, hi, le, ls, lt, ne, sign_extend, sub_with_borrow
+from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, ltb_ℤ, modulo, negsuc, pos, ℤ
+from RattleLanguage.Syntax use IntTy, i16, i32, i64, i8, u16, u32, u64, u8
+from RattleLanguage.Value use fits, to_bits, width
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, xor, ◌&&◌, ◌||◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The flags after `cmp`.
+abbrev pub compared : (m n : ℕ) → Flags
+compared m n = (sub_with_borrow 64 m n true).1
+
+-- An operand as a whole register holds it, once it is extended from its own width.
+abbrev pub word_of : ℤ → ℕ
+word_of a = modulo a (2 ^ 64)
+
+pub word_of-lt : (a : ℤ) → word_of a < 2 ^ 64
+word_of-lt (pos a) = omega
+word_of-lt (negsuc a) = omega
+
+pub reduced : {n : ℕ} {a : ℤ} → n ≡ word_of a → n % 2 ^ 64 % 2 ^ 64 ≡ word_of a
+reduced {n} {a} same = omega only (same, word_of-lt a)
+
+-- ---- The flags, for numbers below 2 ^ 64 and for their signed readings
+
+pub is_eq : (m n : ℕ) → m < 2 ^ 64 → n < 2 ^ 64 → cond_holds eq (compared m n) ≡ eqb m n
+is_eq m n hm hn = grind_qf
+
+pub is_cs : (a b : ℤ) → fits u64 a ≡ true → fits u64 b ≡ true
+    → cond_holds cs (compared (word_of a) (word_of b)) ≡ leb_ℤ b a
+is_cs (pos a) (pos b) ha hb = grind_qf
+is_cs (pos a) (negsuc b) ha hb = grind_qf
+is_cs (negsuc a) b ha hb = grind_qf
+
+pub is_hi : (a b : ℤ) → fits u64 a ≡ true → fits u64 b ≡ true
+    → cond_holds hi (compared (word_of a) (word_of b)) ≡ ltb_ℤ b a
+is_hi (pos a) (pos b) ha hb = grind_qf
+is_hi (pos a) (negsuc b) ha hb = grind_qf
+is_hi (negsuc a) b ha hb = grind_qf
+
+pub is_lt : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true
+    → cond_holds lt (compared (word_of a) (word_of b)) ≡ ltb_ℤ a b
+unfolding xor
+is_lt (pos a) (pos b) ha hb = grind_qf
+is_lt (pos a) (negsuc b) ha hb = grind_qf
+is_lt (negsuc a) (pos b) ha hb = grind_qf
+is_lt (negsuc a) (negsuc b) ha hb = grind_qf
+
+pub is_gt : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true
+    → cond_holds gt (compared (word_of a) (word_of b)) ≡ ltb_ℤ b a
+is_gt (pos a) (pos b) ha hb = grind_qf
+is_gt (pos a) (negsuc b) ha hb = grind_qf
+is_gt (negsuc a) (pos b) ha hb = grind_qf
+is_gt (negsuc a) (negsuc b) ha hb = grind_qf
+
+-- The other conditions are the opposites of these.
+pub is_ne : (f : Flags) → cond_holds ne f ≡ not (cond_holds eq f)
+is_ne f = refl
+pub is_cc : (f : Flags) → cond_holds cc f ≡ not (cond_holds cs f)
+is_cc f = refl
+pub is_ls : (f : Flags) → cond_holds ls f ≡ not (cond_holds hi f)
+is_ls f = grind_qf
+pub is_ge : (f : Flags) → cond_holds ge f ≡ not (cond_holds lt f)
+unfolding xor
+is_ge f = grind_qf
+pub is_le_ : (f : Flags) → cond_holds le f ≡ not (cond_holds gt f)
+unfolding xor
+is_le_ f = grind_qf
+
+-- ---- Extending an operand
+
+pub extended_i8 : (m : ℕ) (a : ℤ)
+    → fits i8 a ≡ true
+    → m % 2 ^ 8 ≡ to_bits i8 a
+    → sign_extend 8 64 m ≡ word_of a
+extended_i8 m (pos a) fit same = grind_qf
+extended_i8 m (negsuc a) fit same = grind_qf
+
+pub extended_u8 : (m : ℕ) (a : ℤ)
+    → fits u8 a ≡ true
+    → m % 2 ^ 8 ≡ to_bits u8 a
+    → m % 2 ^ 8 ≡ word_of a
+extended_u8 m (pos a) fit same = grind_qf
+extended_u8 m (negsuc a) fit same = grind_qf
+
+pub same_bits_i8 : (a b : ℤ) → fits i8 a ≡ true → fits i8 b ≡ true
+    → eqb (to_bits i8 a) (to_bits i8 b) ≡ eqb_ℤ a b
+same_bits_i8 (pos a) (pos b) ha hb = grind_qf
+same_bits_i8 (pos a) (negsuc b) ha hb = grind_qf
+same_bits_i8 (negsuc a) (pos b) ha hb = grind_qf
+same_bits_i8 (negsuc a) (negsuc b) ha hb = grind_qf
+
+pub same_bits_u8 : (a b : ℤ) → fits u8 a ≡ true → fits u8 b ≡ true
+    → eqb (to_bits u8 a) (to_bits u8 b) ≡ eqb_ℤ a b
+same_bits_u8 (pos a) (pos b) ha hb = grind_qf
+same_bits_u8 (pos a) (negsuc b) ha hb = grind_qf
+same_bits_u8 (negsuc a) (pos b) ha hb = grind_qf
+same_bits_u8 (negsuc a) (negsuc b) ha hb = grind_qf
+
+pub extended_i16 : (m : ℕ) (a : ℤ)
+    → fits i16 a ≡ true
+    → m % 2 ^ 16 ≡ to_bits i16 a
+    → sign_extend 16 64 m ≡ word_of a
+extended_i16 m (pos a) fit same = grind_qf
+extended_i16 m (negsuc a) fit same = grind_qf
+
+pub extended_u16 : (m : ℕ) (a : ℤ)
+    → fits u16 a ≡ true
+    → m % 2 ^ 16 ≡ to_bits u16 a
+    → m % 2 ^ 16 ≡ word_of a
+extended_u16 m (pos a) fit same = grind_qf
+extended_u16 m (negsuc a) fit same = grind_qf
+
+pub same_bits_i16 : (a b : ℤ) → fits i16 a ≡ true → fits i16 b ≡ true
+    → eqb (to_bits i16 a) (to_bits i16 b) ≡ eqb_ℤ a b
+same_bits_i16 (pos a) (pos b) ha hb = grind_qf
+same_bits_i16 (pos a) (negsuc b) ha hb = grind_qf
+same_bits_i16 (negsuc a) (pos b) ha hb = grind_qf
+same_bits_i16 (negsuc a) (negsuc b) ha hb = grind_qf
+
+pub same_bits_u16 : (a b : ℤ) → fits u16 a ≡ true → fits u16 b ≡ true
+    → eqb (to_bits u16 a) (to_bits u16 b) ≡ eqb_ℤ a b
+same_bits_u16 (pos a) (pos b) ha hb = grind_qf
+same_bits_u16 (pos a) (negsuc b) ha hb = grind_qf
+same_bits_u16 (negsuc a) (pos b) ha hb = grind_qf
+same_bits_u16 (negsuc a) (negsuc b) ha hb = grind_qf
+
+pub extended_i32 : (m : ℕ) (a : ℤ)
+    → fits i32 a ≡ true
+    → m % 2 ^ 32 ≡ to_bits i32 a
+    → sign_extend 32 64 m ≡ word_of a
+extended_i32 m (pos a) fit same = grind_qf
+extended_i32 m (negsuc a) fit same = grind_qf
+
+pub extended_u32 : (m : ℕ) (a : ℤ)
+    → fits u32 a ≡ true
+    → m % 2 ^ 32 ≡ to_bits u32 a
+    → m % 2 ^ 32 ≡ word_of a
+extended_u32 m (pos a) fit same = grind_qf
+extended_u32 m (negsuc a) fit same = grind_qf
+
+pub same_bits_i32 : (a b : ℤ) → fits i32 a ≡ true → fits i32 b ≡ true
+    → eqb (to_bits i32 a) (to_bits i32 b) ≡ eqb_ℤ a b
+same_bits_i32 (pos a) (pos b) ha hb = grind_qf
+same_bits_i32 (pos a) (negsuc b) ha hb = grind_qf
+same_bits_i32 (negsuc a) (pos b) ha hb = grind_qf
+same_bits_i32 (negsuc a) (negsuc b) ha hb = grind_qf
+
+pub same_bits_u32 : (a b : ℤ) → fits u32 a ≡ true → fits u32 b ≡ true
+    → eqb (to_bits u32 a) (to_bits u32 b) ≡ eqb_ℤ a b
+same_bits_u32 (pos a) (pos b) ha hb = grind_qf
+same_bits_u32 (pos a) (negsuc b) ha hb = grind_qf
+same_bits_u32 (negsuc a) (pos b) ha hb = grind_qf
+same_bits_u32 (negsuc a) (negsuc b) ha hb = grind_qf
+
+pub extended_i64 : (m : ℕ) (a : ℤ)
+    → fits i64 a ≡ true
+    → m % 2 ^ 64 ≡ to_bits i64 a
+    → m % 2 ^ 64 ≡ word_of a
+extended_i64 m (pos a) fit same = grind_qf
+extended_i64 m (negsuc a) fit same = grind_qf
+
+pub extended_u64 : (m : ℕ) (a : ℤ)
+    → fits u64 a ≡ true
+    → m % 2 ^ 64 ≡ to_bits u64 a
+    → m % 2 ^ 64 ≡ word_of a
+extended_u64 m (pos a) fit same = grind_qf
+extended_u64 m (negsuc a) fit same = grind_qf
+
+pub same_bits_i64 : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true
+    → eqb (to_bits i64 a) (to_bits i64 b) ≡ eqb_ℤ a b
+same_bits_i64 (pos a) (pos b) ha hb = grind_qf
+same_bits_i64 (pos a) (negsuc b) ha hb = grind_qf
+same_bits_i64 (negsuc a) (pos b) ha hb = grind_qf
+same_bits_i64 (negsuc a) (negsuc b) ha hb = grind_qf
+
+pub same_bits_u64 : (a b : ℤ) → fits u64 a ≡ true → fits u64 b ≡ true
+    → eqb (to_bits u64 a) (to_bits u64 b) ≡ eqb_ℤ a b
+same_bits_u64 (pos a) (pos b) ha hb = grind_qf
+same_bits_u64 (pos a) (negsuc b) ha hb = grind_qf
+same_bits_u64 (negsuc a) (pos b) ha hb = grind_qf
+same_bits_u64 (negsuc a) (negsuc b) ha hb = grind_qf

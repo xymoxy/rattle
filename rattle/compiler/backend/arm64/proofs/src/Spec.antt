@@ -1,0 +1,166 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What it means that a list of machine words is right for an operation on integers.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Arm64Ops.Run use run_word, x
+from RattleArm64.Decode use decode
+from RattleArm64.Step use MayRun, Registers, Step, exec_instr, fetch_word, is_stxr_fail
+from RattleArm64.Syntax use Instr, store_exclusive
+from RattleArm64.Words use trunc
+from RattleFunction.Processor use Cpu, Image, Rights
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Operators use int_binary
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use BinaryOp, IntTy
+from RattleLanguage.Value use Value, bool, fits, int, to_bits, width
+from native.Bool use leb
+from native.List use length
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The registers that `emit_binary_scalar` may overwrite: X0 to X4, and X9 to X14.
+abbrev pub is_scratch : ℕ → Bool
+is_scratch i = leb i 4 || (leb 9 i && leb i 14)
+
+-- A register may hold anything above its operand's width.
+abbrev pub Holds : IntTy → (register : ℕ) → ℤ → Type 0
+Holds ty register a = register % 2 ^ width ty ≡ to_bits ty a
+
+-- The whole register that a result is returned in, so its high bits are zero.
+abbrev pub encoded : Value → ℕ
+encoded (int ty a) = to_bits ty a
+encoded (bool a) = cond a 1 0
+encoded _ = 0
+
+-- What `after` has to be, `count` instructions after `before`. Only the flags are left out.
+pub record Leaves (count : ℕ) (before after : Cpu Registers) (result : ℕ) : Type 0 where
+  pub in_x0 : x after 0 ≡ result
+  pub untouched : (i : ℕ) → is_scratch i ≡ false → x after i ≡ x before i
+  pub next : after.registers.pc ≡ trunc 64 (before.registers.pc + 4 * count)
+  pub same_memory : after.bytes ≡ before.bytes
+  pub same_sp : after.registers.sp ≡ before.registers.sp
+  pub same_v : after.registers.v ≡ before.registers.v
+  pub same_fpcr : after.registers.fpcr ≡ before.registers.fpcr
+  pub same_fpsr : after.registers.fpsr ≡ before.registers.fpsr
+  pub same_tpidrro : after.registers.tpidrro ≡ before.registers.tpidrro
+  pub same_exclusive : after.registers.exclusive ≡ before.registers.exclusive
+
+-- The words lie one after another from `base` on.
+abbrev pub word_at : List ℕ → ℕ → Option ℕ
+word_at [] _ = none
+word_at (word ∷ rest) zero = some word
+word_at (word ∷ rest) (suc i) = word_at rest i
+
+pub record Loaded (image : Image) (base : ℕ) (words : List ℕ) : Type 0 where
+  pub fetched : (i word : ℕ)
+      → word_at words i ≡ some word
+      → fetch_word image (trunc 64 (base + 4 * i)) ≡ some word
+
+-- Every run of the processor model from `cpu` goes on until it is in a state with `P`: each state
+-- before that may take a step, and whatever step it takes leads on.
+pub data Reaches (image : Image) (rights : Rights) (P : Cpu Registers → Type 0) :
+    Cpu Registers → Type 0 where
+  arrived : {cpu : Cpu Registers} → P cpu → Reaches image rights P cpu
+  onward : {cpu : Cpu Registers}
+      → MayRun image rights cpu
+      → ((next : Cpu Registers) → Step image rights cpu next → Reaches image rights P next)
+      → Reaches image rights P cpu
+
+-- Wherever the words are loaded, and whatever the processor holds besides the operands, every run
+-- gets to the end of the words, with no access to memory, and leaves the value that the language
+-- gives the operation. `right` is the type of the second operand, which a shift may take from
+-- another type.
+abbrev pub Correct : BinaryOp → (ty right : IntTy) → List ℕ → Type 0
+Correct op ty right words =
+    (image : Image) (rights : Rights) (cpu : Cpu Registers) (a b : ℤ) (v : Value)
+    → cpu.registers.pc < 2 ^ 64
+    → Loaded image cpu.registers.pc words
+    → fits ty a ≡ true
+    → fits right b ≡ true
+    → Holds ty (x cpu 0) a
+    → Holds right (x cpu 1) b
+    → int_binary op ty a b ≡ some v
+    → Reaches image rights (λ after. Leaves (length words) cpu after (encoded v)) cpu
+
+-- Only a store-exclusive has two outcomes in the model.
+abbrev pub has_one_outcome : ℕ → Bool
+has_one_outcome word = elim (decode word) [
+  | some it ↦ elim it [ store_exclusive _ _ _ _ _ ↦ false | _ ↦ true ]
+  | none ↦ false
+]
+
+one_outcome : (it : Instr) (before after : Cpu Registers)
+    → elim it [ store_exclusive _ _ _ _ _ ↦ false | _ ↦ true ] ≡ true
+    → is_stxr_fail it before after
+    → ⊥
+one_outcome (store_exclusive _ _ _ _ _) _ _ settled _ = absurd (false≢true settled)
+one_outcome _ _ _ _ failed = failed
+
+-- A processor that fetches an instruction with one outcome can only take the step that it gives.
+only_step : (image : Image) (rights : Rights) (before next after : Cpu Registers) (word : ℕ) (it : Instr)
+    → fetch_word image before.registers.pc ≡ some word
+    → decode word ≡ some it
+    → elim it [ store_exclusive _ _ _ _ _ ↦ false | _ ↦ true ] ≡ true
+    → exec_instr rights it before ≡ some next
+    → Step image rights before after
+    → next ≡ after
+only_step image rights before next after word it fetched decoded settled ran
+  (Step.retires word' it' fetched' decoded' ran') =
+    let same_word : word ≡ word' = some-injective word word' (sym fetched ∙ fetched') in
+    let same_it : it ≡ it' = some-injective it it' (sym decoded ∙ ap decode same_word ∙ decoded') in
+    some-injective next after (sym ran ∙ ap (λ i. exec_instr rights i before) same_it ∙ ran')
+only_step image rights before next after word it fetched decoded settled ran
+  (Step.stxr_fails word' it' fetched' decoded' ran' failed) =
+    let same_word : word ≡ word' = some-injective word word' (sym fetched ∙ fetched') in
+    let same_it : it ≡ it' = some-injective it it' (sym decoded ∙ ap decode same_word ∙ decoded') in
+    absurd
+      (one_outcome it before after settled
+        (subst (λ i. is_stxr_fail i before after) (sym same_it) failed))
+
+pub step : {image : Image} {rights : Rights} {cpu : Cpu Registers} {P : Cpu Registers → Type 0}
+    (word : ℕ) (next : Cpu Registers)
+    → fetch_word image cpu.registers.pc ≡ some word
+    → has_one_outcome word ≡ true
+    → run_word rights word cpu ≡ some next
+    → Reaches image rights P next
+    → Reaches image rights P cpu
+step {image} {rights} {cpu} {P} word next fetched settled ran rest = go (decode word) refl settled ran
+  where
+    go : (d : Option Instr)
+        → decode word ≡ d
+        → elim d [
+            | some it ↦ elim it [ store_exclusive _ _ _ _ _ ↦ false | _ ↦ true ]
+            | none ↦ false
+          ] ≡ true
+        → elim d [ some it ↦ exec_instr rights it cpu | none ↦ none ] ≡ some next
+        → Reaches image rights P cpu
+    go none is settled ran = absurd (none-ne-some next ran)
+    go (some it) is settled ran =
+        onward
+          (record {
+            word = word;
+            instr = it;
+            fetched = fetched;
+            decoded = is;
+            runs = ap is_some ran;
+          })
+          λ after taken.
+            subst (λ c. Reaches image rights P c)
+              (only_step image rights cpu next after word it fetched is settled ran taken) rest
+
+pub fetch_at : {image : Image} {base pc : ℕ} {words : List ℕ}
+    → Loaded image base words
+    → (i word : ℕ)
+    → word_at words i ≡ some word
+    → pc ≡ trunc 64 (base + 4 * i)
+    → fetch_word image pc ≡ some word
+fetch_at {image} loaded i word found same =
+    subst (λ p. fetch_word image p ≡ some word) (sym same) (loaded.fetched i word found)
+
+pub by_cases : {X : Type 0} (c : Bool) → (c ≡ true → X) → (c ≡ false → X) → X
+by_cases true if_so if_not = if_so refl
+by_cases false if_so if_not = if_not refl

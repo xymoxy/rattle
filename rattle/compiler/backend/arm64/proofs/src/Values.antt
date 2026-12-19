@@ -1,0 +1,70 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- From the language's integers to the numbers in the registers.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Arm64Ops.Spec use encoded
+from RattleIntegers.Integer use modulo, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Modulo use modulo-add, modulo-lt, modulo-mul, modulo-sub
+from RattleLanguage.Operators use int_result, wrap
+from RattleLanguage.Syntax use
+    IntTy, Mode, i128, i16, i32, i64, i8, saturating, strict, u128, u16, u32, u64, u8, wrapping
+from RattleLanguage.Value use Value, fits, from_bits, int, to_bits, width
+from native.Bits use two-pow-pos
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub to_bits-from_bits : (ty : IntTy) (n : ℕ) → n < 2 ^ width ty → to_bits ty (from_bits ty n) ≡ n
+to_bits-from_bits u8 n small = grind_qf
+to_bits-from_bits u16 n small = grind_qf
+to_bits-from_bits u32 n small = grind_qf
+to_bits-from_bits u64 n small = grind_qf
+to_bits-from_bits u128 n small = grind_qf
+to_bits-from_bits i8 n small = grind_qf
+to_bits-from_bits i16 n small = grind_qf
+to_bits-from_bits i32 n small = grind_qf
+to_bits-from_bits i64 n small = grind_qf
+to_bits-from_bits i128 n small = grind_qf
+
+pub to_bits-lt : (ty : IntTy) (a : ℤ) → to_bits ty a < 2 ^ width ty
+to_bits-lt ty a = modulo-lt (2 ^ width ty) (two-pow-pos (width ty)) a
+
+-- Reads a result through the `some` around it.
+abbrev pub encoded_some : Option Value → ℕ
+encoded_some (some v) = encoded v
+encoded_some none = 0
+
+-- An operation that gives a value gives the low bits of the exact result, whether it wraps or
+-- rules out an overflow.
+pub encoded-wrapping : (ty : IntTy) (n : ℤ) (v : Value)
+    → int_result wrapping ty n ≡ some v
+    → encoded v ≡ to_bits ty n
+encoded-wrapping ty n v gives =
+    sym (ap encoded_some gives) ∙ to_bits-from_bits ty (to_bits ty n) (to_bits-lt ty n)
+
+pub encoded-strict : (ty : IntTy) (n : ℤ) (v : Value)
+    → int_result strict ty n ≡ some v
+    → encoded v ≡ to_bits ty n
+encoded-strict ty n v gives = go (fits ty n) gives
+  where
+    go : (b : Bool) → cond b (some (int ty n)) none ≡ some v → encoded v ≡ to_bits ty n
+    go true same = sym (ap encoded_some same)
+    go false same = absurd (none-ne-some v same)
+
+mod _ (ty : IntTy) (x0 x1 : ℕ) (a b : ℤ)
+    (left : x0 % 2 ^ width ty ≡ to_bits ty a) (right : x1 % 2 ^ width ty ≡ to_bits ty b) where
+  positive : 0 < 2 ^ width ty
+  positive = two-pow-pos (width ty)
+
+  pub sum_bits : to_bits ty (a +ℤ b) ≡ (x0 % 2 ^ width ty + x1 % 2 ^ width ty) % 2 ^ width ty
+  sum_bits = rw (left, right) (modulo-add (2 ^ width ty) positive a b)
+
+  pub difference_bits :
+      to_bits ty (a -ℤ b)
+        ≡ (x0 % 2 ^ width ty + (2 ^ width ty - x1 % 2 ^ width ty)) % 2 ^ width ty
+  difference_bits = rw (left, right) (modulo-sub (2 ^ width ty) positive a b)
+
+  pub product_bits : to_bits ty (a *ℤ b) ≡ x0 % 2 ^ width ty * (x1 % 2 ^ width ty) % 2 ^ width ty
+  product_bits = rw (left, right) (modulo-mul (2 ^ width ty) positive a b)

@@ -1,0 +1,258 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Bitwise operations and shifts, which work on the low bits of a register.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Spec use encoded
+from Arm64Ops.Values use encoded_some, to_bits-from_bits, to_bits-lt
+from RattleArm64.Words use shift_asr, shift_lsr
+from RattleIntegers.Integer use floor_div, modulo, negsuc, pos, ℤ, ◌*ℤ◌
+from RattleIntegers.Proofs.Modulo use modulo-mul
+from RattleLanguage.Operators use int_binary, shift, wrap
+from RattleLanguage.Options use only_if
+from RattleLanguage.Syntax use
+    IntTy, Mode, any_nan, saturating, strict, wrapping, i128, i16, i32, i64, i8, u128, u16, u32, u64, u8
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value, fits, int, to_bits, width
+from native.Bits use
+    bit_and-le_left, bit_and-mod-two-pow, bit_and-two-pow-sub-one, bit_or-lt-two-pow, bit_or-mod-two-pow, bit_xor-lt-two-pow, bit_xor-mod-two-pow, two-pow-pos
+from native.Bool use ltb
+from native.Nat use div-add-mod, div-eq_of_lt-le, div-le_self, div-lt_iff_lt-mul, mod-eq_of_lt, mod-lt, mul-mod-mod, pow-add, pow-le-pow_right
+from std.Bool use Bool, false, true
+from std.Option use none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (ty : IntTy) (x0 x1 : ℕ) (a b : ℤ) (v : Value)
+    (left : x0 % 2 ^ width ty ≡ to_bits ty a) (right : x1 % 2 ^ width ty ≡ to_bits ty b) where
+  abbrev A : ℕ
+  A = to_bits ty a
+  abbrev B : ℕ
+  B = to_bits ty b
+
+  pub and_bits : int_binary S.bit_and ty a b ≡ some v → encoded v ≡ bit_and x0 x1 % 2 ^ width ty
+  and_bits gives =
+      let small : bit_and A B < 2 ^ width ty = omega (bit_and-le_left A B, to_bits-lt ty a) in
+      sym (ap encoded_some gives)
+      ∙ to_bits-from_bits ty (bit_and A B) small
+      ∙ rw (bit_and-mod-two-pow (width ty) x0 x1, left, right) refl
+
+  pub or_bits : int_binary S.bit_or ty a b ≡ some v → encoded v ≡ bit_or x0 x1 % 2 ^ width ty
+  or_bits gives =
+      sym (ap encoded_some gives)
+      ∙ to_bits-from_bits ty (bit_or A B)
+          (bit_or-lt-two-pow (width ty) A B (to_bits-lt ty a) (to_bits-lt ty b))
+      ∙ rw (bit_or-mod-two-pow (width ty) x0 x1, left, right) refl
+
+  pub xor_bits : int_binary S.bit_xor ty a b ≡ some v → encoded v ≡ bit_xor x0 x1 % 2 ^ width ty
+  xor_bits gives =
+      sym (ap encoded_some gives)
+      ∙ to_bits-from_bits ty (bit_xor A B)
+          (bit_xor-lt-two-pow (width ty) A B (to_bits-lt ty a) (to_bits-lt ty b))
+      ∙ rw (bit_xor-mod-two-pow (width ty) x0 x1, left, right) refl
+
+  pub nand_bits : int_binary S.bit_nand ty a b ≡ some v
+      → encoded v ≡ 2 ^ width ty - 1 - bit_and x0 x1 % 2 ^ width ty
+  nand_bits gives =
+      let pos_w = two-pow-pos (width ty) in
+      let small : 2 ^ width ty - 1 - bit_and A B < 2 ^ width ty = omega in
+      sym (ap encoded_some gives)
+      ∙ to_bits-from_bits ty (2 ^ width ty - 1 - bit_and A B) small
+      ∙ rw (bit_and-mod-two-pow (width ty) x0 x1, left, right) refl
+
+-- ---- Shifts. The amount is taken modulo the width, by `and` with the width less one.
+
+low_amount_8 : (right : IntTy) (m : ℕ) (b : ℤ)
+    → m % 2 ^ width right ≡ to_bits right b
+    → m % 8 ≡ modulo b 8
+low_amount_8 u8 m (pos b) same = omega
+low_amount_8 u8 m (negsuc b) same = omega
+low_amount_8 u16 m (pos b) same = omega
+low_amount_8 u16 m (negsuc b) same = omega
+low_amount_8 u32 m (pos b) same = omega
+low_amount_8 u32 m (negsuc b) same = omega
+low_amount_8 u64 m (pos b) same = omega
+low_amount_8 u64 m (negsuc b) same = omega
+low_amount_8 u128 m (pos b) same = omega
+low_amount_8 u128 m (negsuc b) same = omega
+low_amount_8 i8 m (pos b) same = omega
+low_amount_8 i8 m (negsuc b) same = omega
+low_amount_8 i16 m (pos b) same = omega
+low_amount_8 i16 m (negsuc b) same = omega
+low_amount_8 i32 m (pos b) same = omega
+low_amount_8 i32 m (negsuc b) same = omega
+low_amount_8 i64 m (pos b) same = omega
+low_amount_8 i64 m (negsuc b) same = omega
+low_amount_8 i128 m (pos b) same = omega
+low_amount_8 i128 m (negsuc b) same = omega
+
+pub amount_8 : (right : IntTy) (m : ℕ) (b : ℤ)
+    → m % 2 ^ width right ≡ to_bits right b
+    → bit_and (m % 2 ^ 64) 7 ≡ modulo b 8
+amount_8 right m b same =
+    bit_and-two-pow-sub-one 3 (m % 2 ^ 64) ∙ omega (low_amount_8 right m b same)
+
+low_amount_16 : (right : IntTy) (m : ℕ) (b : ℤ)
+    → m % 2 ^ width right ≡ to_bits right b
+    → m % 16 ≡ modulo b 16
+low_amount_16 u8 m (pos b) same = omega
+low_amount_16 u8 m (negsuc b) same = omega
+low_amount_16 u16 m (pos b) same = omega
+low_amount_16 u16 m (negsuc b) same = omega
+low_amount_16 u32 m (pos b) same = omega
+low_amount_16 u32 m (negsuc b) same = omega
+low_amount_16 u64 m (pos b) same = omega
+low_amount_16 u64 m (negsuc b) same = omega
+low_amount_16 u128 m (pos b) same = omega
+low_amount_16 u128 m (negsuc b) same = omega
+low_amount_16 i8 m (pos b) same = omega
+low_amount_16 i8 m (negsuc b) same = omega
+low_amount_16 i16 m (pos b) same = omega
+low_amount_16 i16 m (negsuc b) same = omega
+low_amount_16 i32 m (pos b) same = omega
+low_amount_16 i32 m (negsuc b) same = omega
+low_amount_16 i64 m (pos b) same = omega
+low_amount_16 i64 m (negsuc b) same = omega
+low_amount_16 i128 m (pos b) same = omega
+low_amount_16 i128 m (negsuc b) same = omega
+
+pub amount_16 : (right : IntTy) (m : ℕ) (b : ℤ)
+    → m % 2 ^ width right ≡ to_bits right b
+    → bit_and (m % 2 ^ 64) 15 ≡ modulo b 16
+amount_16 right m b same =
+    bit_and-two-pow-sub-one 4 (m % 2 ^ 64) ∙ omega (low_amount_16 right m b same)
+
+low_amount_32 : (right : IntTy) (m : ℕ) (b : ℤ)
+    → m % 2 ^ width right ≡ to_bits right b
+    → m % 32 ≡ modulo b 32
+low_amount_32 u8 m (pos b) same = omega
+low_amount_32 u8 m (negsuc b) same = omega
+low_amount_32 u16 m (pos b) same = omega
+low_amount_32 u16 m (negsuc b) same = omega
+low_amount_32 u32 m (pos b) same = omega
+low_amount_32 u32 m (negsuc b) same = omega
+low_amount_32 u64 m (pos b) same = omega
+low_amount_32 u64 m (negsuc b) same = omega
+low_amount_32 u128 m (pos b) same = omega
+low_amount_32 u128 m (negsuc b) same = omega
+low_amount_32 i8 m (pos b) same = omega
+low_amount_32 i8 m (negsuc b) same = omega
+low_amount_32 i16 m (pos b) same = omega
+low_amount_32 i16 m (negsuc b) same = omega
+low_amount_32 i32 m (pos b) same = omega
+low_amount_32 i32 m (negsuc b) same = omega
+low_amount_32 i64 m (pos b) same = omega
+low_amount_32 i64 m (negsuc b) same = omega
+low_amount_32 i128 m (pos b) same = omega
+low_amount_32 i128 m (negsuc b) same = omega
+
+pub amount_32 : (right : IntTy) (m : ℕ) (b : ℤ)
+    → m % 2 ^ width right ≡ to_bits right b
+    → bit_and (m % 2 ^ 64) 31 ≡ modulo b 32
+amount_32 right m b same =
+    bit_and-two-pow-sub-one 5 (m % 2 ^ 64) ∙ omega (low_amount_32 right m b same)
+
+low_amount_64 : (right : IntTy) (m : ℕ) (b : ℤ)
+    → m % 2 ^ width right ≡ to_bits right b
+    → m % 64 ≡ modulo b 64
+low_amount_64 u8 m (pos b) same = omega
+low_amount_64 u8 m (negsuc b) same = omega
+low_amount_64 u16 m (pos b) same = omega
+low_amount_64 u16 m (negsuc b) same = omega
+low_amount_64 u32 m (pos b) same = omega
+low_amount_64 u32 m (negsuc b) same = omega
+low_amount_64 u64 m (pos b) same = omega
+low_amount_64 u64 m (negsuc b) same = omega
+low_amount_64 u128 m (pos b) same = omega
+low_amount_64 u128 m (negsuc b) same = omega
+low_amount_64 i8 m (pos b) same = omega
+low_amount_64 i8 m (negsuc b) same = omega
+low_amount_64 i16 m (pos b) same = omega
+low_amount_64 i16 m (negsuc b) same = omega
+low_amount_64 i32 m (pos b) same = omega
+low_amount_64 i32 m (negsuc b) same = omega
+low_amount_64 i64 m (pos b) same = omega
+low_amount_64 i64 m (negsuc b) same = omega
+low_amount_64 i128 m (pos b) same = omega
+low_amount_64 i128 m (negsuc b) same = omega
+
+pub amount_64 : (right : IntTy) (m : ℕ) (b : ℤ)
+    → m % 2 ^ width right ≡ to_bits right b
+    → bit_and (m % 2 ^ 64) 63 ≡ modulo b 64
+amount_64 right m b same =
+    bit_and-two-pow-sub-one 6 (m % 2 ^ 64) ∙ omega (low_amount_64 right m b same)
+
+-- Both modes shift by the amount modulo the width, since `strict` rules out any other.
+shifted : (mode : Mode) (ty : IntTy) (b : ℤ) (f : ℕ → ℤ) (v : Value)
+    → shift mode ty b f ≡ some v
+    → encoded v ≡ to_bits ty (f (modulo b (width ty)))
+shifted wrapping ty b f v gives = sym (ap encoded_some gives)
+shifted strict ty (pos n) f v gives = go (ltb n (width ty)) refl gives
+  where
+    go : (c : Bool) → ltb n (width ty) ≡ c → only_if c (int ty (f n)) ≡ some v
+        → encoded v ≡ to_bits ty (f (n % width ty))
+    go true e same =
+        let small : n % width ty ≡ n = mod-eq_of_lt (grind_qf only e) in
+        sym (ap encoded_some same) ∙ ap (λ k. to_bits ty (f k)) (sym small)
+    go false e same = absurd (none-ne-some v same)
+shifted strict ty (negsuc n) f v gives = absurd (none-ne-some v gives)
+shifted saturating ty b f v gives = absurd (none-ne-some v gives)
+shifted any_nan ty b f v gives = absurd (none-ne-some v gives)
+
+pub shl_bits : (mode : Mode) (ty : IntTy) (x0 : ℕ) (a b : ℤ) (v : Value)
+    → x0 % 2 ^ width ty ≡ to_bits ty a
+    → int_binary (S.shl mode) ty a b ≡ some v
+    → encoded v ≡ x0 % 2 ^ width ty * 2 ^ modulo b (width ty) % 2 ^ width ty
+shl_bits mode ty x0 a b v left gives =
+    let n = modulo b (width ty) in
+    let w = 2 ^ width ty in
+    shifted mode ty b (λ k. wrap ty (a *ℤ pos (2 ^ k))) v gives
+    ∙ to_bits-from_bits ty (to_bits ty (a *ℤ pos (2 ^ n))) (to_bits-lt ty (a *ℤ pos (2 ^ n)))
+    ∙ modulo-mul w (two-pow-pos (width ty)) a (pos (2 ^ n))
+    ∙ mul-mod-mod (to_bits ty a) (2 ^ n) w
+    ∙ rw left refl
+
+pub shr_bits : (mode : Mode) (ty : IntTy) (a b : ℤ) (v : Value)
+    → int_binary (S.shr mode) ty a b ≡ some v
+    → encoded v ≡ to_bits ty (floor_div a (2 ^ modulo b (width ty)))
+shr_bits mode ty a b v gives = shifted mode ty b (λ k. floor_div a (2 ^ k)) v gives
+
+-- `lsr` and `asr` on a register that holds the whole number.
+pub lsr_word : (m k : ℕ) → m < 2 ^ 64 → k < 64 → shift_lsr 64 m k ≡ m / 2 ^ k
+lsr_word m k small few = let e : k % 64 ≡ k = omega in rw (e, mod-eq_of_lt small) refl
+
+-- The quotient of a number counted down from `p * q`.
+div_from_top : (a p q : ℕ) → 0 < p → a < p * q → (p * q - suc a) / p ≡ q - suc (a / p)
+div_from_top a p q p_pos small =
+    let whole : p * (a / p) + a % p ≡ a = div-add-mod a p in
+    let rest : a % p < p = mod-lt a p_pos in
+    let below : a / p < q = (div-lt_iff_lt-mul p_pos).1 (omega only small) in
+    let c = q - suc (a / p) in
+    let top : q ≡ c + suc (a / p) = omega only below in
+    let product : p * q ≡ p * c + p + p * (a / p) = ap (λ n. p * n) top ∙ omega in
+    div-eq_of_lt-le p (omega only (product, whole, rest)) (omega only (product, whole, rest))
+
+pub asr_word : (a : ℤ) (k : ℕ)
+    → fits i64 a ≡ true
+    → k < 64
+    → shift_asr 64 (modulo a (2 ^ 64)) k ≡ modulo (floor_div a (2 ^ k)) (2 ^ 64)
+asr_word (pos a) k fit few =
+    let e : k % 64 ≡ k = omega in
+    let small : a / 2 ^ k ≤ a = div-le_self a (2 ^ k) in rw e (grind_qf only (fit, small))
+asr_word (negsuc a) k fit few =
+    let e : k % 64 ≡ k = omega in
+    let bound : a < 2 ^ 63 = grind_qf only fit in
+    let halves : 2 ^ k * 2 ^ (64 - k) ≡ 2 ^ 64 =
+      (let sum : k + (64 - k) ≡ 64 = omega only few in
+        sym (pow-add 2 k (64 - k)) ∙ ap (λ n. 2 ^ n) sum) in
+    let quotient : (2 ^ 64 - suc a) / 2 ^ k ≡ 2 ^ (64 - k) - suc (a / 2 ^ k) =
+      subst (λ n. (n - suc a) / 2 ^ k ≡ 2 ^ (64 - k) - suc (a / 2 ^ k)) halves
+        (div_from_top a (2 ^ k) (2 ^ (64 - k)) (two-pow-pos k) (rw halves omega)) in
+    let small : a / 2 ^ k ≤ a = div-le_self a (2 ^ k) in
+    let below : a / 2 ^ k < 2 ^ (64 - k) =
+      (div-lt_iff_lt-mul (two-pow-pos k)).1 (omega only (halves, bound)) in
+    let less : 64 - k ≤ 64 = omega in
+    let high : 2 ^ (64 - k) ≤ 2 ^ 64 = pow-le-pow_right omega less in
+    let low : a % 2 ^ 64 ≡ a = omega only bound in
+    let whole : (2 ^ 64 - suc a) % 2 ^ 64 ≡ 2 ^ 64 - suc a = omega only bound in
+    rw (e, low, whole, quotient) (grind_qf only (bound, below, high, small))

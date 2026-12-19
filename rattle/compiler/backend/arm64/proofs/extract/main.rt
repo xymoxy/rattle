@@ -1,0 +1,71 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Runs the ARM64 backend's own emitter on every integer operation and prints the words it gives.
+//! `arm64.rt`, `buf.rt` and `ops.rt` are the backend's files, unchanged: see `extract.py`.
+
+#![targets("x86_64-linux")]
+
+mod arm64;
+mod buf;
+mod ops;
+mod runtime;
+
+use crate::buf::CodeBuf;
+use mir::{BinaryOp, IntTy, Mode, Ty};
+
+fn show(name: &str, op: BinaryOp) {
+    let types = [
+        ("u8", IntTy::U8),
+        ("u16", IntTy::U16),
+        ("u32", IntTy::U32),
+        ("u64", IntTy::U64),
+        ("i8", IntTy::I8),
+        ("i16", IntTy::I16),
+        ("i32", IntTy::I32),
+        ("i64", IntTy::I64),
+    ];
+    for (type_name, ty) in types {
+        let mut b = CodeBuf::new();
+        ops::emit_binary_scalar(&mut b, op, Ty::Int(ty));
+        b.resolve_labels();
+        let mut line = String::new();
+        for word in b.words.iter() {
+            line.push(' ');
+            line.push_str(&word.to_string());
+        }
+        println!("{} {} {}{}", name, type_name, b.fixups.len(), line);
+    }
+}
+
+fn main() {
+    let modes = [
+        ("strict", Mode::Strict),
+        ("wrapping", Mode::Wrapping),
+        ("saturating", Mode::Saturating),
+    ];
+    for (mode_name, mode) in modes {
+        show(&format!("add:{}", mode_name), BinaryOp::Add(mode));
+        show(&format!("sub:{}", mode_name), BinaryOp::Sub(mode));
+        show(&format!("mul:{}", mode_name), BinaryOp::Mul(mode));
+        show(&format!("div:{}", mode_name), BinaryOp::Div(mode));
+        show(&format!("rem:{}", mode_name), BinaryOp::Rem(mode));
+        show(&format!("shl:{}", mode_name), BinaryOp::Shl(mode));
+        show(&format!("shr:{}", mode_name), BinaryOp::Shr(mode));
+    }
+    show("min:strict", BinaryOp::Min(Mode::Strict));
+    show("max:strict", BinaryOp::Max(Mode::Strict));
+    show("bit_and", BinaryOp::BitAnd);
+    show("bit_or", BinaryOp::BitOr);
+    show("bit_xor", BinaryOp::BitXor);
+    show("bit_nand", BinaryOp::BitNand);
+    show("rotate_left", BinaryOp::RotateLeft);
+    show("rotate_right", BinaryOp::RotateRight);
+    show("eq", BinaryOp::Eq);
+    show("ne", BinaryOp::Ne);
+    show("lt", BinaryOp::Lt);
+    show("le", BinaryOp::Le);
+    show("gt", BinaryOp::Gt);
+    show("ge", BinaryOp::Ge);
+    show("three_way", BinaryOp::ThreeWay);
+}

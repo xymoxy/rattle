@@ -1,0 +1,12 @@
+{
+  "name": "Arm64Ops",
+  "mounts": {
+    "RattleArm64": "../../refinement/arm64",
+    "RattleFunction": "../../refinement/function",
+    "RattleIntegers": "../../../../logic/semantics/integers",
+    "RattleLanguage": "../../../../logic/semantics/language",
+    "native": "../../../../antt/lib/native",
+    "std": "../../../../antt/lib"
+  },
+  "native-extensions": ["nat", "char", "string"]
+}

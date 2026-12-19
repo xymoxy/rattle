@@ -1,0 +1,190 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Division, remainder, and saturation at 64 bits.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Arm64Ops.Order use compared, is_gt, is_lt, reduced, word_of, word_of-lt
+from Arm64Ops.Spec use encoded
+from Arm64Ops.Values use encoded-strict, encoded-wrapping, encoded_some
+from RattleArm64.Words use
+    add_with_carry, cond_holds, cs, eq, from_signed, ge, msub_op, sdiv_op, sub_with_borrow, to_signed, udiv_op, umulh_op, vc
+from RattleIntegers.Integer use
+    eqb_ℤ, leb_ℤ, ltb_ℤ, modulo, negative, negsuc, pos, ℤ, ◌%ℤ◌, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts, integers
+from RattleIntegers.Proofs.Modulo use modulo-add, modulo-lt, modulo-mul, modulo-sub
+from RattleLanguage.Operators use clamp, int_binary, int_result, quotient
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use IntTy, Mode, any_nan, i64, saturating, strict, u64, wrapping
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value, fits, int, to_bits
+from native.Bool use eqb
+from native.Nat use div-add-mod'
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Division
+
+-- A division that gives a value doesn't divide by zero.
+pub divisor : (mode : Mode) (ty : IntTy) (a b : ℤ) (v : Value)
+    → quotient mode ty a b ≡ some v
+    → eqb_ℤ b (pos 0) ≡ false
+divisor mode ty a b v gives = go (eqb_ℤ b (pos 0)) refl gives
+  where
+    go : (c : Bool) → eqb_ℤ b (pos 0) ≡ c → cond c none (int_result mode ty (a /ℤ b)) ≡ some v
+        → eqb_ℤ b (pos 0) ≡ false
+    go true is gives = absurd (none-ne-some v gives)
+    go false is gives = is
+
+pub quotient_result : (mode : Mode) (ty : IntTy) (a b : ℤ) (v : Value)
+    → quotient mode ty a b ≡ some v
+    → int_result mode ty (a /ℤ b) ≡ some v
+quotient_result mode ty a b v gives =
+    sym (ap (λ c. cond c none (int_result mode ty (a /ℤ b))) (divisor mode ty a b v gives)) ∙ gives
+
+pub nonzero_i64 : (b : ℤ) → fits i64 b ≡ true → eqb_ℤ b (pos 0) ≡ false
+    → not (eqb (word_of b) 0) ≡ true
+nonzero_i64 (pos b) fit is = grind_qf
+nonzero_i64 (negsuc b) fit is = grind_qf
+
+pub nonzero_u64 : (b : ℤ) → fits u64 b ≡ true → eqb_ℤ b (pos 0) ≡ false
+    → not (eqb (word_of b) 0) ≡ true
+nonzero_u64 (pos b) fit is = grind_qf
+nonzero_u64 (negsuc b) fit is = grind_qf
+
+pub to_signed-word_of : (a : ℤ) → fits i64 a ≡ true → to_signed 64 (word_of a % 2 ^ 64) ≡ a
+to_signed-word_of (pos a) fit = grind_qf
+to_signed-word_of (negsuc a) fit = grind_qf
+
+pub from_signed-word_of : (a : ℤ) → from_signed 64 a ≡ word_of a
+from_signed-word_of (pos a) = refl
+from_signed-word_of (negsuc a) = omega
+
+pub udiv_word : (a b : ℤ) → fits u64 a ≡ true → fits u64 b ≡ true → eqb_ℤ b (pos 0) ≡ false
+    → udiv_op 64 (word_of a) (word_of b) ≡ word_of (a /ℤ b)
+udiv_word (pos a) (pos b) ha hb is =
+    let small_a : a < 2 ^ 64 = grind_qf only ha in
+    let small_b : b < 2 ^ 64 = grind_qf only hb in
+    let ea : a % 2 ^ 64 ≡ a = omega only small_a in
+    let eb : b % 2 ^ 64 ≡ b = omega only small_b in
+    let nonzero : eqb b 0 ≡ false = grind_qf only is in
+    rw (ea, eb, ea, eb, nonzero) refl
+udiv_word (pos a) (negsuc b) ha hb is = absurd (false≢true (grind_qf only hb))
+udiv_word (negsuc a) b ha hb is = absurd (false≢true (grind_qf only ha))
+
+the_word : (a : ℤ) → word_of a % 2 ^ 64 ≡ word_of a % 2 ^ 64
+the_word a = refl
+
+-- The one quotient that doesn't fit wraps to itself.
+least_by_minus_one : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true
+    → (eqb (word_of a % 2 ^ 64) (2 ^ 63) && eqb (word_of b % 2 ^ 64) (2 ^ 64 - 1)) ≡ true
+    → 2 ^ 63 ≡ word_of (a /ℤ b)
+least_by_minus_one (pos a) b ha hb both = absurd (false≢true (grind_qf only (ha, both)))
+least_by_minus_one (negsuc a) (pos b) ha hb both = absurd (false≢true (grind_qf only (hb, both)))
+least_by_minus_one (negsuc a) (negsuc b) ha hb both =
+    let ea : a ≡ 2 ^ 63 - 1 = grind_qf only (ha, both) in
+    let eb : b ≡ 0 = grind_qf only (hb, both) in rw (ea, eb) refl
+
+pub sdiv_word : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true → eqb_ℤ b (pos 0) ≡ false
+    → sdiv_op 64 (word_of a) (word_of b) ≡ word_of (a /ℤ b)
+sdiv_word a b ha hb is = go (eqb (word_of a % 2 ^ 64) (2 ^ 63) && eqb (word_of b % 2 ^ 64) (2 ^ 64 - 1)) refl
+  where
+    ea : word_of a % 2 ^ 64 % 2 ^ 64 ≡ word_of a
+    ea = reduced refl
+    nonzero : eqb (word_of b % 2 ^ 64) 0 ≡ false
+    nonzero = grind_qf only (nonzero_i64 b hb is, word_of-lt b)
+    go : (c : Bool)
+        → (eqb (word_of a % 2 ^ 64) (2 ^ 63) && eqb (word_of b % 2 ^ 64) (2 ^ 64 - 1)) ≡ c
+        → sdiv_op 64 (word_of a) (word_of b) ≡ word_of (a /ℤ b)
+    go false both =
+        rw (nonzero, both) (
+          ap (from_signed 64)
+            (ap₂ ◌/ℤ◌ (ap (λ n. to_signed 64 n) (the_word a) ∙ to_signed-word_of a ha)
+              (ap (λ n. to_signed 64 n) (the_word b) ∙ to_signed-word_of b hb))
+          ∙ from_signed-word_of (a /ℤ b))
+    go true both = rw (nonzero, both) (least_by_minus_one a b ha hb both)
+
+-- ---- Saturation at 64 bits
+
+pub vc_add : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true
+    → cond_holds vc (add_with_carry 64 (word_of a) (word_of b) false).1 ≡ fits i64 (a +ℤ b)
+vc_add (pos a) (pos b) ha hb = grind_qf
+vc_add (pos a) (negsuc b) ha hb = grind_qf
+vc_add (negsuc a) (pos b) ha hb = grind_qf
+vc_add (negsuc a) (negsuc b) ha hb = grind_qf
+
+pub vc_sub : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true
+    → cond_holds vc (compared (word_of a) (word_of b)) ≡ fits i64 (a -ℤ b)
+vc_sub (pos a) (pos zero) ha hb = grind_qf
+vc_sub (pos a) (pos (suc b)) ha hb = grind_qf
+vc_sub (pos a) (negsuc b) ha hb = grind_qf
+vc_sub (negsuc a) (pos zero) ha hb = grind_qf
+vc_sub (negsuc a) (pos (suc b)) ha hb = grind_qf
+vc_sub (negsuc a) (negsuc b) ha hb = grind_qf
+
+-- What is left after taking the quotient away is the remainder.
+rest_parts : (m n : ℕ) → m ≡ m / n * n + m % n
+rest_parts m n = sym (div-add-mod' m n)
+
+negative_times_pos : (k n : ℕ) → negative k *ℤ pos n ≡ negative (k * n)
+negative_times_pos zero n = let none_ : 0 * n ≡ 0 = omega in rw none_ refl
+negative_times_pos (suc k) n = refl
+
+negative_times_negsuc : (k n : ℕ) → negative k *ℤ negsuc n ≡ pos (k * suc n)
+negative_times_negsuc zero n = let none_ : 0 * suc n ≡ 0 = omega in rw none_ refl
+negative_times_negsuc (suc k) n = refl
+
+pub remainder : (a b : ℤ) → a %ℤ b ≡ a -ℤ (a /ℤ b) *ℤ b
+remainder (pos m) (pos n) = eq_of_parts _ _ (omega (integers, rest_parts m n))
+remainder (pos m) (negsuc n) =
+    rw (negative_times_negsuc (m / suc n) n) (eq_of_parts _ _ (omega (integers, rest_parts m (suc n))))
+remainder (negsuc m) (pos n) =
+    rw (negative_times_pos (suc m / n) n) (eq_of_parts _ _ (omega (integers, rest_parts (suc m) n)))
+remainder (negsuc m) (negsuc n) = eq_of_parts _ _ (omega (integers, rest_parts (suc m) (suc n)))
+
+pub msub_word : (a b q : ℤ) → msub_op 64 (word_of q) (word_of b) (word_of a) ≡ word_of (a -ℤ q *ℤ b)
+msub_word a b q =
+    let m = word_of q * word_of b in
+    let eq_ : word_of q % 2 ^ 64 ≡ word_of q = omega only (word_of-lt q) in
+    let eb : word_of b % 2 ^ 64 ≡ word_of b = omega only (word_of-lt b) in
+    let ea : word_of a % 2 ^ 64 ≡ word_of a = omega only (word_of-lt a) in
+    let product : word_of (q *ℤ b) ≡ m % 2 ^ 64 = modulo-mul (2 ^ 64) omega q b in
+    let whole : word_of (a -ℤ q *ℤ b) ≡ (word_of a + (2 ^ 64 - word_of (q *ℤ b))) % 2 ^ 64 =
+      modulo-sub (2 ^ 64) omega a (q *ℤ b) in
+    let below : m % 2 ^ 64 < 2 ^ 64 = omega in
+    rw (eq_, eb, ea) (omega only (product, whole, below))
+
+pub rem_result : (mode : Mode) (ty : IntTy) (a b : ℤ) (v : Value)
+    → int_binary (S.rem mode) ty a b ≡ some v
+    → (eqb_ℤ b (pos 0) ≡ false) × (encoded v ≡ to_bits ty (a %ℤ b))
+rem_result mode ty a b v gives = go (quotient mode ty a b) refl gives
+  where
+    go : (q : Option Value)
+        → quotient mode ty a b ≡ q
+        → bind q (λ _. some (int ty (a %ℤ b))) ≡ some v
+        → (eqb_ℤ b (pos 0) ≡ false) × (encoded v ≡ to_bits ty (a %ℤ b))
+    go none is gives = absurd (none-ne-some v gives)
+    go (some q) is gives = (divisor mode ty a b q is, sym (ap encoded_some gives))
+
+pub clamp_fits : (ty : IntTy) (n : ℤ) → fits ty n ≡ true → to_bits ty (clamp ty n) ≡ to_bits ty n
+clamp_fits ty n fit = rw fit refl
+
+-- An overflow of `a + b` is past the end that `b` points to, and one of `a - b` past the other.
+pub add_over : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true → fits i64 (a +ℤ b) ≡ false
+    → cond (cond_holds ge (compared (word_of b) 0)) (2 ^ 63 - 1) (2 ^ 63) % 2 ^ 64 % 2 ^ 64
+      ≡ to_bits i64 (clamp i64 (a +ℤ b))
+add_over (pos a) (pos b) ha hb over = grind_qf
+add_over (pos a) (negsuc b) ha hb over = grind_qf
+add_over (negsuc a) (pos b) ha hb over = grind_qf
+add_over (negsuc a) (negsuc b) ha hb over = grind_qf
+
+pub sub_over : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true → fits i64 (a -ℤ b) ≡ false
+    → cond (cond_holds ge (compared (word_of b) 0)) (2 ^ 63) (2 ^ 63 - 1) % 2 ^ 64 % 2 ^ 64
+      ≡ to_bits i64 (clamp i64 (a -ℤ b))
+sub_over (pos a) (pos zero) ha hb over = grind_qf
+sub_over (pos a) (pos (suc b)) ha hb over = grind_qf
+sub_over (pos a) (negsuc b) ha hb over = grind_qf
+sub_over (negsuc a) (pos zero) ha hb over = grind_qf
+sub_over (negsuc a) (pos (suc b)) ha hb over = grind_qf
+sub_over (negsuc a) (negsuc b) ha hb over = grind_qf

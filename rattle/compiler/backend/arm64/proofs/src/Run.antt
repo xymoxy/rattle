@@ -1,0 +1,50 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Running one machine word on the AArch64 model, and short names for what an instruction changes.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from RattleArm64.Decode use decode
+from RattleArm64.Step use Registers, exec_instr
+from RattleArm64.Syntax use
+    Instr, add_sub_shift, bitfield, logical_shift, mul_add_sub, op_and, op_eor, op_orr, sbfm, ubfm
+from RattleArm64.Words use Flags, bit_not, lsl, trunc
+from RattleFunction.Processor use Cpu, Rights
+from native.Bool use eqb
+from native.Nat use mod-mod
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub run_word : Rights → ℕ → Cpu Registers → Option (Cpu Registers)
+run_word rights word cpu = elim (decode word) [ some it ↦ exec_instr rights it cpu | none ↦ none ]
+
+-- The processor after an instruction that writes `value` to X`rd` and goes to the next one.
+abbrev pub put : (rd value : ℕ) → Cpu Registers → Cpu Registers
+put rd value cpu = record cpu {
+  registers = record cpu.registers {
+    pc = trunc 64 (cpu.registers.pc + 4);
+    x = λ i. cond (eqb i rd) (value % 2 ^ 64) (cpu.registers.x i);
+  };
+}
+
+abbrev pub x : Cpu Registers → ℕ → ℕ
+x cpu i = cpu.registers.x i
+
+-- The processor after an instruction that writes no general register and goes to the next one.
+abbrev pub skip : Cpu Registers → Cpu Registers
+skip cpu = record cpu {
+  registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4) };
+}
+
+abbrev pub set_flags : Flags → Cpu Registers → Cpu Registers
+set_flags flags cpu = record cpu { registers = record cpu.registers { nzcv = flags } }
+
+-- The processor after a branch by `words` instructions, if it is taken.
+abbrev pub jump : (taken : Bool) (words : ℕ) → Cpu Registers → Cpu Registers
+jump taken words cpu = record cpu {
+  registers = record cpu.registers {
+    pc = cond taken (trunc 64 (cpu.registers.pc + trunc 64 (words * 4))) (trunc 64 (cpu.registers.pc + 4));
+  };
+}

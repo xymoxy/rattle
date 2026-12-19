@@ -1,0 +1,24 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The ARM64 backend's integer operations, proved against the language's semantics.
+
+pub mod Run
+pub mod Instructions
+pub mod Spec
+pub mod Values
+pub mod Order
+pub mod Bitwise
+pub mod Choice
+pub mod Facts
+pub mod Wide
+pub mod High
+pub mod Rotate
+pub mod Arithmetic
+pub mod Logic
+pub mod Comparison
+pub mod Choose
+pub mod Shifts
+pub mod Saturation
+pub mod Division
+pub mod Rotation

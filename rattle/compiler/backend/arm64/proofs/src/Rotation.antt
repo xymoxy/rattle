@@ -1,0 +1,1010 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Rotations, by an amount of any integer type.
+-- Written by `extract/extract.py` from the words that the emitter gave.
+
+from Arm64Ops.Bitwise use amount_8, amount_16, amount_32, amount_64
+from Arm64Ops.Facts use fold_8, masked_amount_8, fold_16, masked_amount_16, masked_amount_32, masked_amount_64
+from Arm64Ops.Instructions use does_8a090021, does_8a090042, does_b4000081, does_b40000c1, does_9ac12003, does_9ac22004, does_9ac12403, does_9ac22404, does_d28000e9, does_d2800109, does_d28001e9, does_d2800209, does_d28003e9, does_d2800409, does_d28007e9, does_d2800809, does_aa040060, does_1ac12c00, does_1ac22c00, does_9ac12c00, does_9ac22c00, does_cb010122, does_d3401c00, does_d3403c00, does_d3407c00
+from Arm64Ops.Rotate use turned, turned-lt, right_bits, left_bits, turned_by_zero, zero_of, not_zero_of, ror_turns, joined
+from Arm64Ops.Run use jump, put, x
+from Arm64Ops.Spec use Correct, arrived, by_cases, fetch_at, step
+from Arm64Ops.Values use to_bits-lt
+from Prim.Native.Nat use bit_and, bit_or, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleArm64.Words use shift_lsl, shift_lsr, shift_ror, trunc
+from RattleIntegers.Integer use modulo
+from RattleIntegers.Proofs.Modulo use modulo-lt
+from RattleLanguage.Syntax use IntTy, i16, i32, i64, i8, u16, u32, u64, u8
+from RattleLanguage.Value use to_bits
+from native.Bits use bit_and-two-pow-sub-one, bit_or_comm
+from native.Bool use eqb
+from std.Bool use false, true
+from std.List use [], ◌∷◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+use RattleLanguage.Syntax as S
+
+pub rotate_left_u8 : (right : IntTy) → Correct S.rotate_left u8 right [ 0xd3401c00, 0xd28000e9, 0x8a090021, 0xd2800109, 0xcb010122, 0xd28000e9, 0x8a090042, 0xb4000081, 0x9ac12003, 0x9ac22404, 0xaa040060, 0xd3401c00 ]
+rotate_left_u8 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 8) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3401c00 c1 (fetch_at code 0 0xd3401c00 refl p0) refl (does_d3401c00 rights cpu) (
+    let c2 = put 9 (7) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28000e9 c2 (fetch_at code 1 0xd28000e9 refl p1) refl (does_d28000e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 9 (8) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xd2800109 c4 (fetch_at code 3 0xd2800109 refl p3) refl (does_d2800109 rights c3) (
+    let c5 = put 2 (x c4 9 % 2 ^ 64 + (2 ^ 64 - x c4 1 % 2 ^ 64)) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xcb010122 c5 (fetch_at code 4 0xcb010122 refl p4) refl (does_cb010122 rights c4) (
+    let c6 = put 9 (7) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xd28000e9 c6 (fetch_at code 5 0xd28000e9 refl p5) refl (does_d28000e9 rights c5) (
+    let c7 = put 2 (bit_and (x c6 2 % 2 ^ 64) (x c6 9 % 2 ^ 64)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x8a090042 c7 (fetch_at code 6 0x8a090042 refl p6) refl (does_8a090042 rights c6) (
+    let few : modulo b 8 < 8 = modulo-lt 8 omega b in
+    let a_small : (to_bits u8 a) < 2 ^ 8 = to_bits-lt u8 a in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 8 = masked_amount_8 _ b (amount_8 right (x cpu 1) b held_b) in
+    let hx : x c3 0 % 2 ^ 64 ≡ (to_bits u8 a) = omega only held_a in
+    let less : x c5 2 % 2 ^ 64 ≡ 8 - modulo b 8 = omega only (amount, few) in
+    let back : x c7 2 % 2 ^ 64 ≡ (8 - modulo b 8) % 8 = omega (bit_and-two-pow-sub-one 3 (x c5 2 % 2 ^ 64), less) in
+    by_cases ((eqb (x c7 1 % 2 ^ 64) 0)) (λ taken.
+    let c11 = jump true 4 c7 in
+    let p11 : c11.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 11) = omega only p7 in
+    step 0xb4000081 c11 (fetch_at code 7 0xb4000081 refl p7) refl (does_b4000081 rights c7 ∙ ap (λ t. some (jump t 4 c7)) taken) (
+    let c12 = put 0 (x c11 0 % 2 ^ 8) c11 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p11 in
+    step 0xd3401c00 c12 (fetch_at code 11 0xd3401c00 refl p11) refl (does_d3401c00 rights c11) (
+    let none_ : modulo b 8 ≡ 0 = sym amount ∙ zero_of _ taken in
+    let k0 : ((8 - modulo b 8) % 8) ≡ 0 = omega only none_ in
+    let low : x c3 0 % 2 ^ 8 % 2 ^ 64 ≡ (to_bits u8 a) = omega only (hx, a_small) in
+    arrived (record {
+      in_x0 = low ∙ sym (turned_by_zero 8 (to_bits u8 a) ((8 - modulo b 8) % 8) k0) ∙ sym (left_bits u8 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p12;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))) (λ taken.
+    let c8 = jump false 4 c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xb4000081 c8 (fetch_at code 7 0xb4000081 refl p7) refl (does_b4000081 rights c7 ∙ ap (λ t. some (jump t 4 c7)) taken) (
+    let c9 = put 3 (shift_lsl 64 (x c8 0 % 2 ^ 64) (x c8 1 % 2 ^ 64)) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0x9ac12003 c9 (fetch_at code 8 0x9ac12003 refl p8) refl (does_9ac12003 rights c8) (
+    let c10 = put 4 (shift_lsr 64 (x c9 0 % 2 ^ 64) (x c9 2 % 2 ^ 64)) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0x9ac22404 c10 (fetch_at code 9 0x9ac22404 refl p9) refl (does_9ac22404 rights c9) (
+    let c11 = put 0 (bit_or (x c10 3 % 2 ^ 64) (x c10 4 % 2 ^ 64)) c10 in
+    let p11 : c11.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 11) = omega only p10 in
+    step 0xaa040060 c11 (fetch_at code 10 0xaa040060 refl p10) refl (does_aa040060 rights c10) (
+    let c12 = put 0 (x c11 0 % 2 ^ 8) c11 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p11 in
+    step 0xd3401c00 c12 (fetch_at code 11 0xd3401c00 refl p11) refl (does_d3401c00 rights c11) (
+    let some_ : 0 < modulo b 8 = not_zero_of _ _ amount taken in
+    let k = ((8 - modulo b 8) % 8) in
+    let k_is : k ≡ 8 - modulo b 8 = omega only (some_, few) in
+    let up : modulo b 8 ≡ 8 - k = omega only (k_is, few) in
+    let whole = joined 8 (to_bits u8 a) k omega a_small (omega only (k_is, few)) (omega only (k_is, some_)) in
+    arrived (record {
+      in_x0 = fold_8 _ _ (ap₂ (λ m i. bit_or (shift_lsl 64 m i % 2 ^ 64 % 2 ^ 64) (shift_lsr 64 m (x c7 2 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) % 2 ^ 8) hx (amount ∙ up) ∙ ap (λ j. bit_or (shift_lsl 64 (to_bits u8 a) (8 - k) % 2 ^ 64 % 2 ^ 64) (shift_lsr 64 (to_bits u8 a) j % 2 ^ 64 % 2 ^ 64) % 2 ^ 8) back ∙ whole ∙ sym (left_bits u8 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p12;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))))))))))
+
+pub rotate_right_u8 : (right : IntTy) → Correct S.rotate_right u8 right [ 0xd3401c00, 0xd28000e9, 0x8a090021, 0xb40000c1, 0xd2800109, 0xcb010122, 0x9ac12403, 0x9ac22004, 0xaa040060, 0xd3401c00 ]
+rotate_right_u8 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 8) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3401c00 c1 (fetch_at code 0 0xd3401c00 refl p0) refl (does_d3401c00 rights cpu) (
+    let c2 = put 9 (7) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28000e9 c2 (fetch_at code 1 0xd28000e9 refl p1) refl (does_d28000e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let few : modulo b 8 < 8 = modulo-lt 8 omega b in
+    let a_small : (to_bits u8 a) < 2 ^ 8 = to_bits-lt u8 a in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 8 = masked_amount_8 _ b (amount_8 right (x cpu 1) b held_b) in
+    let hx : x c3 0 % 2 ^ 64 ≡ (to_bits u8 a) = omega only held_a in
+    by_cases ((eqb (x c3 1 % 2 ^ 64) 0)) (λ taken.
+    let c9 = jump true 6 c3 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p3 in
+    step 0xb40000c1 c9 (fetch_at code 3 0xb40000c1 refl p3) refl (does_b40000c1 rights c3 ∙ ap (λ t. some (jump t 6 c3)) taken) (
+    let c10 = put 0 (x c9 0 % 2 ^ 8) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0xd3401c00 c10 (fetch_at code 9 0xd3401c00 refl p9) refl (does_d3401c00 rights c9) (
+    let none_ : modulo b 8 ≡ 0 = sym amount ∙ zero_of _ taken in
+    let k0 = none_ in
+    let low : x c3 0 % 2 ^ 8 % 2 ^ 64 ≡ (to_bits u8 a) = omega only (hx, a_small) in
+    arrived (record {
+      in_x0 = low ∙ sym (turned_by_zero 8 (to_bits u8 a) (modulo b 8) k0) ∙ sym (right_bits u8 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p10;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))) (λ taken.
+    let c4 = jump false 6 c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xb40000c1 c4 (fetch_at code 3 0xb40000c1 refl p3) refl (does_b40000c1 rights c3 ∙ ap (λ t. some (jump t 6 c3)) taken) (
+    let c5 = put 9 (8) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd2800109 c5 (fetch_at code 4 0xd2800109 refl p4) refl (does_d2800109 rights c4) (
+    let c6 = put 2 (x c5 9 % 2 ^ 64 + (2 ^ 64 - x c5 1 % 2 ^ 64)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xcb010122 c6 (fetch_at code 5 0xcb010122 refl p5) refl (does_cb010122 rights c5) (
+    let c7 = put 3 (shift_lsr 64 (x c6 0 % 2 ^ 64) (x c6 1 % 2 ^ 64)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x9ac12403 c7 (fetch_at code 6 0x9ac12403 refl p6) refl (does_9ac12403 rights c6) (
+    let c8 = put 4 (shift_lsl 64 (x c7 0 % 2 ^ 64) (x c7 2 % 2 ^ 64)) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0x9ac22004 c8 (fetch_at code 7 0x9ac22004 refl p7) refl (does_9ac22004 rights c7) (
+    let c9 = put 0 (bit_or (x c8 3 % 2 ^ 64) (x c8 4 % 2 ^ 64)) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0xaa040060 c9 (fetch_at code 8 0xaa040060 refl p8) refl (does_aa040060 rights c8) (
+    let c10 = put 0 (x c9 0 % 2 ^ 8) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0xd3401c00 c10 (fetch_at code 9 0xd3401c00 refl p9) refl (does_d3401c00 rights c9) (
+    let some_ : 0 < modulo b 8 = not_zero_of _ _ amount taken in
+    let less : x c6 2 % 2 ^ 64 ≡ 8 - modulo b 8 = omega only (amount, few) in
+    let k = modulo b 8 in
+    let whole = joined 8 (to_bits u8 a) k omega a_small some_ few in
+    arrived (record {
+      in_x0 = fold_8 _ _ (ap₂ (λ m i. bit_or (shift_lsr 64 m i % 2 ^ 64 % 2 ^ 64) (shift_lsl 64 m (x c6 2 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) % 2 ^ 8) hx amount ∙ ap (λ j. bit_or (shift_lsr 64 (to_bits u8 a) k % 2 ^ 64 % 2 ^ 64) (shift_lsl 64 (to_bits u8 a) j % 2 ^ 64 % 2 ^ 64) % 2 ^ 8) less ∙ ap (λ m. m % 2 ^ 8) (bit_or_comm _ _) ∙ whole ∙ sym (right_bits u8 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p10;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))))))))
+
+pub rotate_left_u16 : (right : IntTy) → Correct S.rotate_left u16 right [ 0xd3403c00, 0xd28001e9, 0x8a090021, 0xd2800209, 0xcb010122, 0xd28001e9, 0x8a090042, 0xb4000081, 0x9ac12003, 0x9ac22404, 0xaa040060, 0xd3403c00 ]
+rotate_left_u16 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 16) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3403c00 c1 (fetch_at code 0 0xd3403c00 refl p0) refl (does_d3403c00 rights cpu) (
+    let c2 = put 9 (15) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28001e9 c2 (fetch_at code 1 0xd28001e9 refl p1) refl (does_d28001e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 9 (16) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xd2800209 c4 (fetch_at code 3 0xd2800209 refl p3) refl (does_d2800209 rights c3) (
+    let c5 = put 2 (x c4 9 % 2 ^ 64 + (2 ^ 64 - x c4 1 % 2 ^ 64)) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xcb010122 c5 (fetch_at code 4 0xcb010122 refl p4) refl (does_cb010122 rights c4) (
+    let c6 = put 9 (15) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xd28001e9 c6 (fetch_at code 5 0xd28001e9 refl p5) refl (does_d28001e9 rights c5) (
+    let c7 = put 2 (bit_and (x c6 2 % 2 ^ 64) (x c6 9 % 2 ^ 64)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x8a090042 c7 (fetch_at code 6 0x8a090042 refl p6) refl (does_8a090042 rights c6) (
+    let few : modulo b 16 < 16 = modulo-lt 16 omega b in
+    let a_small : (to_bits u16 a) < 2 ^ 16 = to_bits-lt u16 a in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 16 = masked_amount_16 _ b (amount_16 right (x cpu 1) b held_b) in
+    let hx : x c3 0 % 2 ^ 64 ≡ (to_bits u16 a) = omega only held_a in
+    let less : x c5 2 % 2 ^ 64 ≡ 16 - modulo b 16 = omega only (amount, few) in
+    let back : x c7 2 % 2 ^ 64 ≡ (16 - modulo b 16) % 16 = omega (bit_and-two-pow-sub-one 4 (x c5 2 % 2 ^ 64), less) in
+    by_cases ((eqb (x c7 1 % 2 ^ 64) 0)) (λ taken.
+    let c11 = jump true 4 c7 in
+    let p11 : c11.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 11) = omega only p7 in
+    step 0xb4000081 c11 (fetch_at code 7 0xb4000081 refl p7) refl (does_b4000081 rights c7 ∙ ap (λ t. some (jump t 4 c7)) taken) (
+    let c12 = put 0 (x c11 0 % 2 ^ 16) c11 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p11 in
+    step 0xd3403c00 c12 (fetch_at code 11 0xd3403c00 refl p11) refl (does_d3403c00 rights c11) (
+    let none_ : modulo b 16 ≡ 0 = sym amount ∙ zero_of _ taken in
+    let k0 : ((16 - modulo b 16) % 16) ≡ 0 = omega only none_ in
+    let low : x c3 0 % 2 ^ 16 % 2 ^ 64 ≡ (to_bits u16 a) = omega only (hx, a_small) in
+    arrived (record {
+      in_x0 = low ∙ sym (turned_by_zero 16 (to_bits u16 a) ((16 - modulo b 16) % 16) k0) ∙ sym (left_bits u16 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p12;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))) (λ taken.
+    let c8 = jump false 4 c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xb4000081 c8 (fetch_at code 7 0xb4000081 refl p7) refl (does_b4000081 rights c7 ∙ ap (λ t. some (jump t 4 c7)) taken) (
+    let c9 = put 3 (shift_lsl 64 (x c8 0 % 2 ^ 64) (x c8 1 % 2 ^ 64)) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0x9ac12003 c9 (fetch_at code 8 0x9ac12003 refl p8) refl (does_9ac12003 rights c8) (
+    let c10 = put 4 (shift_lsr 64 (x c9 0 % 2 ^ 64) (x c9 2 % 2 ^ 64)) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0x9ac22404 c10 (fetch_at code 9 0x9ac22404 refl p9) refl (does_9ac22404 rights c9) (
+    let c11 = put 0 (bit_or (x c10 3 % 2 ^ 64) (x c10 4 % 2 ^ 64)) c10 in
+    let p11 : c11.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 11) = omega only p10 in
+    step 0xaa040060 c11 (fetch_at code 10 0xaa040060 refl p10) refl (does_aa040060 rights c10) (
+    let c12 = put 0 (x c11 0 % 2 ^ 16) c11 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p11 in
+    step 0xd3403c00 c12 (fetch_at code 11 0xd3403c00 refl p11) refl (does_d3403c00 rights c11) (
+    let some_ : 0 < modulo b 16 = not_zero_of _ _ amount taken in
+    let k = ((16 - modulo b 16) % 16) in
+    let k_is : k ≡ 16 - modulo b 16 = omega only (some_, few) in
+    let up : modulo b 16 ≡ 16 - k = omega only (k_is, few) in
+    let whole = joined 16 (to_bits u16 a) k omega a_small (omega only (k_is, few)) (omega only (k_is, some_)) in
+    arrived (record {
+      in_x0 = fold_16 _ _ (ap₂ (λ m i. bit_or (shift_lsl 64 m i % 2 ^ 64 % 2 ^ 64) (shift_lsr 64 m (x c7 2 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) % 2 ^ 16) hx (amount ∙ up) ∙ ap (λ j. bit_or (shift_lsl 64 (to_bits u16 a) (16 - k) % 2 ^ 64 % 2 ^ 64) (shift_lsr 64 (to_bits u16 a) j % 2 ^ 64 % 2 ^ 64) % 2 ^ 16) back ∙ whole ∙ sym (left_bits u16 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p12;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))))))))))
+
+pub rotate_right_u16 : (right : IntTy) → Correct S.rotate_right u16 right [ 0xd3403c00, 0xd28001e9, 0x8a090021, 0xb40000c1, 0xd2800209, 0xcb010122, 0x9ac12403, 0x9ac22004, 0xaa040060, 0xd3403c00 ]
+rotate_right_u16 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 16) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3403c00 c1 (fetch_at code 0 0xd3403c00 refl p0) refl (does_d3403c00 rights cpu) (
+    let c2 = put 9 (15) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28001e9 c2 (fetch_at code 1 0xd28001e9 refl p1) refl (does_d28001e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let few : modulo b 16 < 16 = modulo-lt 16 omega b in
+    let a_small : (to_bits u16 a) < 2 ^ 16 = to_bits-lt u16 a in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 16 = masked_amount_16 _ b (amount_16 right (x cpu 1) b held_b) in
+    let hx : x c3 0 % 2 ^ 64 ≡ (to_bits u16 a) = omega only held_a in
+    by_cases ((eqb (x c3 1 % 2 ^ 64) 0)) (λ taken.
+    let c9 = jump true 6 c3 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p3 in
+    step 0xb40000c1 c9 (fetch_at code 3 0xb40000c1 refl p3) refl (does_b40000c1 rights c3 ∙ ap (λ t. some (jump t 6 c3)) taken) (
+    let c10 = put 0 (x c9 0 % 2 ^ 16) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0xd3403c00 c10 (fetch_at code 9 0xd3403c00 refl p9) refl (does_d3403c00 rights c9) (
+    let none_ : modulo b 16 ≡ 0 = sym amount ∙ zero_of _ taken in
+    let k0 = none_ in
+    let low : x c3 0 % 2 ^ 16 % 2 ^ 64 ≡ (to_bits u16 a) = omega only (hx, a_small) in
+    arrived (record {
+      in_x0 = low ∙ sym (turned_by_zero 16 (to_bits u16 a) (modulo b 16) k0) ∙ sym (right_bits u16 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p10;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))) (λ taken.
+    let c4 = jump false 6 c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xb40000c1 c4 (fetch_at code 3 0xb40000c1 refl p3) refl (does_b40000c1 rights c3 ∙ ap (λ t. some (jump t 6 c3)) taken) (
+    let c5 = put 9 (16) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd2800209 c5 (fetch_at code 4 0xd2800209 refl p4) refl (does_d2800209 rights c4) (
+    let c6 = put 2 (x c5 9 % 2 ^ 64 + (2 ^ 64 - x c5 1 % 2 ^ 64)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xcb010122 c6 (fetch_at code 5 0xcb010122 refl p5) refl (does_cb010122 rights c5) (
+    let c7 = put 3 (shift_lsr 64 (x c6 0 % 2 ^ 64) (x c6 1 % 2 ^ 64)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x9ac12403 c7 (fetch_at code 6 0x9ac12403 refl p6) refl (does_9ac12403 rights c6) (
+    let c8 = put 4 (shift_lsl 64 (x c7 0 % 2 ^ 64) (x c7 2 % 2 ^ 64)) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0x9ac22004 c8 (fetch_at code 7 0x9ac22004 refl p7) refl (does_9ac22004 rights c7) (
+    let c9 = put 0 (bit_or (x c8 3 % 2 ^ 64) (x c8 4 % 2 ^ 64)) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0xaa040060 c9 (fetch_at code 8 0xaa040060 refl p8) refl (does_aa040060 rights c8) (
+    let c10 = put 0 (x c9 0 % 2 ^ 16) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0xd3403c00 c10 (fetch_at code 9 0xd3403c00 refl p9) refl (does_d3403c00 rights c9) (
+    let some_ : 0 < modulo b 16 = not_zero_of _ _ amount taken in
+    let less : x c6 2 % 2 ^ 64 ≡ 16 - modulo b 16 = omega only (amount, few) in
+    let k = modulo b 16 in
+    let whole = joined 16 (to_bits u16 a) k omega a_small some_ few in
+    arrived (record {
+      in_x0 = fold_16 _ _ (ap₂ (λ m i. bit_or (shift_lsr 64 m i % 2 ^ 64 % 2 ^ 64) (shift_lsl 64 m (x c6 2 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) % 2 ^ 16) hx amount ∙ ap (λ j. bit_or (shift_lsr 64 (to_bits u16 a) k % 2 ^ 64 % 2 ^ 64) (shift_lsl 64 (to_bits u16 a) j % 2 ^ 64 % 2 ^ 64) % 2 ^ 16) less ∙ ap (λ m. m % 2 ^ 16) (bit_or_comm _ _) ∙ whole ∙ sym (right_bits u16 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p10;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))))))))
+
+pub rotate_left_u32 : (right : IntTy) → Correct S.rotate_left u32 right [ 0xd3407c00, 0xd28003e9, 0x8a090021, 0xd2800409, 0xcb010122, 0xd28003e9, 0x8a090042, 0x1ac22c00 ]
+rotate_left_u32 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3407c00 c1 (fetch_at code 0 0xd3407c00 refl p0) refl (does_d3407c00 rights cpu) (
+    let c2 = put 9 (31) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28003e9 c2 (fetch_at code 1 0xd28003e9 refl p1) refl (does_d28003e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 9 (32) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xd2800409 c4 (fetch_at code 3 0xd2800409 refl p3) refl (does_d2800409 rights c3) (
+    let c5 = put 2 (x c4 9 % 2 ^ 64 + (2 ^ 64 - x c4 1 % 2 ^ 64)) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xcb010122 c5 (fetch_at code 4 0xcb010122 refl p4) refl (does_cb010122 rights c4) (
+    let c6 = put 9 (31) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xd28003e9 c6 (fetch_at code 5 0xd28003e9 refl p5) refl (does_d28003e9 rights c5) (
+    let c7 = put 2 (bit_and (x c6 2 % 2 ^ 64) (x c6 9 % 2 ^ 64)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x8a090042 c7 (fetch_at code 6 0x8a090042 refl p6) refl (does_8a090042 rights c6) (
+    let c8 = put 0 (shift_ror 32 (x c7 0 % 2 ^ 32) (x c7 2 % 2 ^ 32)) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0x1ac22c00 c8 (fetch_at code 7 0x1ac22c00 refl p7) refl (does_1ac22c00 rights c7) (
+    let few : modulo b 32 < 32 = modulo-lt 32 omega b in
+    let a_small : (to_bits u32 a) < 2 ^ 32 = to_bits-lt u32 a in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 32 = masked_amount_32 _ b (amount_32 right (x cpu 1) b held_b) in
+    let hx : x c3 0 % 2 ^ 64 ≡ (to_bits u32 a) = omega only held_a in
+    let less : x c5 2 % 2 ^ 64 ≡ 32 - modulo b 32 = omega only (amount, few) in
+    let back : x c7 2 % 2 ^ 64 ≡ (32 - modulo b 32) % 32 = omega (bit_and-two-pow-sub-one 5 (x c5 2 % 2 ^ 64), less) in
+    let k_few : ((32 - modulo b 32) % 32) < 32 = omega in
+    let hk : x c7 2 % 2 ^ 32 ≡ ((32 - modulo b 32) % 32) = omega only (back, k_few) in
+    let hn : x c3 0 % 2 ^ 32 ≡ (to_bits u32 a) = omega only (hx, a_small) in
+    let small = turned-lt 32 (to_bits u32 a) ((32 - modulo b 32) % 32) a_small (omega only k_few) in
+    let whole : turned 32 (to_bits u32 a) ((32 - modulo b 32) % 32) % 2 ^ 64 ≡ turned 32 (to_bits u32 a) ((32 - modulo b 32) % 32) = omega only small in
+    arrived (record {
+      in_x0 = ap₂ (λ m j. shift_ror 32 m j % 2 ^ 64) hn hk ∙ ap (λ m. m % 2 ^ 64) (ror_turns 32 (to_bits u32 a) ((32 - modulo b 32) % 32) a_small k_few) ∙ whole ∙ sym (left_bits u32 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))
+
+pub rotate_right_u32 : (right : IntTy) → Correct S.rotate_right u32 right [ 0xd3407c00, 0xd28003e9, 0x8a090021, 0x1ac12c00 ]
+rotate_right_u32 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3407c00 c1 (fetch_at code 0 0xd3407c00 refl p0) refl (does_d3407c00 rights cpu) (
+    let c2 = put 9 (31) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28003e9 c2 (fetch_at code 1 0xd28003e9 refl p1) refl (does_d28003e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_ror 32 (x c3 0 % 2 ^ 32) (x c3 1 % 2 ^ 32)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x1ac12c00 c4 (fetch_at code 3 0x1ac12c00 refl p3) refl (does_1ac12c00 rights c3) (
+    let few : modulo b 32 < 32 = modulo-lt 32 omega b in
+    let a_small : (to_bits u32 a) < 2 ^ 32 = to_bits-lt u32 a in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 32 = masked_amount_32 _ b (amount_32 right (x cpu 1) b held_b) in
+    let hx : x c3 0 % 2 ^ 64 ≡ (to_bits u32 a) = omega only held_a in
+    let k_few = few in
+    let hk : x c3 1 % 2 ^ 32 ≡ (modulo b 32) = omega only (amount, k_few) in
+    let hn : x c3 0 % 2 ^ 32 ≡ (to_bits u32 a) = omega only (hx, a_small) in
+    let small = turned-lt 32 (to_bits u32 a) (modulo b 32) a_small (omega only k_few) in
+    let whole : turned 32 (to_bits u32 a) (modulo b 32) % 2 ^ 64 ≡ turned 32 (to_bits u32 a) (modulo b 32) = omega only small in
+    arrived (record {
+      in_x0 = ap₂ (λ m j. shift_ror 32 m j % 2 ^ 64) hn hk ∙ ap (λ m. m % 2 ^ 64) (ror_turns 32 (to_bits u32 a) (modulo b 32) a_small k_few) ∙ whole ∙ sym (right_bits u32 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p4;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))
+
+pub rotate_left_u64 : (right : IntTy) → Correct S.rotate_left u64 right [ 0xd28007e9, 0x8a090021, 0xd2800809, 0xcb010122, 0xd28007e9, 0x8a090042, 0x9ac22c00 ]
+rotate_left_u64 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (63) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd28007e9 c1 (fetch_at code 0 0xd28007e9 refl p0) refl (does_d28007e9 rights cpu) (
+    let c2 = put 1 (bit_and (x c1 1 % 2 ^ 64) (x c1 9 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x8a090021 c2 (fetch_at code 1 0x8a090021 refl p1) refl (does_8a090021 rights c1) (
+    let c3 = put 9 (64) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xd2800809 c3 (fetch_at code 2 0xd2800809 refl p2) refl (does_d2800809 rights c2) (
+    let c4 = put 2 (x c3 9 % 2 ^ 64 + (2 ^ 64 - x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xcb010122 c4 (fetch_at code 3 0xcb010122 refl p3) refl (does_cb010122 rights c3) (
+    let c5 = put 9 (63) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd28007e9 c5 (fetch_at code 4 0xd28007e9 refl p4) refl (does_d28007e9 rights c4) (
+    let c6 = put 2 (bit_and (x c5 2 % 2 ^ 64) (x c5 9 % 2 ^ 64)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x8a090042 c6 (fetch_at code 5 0x8a090042 refl p5) refl (does_8a090042 rights c5) (
+    let c7 = put 0 (shift_ror 64 (x c6 0 % 2 ^ 64) (x c6 2 % 2 ^ 64)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x9ac22c00 c7 (fetch_at code 6 0x9ac22c00 refl p6) refl (does_9ac22c00 rights c6) (
+    let few : modulo b 64 < 64 = modulo-lt 64 omega b in
+    let a_small : (to_bits u64 a) < 2 ^ 64 = to_bits-lt u64 a in
+    let amount : x c2 1 % 2 ^ 64 ≡ modulo b 64 = masked_amount_64 _ b (amount_64 right (x cpu 1) b held_b) in
+    let hx : x c2 0 % 2 ^ 64 ≡ (to_bits u64 a) = omega only held_a in
+    let less : x c4 2 % 2 ^ 64 ≡ 64 - modulo b 64 = omega only (amount, few) in
+    let back : x c6 2 % 2 ^ 64 ≡ (64 - modulo b 64) % 64 = omega (bit_and-two-pow-sub-one 6 (x c4 2 % 2 ^ 64), less) in
+    let k_few : ((64 - modulo b 64) % 64) < 64 = omega in
+    let hk : x c6 2 % 2 ^ 64 ≡ ((64 - modulo b 64) % 64) = omega only (back, k_few) in
+    let hn : x c2 0 % 2 ^ 64 ≡ (to_bits u64 a) = omega only (hx, a_small) in
+    let small = turned-lt 64 (to_bits u64 a) ((64 - modulo b 64) % 64) a_small (omega only k_few) in
+    let whole : turned 64 (to_bits u64 a) ((64 - modulo b 64) % 64) % 2 ^ 64 ≡ turned 64 (to_bits u64 a) ((64 - modulo b 64) % 64) = omega only small in
+    arrived (record {
+      in_x0 = ap₂ (λ m j. shift_ror 64 m j % 2 ^ 64) hn hk ∙ ap (λ m. m % 2 ^ 64) (ror_turns 64 (to_bits u64 a) ((64 - modulo b 64) % 64) a_small k_few) ∙ whole ∙ sym (left_bits u64 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p7;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))))
+
+pub rotate_right_u64 : (right : IntTy) → Correct S.rotate_right u64 right [ 0xd28007e9, 0x8a090021, 0x9ac12c00 ]
+rotate_right_u64 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (63) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd28007e9 c1 (fetch_at code 0 0xd28007e9 refl p0) refl (does_d28007e9 rights cpu) (
+    let c2 = put 1 (bit_and (x c1 1 % 2 ^ 64) (x c1 9 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x8a090021 c2 (fetch_at code 1 0x8a090021 refl p1) refl (does_8a090021 rights c1) (
+    let c3 = put 0 (shift_ror 64 (x c2 0 % 2 ^ 64) (x c2 1 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9ac12c00 c3 (fetch_at code 2 0x9ac12c00 refl p2) refl (does_9ac12c00 rights c2) (
+    let few : modulo b 64 < 64 = modulo-lt 64 omega b in
+    let a_small : (to_bits u64 a) < 2 ^ 64 = to_bits-lt u64 a in
+    let amount : x c2 1 % 2 ^ 64 ≡ modulo b 64 = masked_amount_64 _ b (amount_64 right (x cpu 1) b held_b) in
+    let hx : x c2 0 % 2 ^ 64 ≡ (to_bits u64 a) = omega only held_a in
+    let k_few = few in
+    let hk : x c2 1 % 2 ^ 64 ≡ (modulo b 64) = omega only (amount, k_few) in
+    let hn : x c2 0 % 2 ^ 64 ≡ (to_bits u64 a) = omega only (hx, a_small) in
+    let small = turned-lt 64 (to_bits u64 a) (modulo b 64) a_small (omega only k_few) in
+    let whole : turned 64 (to_bits u64 a) (modulo b 64) % 2 ^ 64 ≡ turned 64 (to_bits u64 a) (modulo b 64) = omega only small in
+    arrived (record {
+      in_x0 = ap₂ (λ m j. shift_ror 64 m j % 2 ^ 64) hn hk ∙ ap (λ m. m % 2 ^ 64) (ror_turns 64 (to_bits u64 a) (modulo b 64) a_small k_few) ∙ whole ∙ sym (right_bits u64 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub rotate_left_i8 : (right : IntTy) → Correct S.rotate_left i8 right [ 0xd3401c00, 0xd28000e9, 0x8a090021, 0xd2800109, 0xcb010122, 0xd28000e9, 0x8a090042, 0xb4000081, 0x9ac12003, 0x9ac22404, 0xaa040060, 0xd3401c00 ]
+rotate_left_i8 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 8) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3401c00 c1 (fetch_at code 0 0xd3401c00 refl p0) refl (does_d3401c00 rights cpu) (
+    let c2 = put 9 (7) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28000e9 c2 (fetch_at code 1 0xd28000e9 refl p1) refl (does_d28000e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 9 (8) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xd2800109 c4 (fetch_at code 3 0xd2800109 refl p3) refl (does_d2800109 rights c3) (
+    let c5 = put 2 (x c4 9 % 2 ^ 64 + (2 ^ 64 - x c4 1 % 2 ^ 64)) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xcb010122 c5 (fetch_at code 4 0xcb010122 refl p4) refl (does_cb010122 rights c4) (
+    let c6 = put 9 (7) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xd28000e9 c6 (fetch_at code 5 0xd28000e9 refl p5) refl (does_d28000e9 rights c5) (
+    let c7 = put 2 (bit_and (x c6 2 % 2 ^ 64) (x c6 9 % 2 ^ 64)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x8a090042 c7 (fetch_at code 6 0x8a090042 refl p6) refl (does_8a090042 rights c6) (
+    let few : modulo b 8 < 8 = modulo-lt 8 omega b in
+    let a_small : (to_bits i8 a) < 2 ^ 8 = to_bits-lt i8 a in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 8 = masked_amount_8 _ b (amount_8 right (x cpu 1) b held_b) in
+    let hx : x c3 0 % 2 ^ 64 ≡ (to_bits i8 a) = omega only held_a in
+    let less : x c5 2 % 2 ^ 64 ≡ 8 - modulo b 8 = omega only (amount, few) in
+    let back : x c7 2 % 2 ^ 64 ≡ (8 - modulo b 8) % 8 = omega (bit_and-two-pow-sub-one 3 (x c5 2 % 2 ^ 64), less) in
+    by_cases ((eqb (x c7 1 % 2 ^ 64) 0)) (λ taken.
+    let c11 = jump true 4 c7 in
+    let p11 : c11.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 11) = omega only p7 in
+    step 0xb4000081 c11 (fetch_at code 7 0xb4000081 refl p7) refl (does_b4000081 rights c7 ∙ ap (λ t. some (jump t 4 c7)) taken) (
+    let c12 = put 0 (x c11 0 % 2 ^ 8) c11 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p11 in
+    step 0xd3401c00 c12 (fetch_at code 11 0xd3401c00 refl p11) refl (does_d3401c00 rights c11) (
+    let none_ : modulo b 8 ≡ 0 = sym amount ∙ zero_of _ taken in
+    let k0 : ((8 - modulo b 8) % 8) ≡ 0 = omega only none_ in
+    let low : x c3 0 % 2 ^ 8 % 2 ^ 64 ≡ (to_bits i8 a) = omega only (hx, a_small) in
+    arrived (record {
+      in_x0 = low ∙ sym (turned_by_zero 8 (to_bits i8 a) ((8 - modulo b 8) % 8) k0) ∙ sym (left_bits i8 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p12;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))) (λ taken.
+    let c8 = jump false 4 c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xb4000081 c8 (fetch_at code 7 0xb4000081 refl p7) refl (does_b4000081 rights c7 ∙ ap (λ t. some (jump t 4 c7)) taken) (
+    let c9 = put 3 (shift_lsl 64 (x c8 0 % 2 ^ 64) (x c8 1 % 2 ^ 64)) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0x9ac12003 c9 (fetch_at code 8 0x9ac12003 refl p8) refl (does_9ac12003 rights c8) (
+    let c10 = put 4 (shift_lsr 64 (x c9 0 % 2 ^ 64) (x c9 2 % 2 ^ 64)) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0x9ac22404 c10 (fetch_at code 9 0x9ac22404 refl p9) refl (does_9ac22404 rights c9) (
+    let c11 = put 0 (bit_or (x c10 3 % 2 ^ 64) (x c10 4 % 2 ^ 64)) c10 in
+    let p11 : c11.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 11) = omega only p10 in
+    step 0xaa040060 c11 (fetch_at code 10 0xaa040060 refl p10) refl (does_aa040060 rights c10) (
+    let c12 = put 0 (x c11 0 % 2 ^ 8) c11 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p11 in
+    step 0xd3401c00 c12 (fetch_at code 11 0xd3401c00 refl p11) refl (does_d3401c00 rights c11) (
+    let some_ : 0 < modulo b 8 = not_zero_of _ _ amount taken in
+    let k = ((8 - modulo b 8) % 8) in
+    let k_is : k ≡ 8 - modulo b 8 = omega only (some_, few) in
+    let up : modulo b 8 ≡ 8 - k = omega only (k_is, few) in
+    let whole = joined 8 (to_bits i8 a) k omega a_small (omega only (k_is, few)) (omega only (k_is, some_)) in
+    arrived (record {
+      in_x0 = fold_8 _ _ (ap₂ (λ m i. bit_or (shift_lsl 64 m i % 2 ^ 64 % 2 ^ 64) (shift_lsr 64 m (x c7 2 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) % 2 ^ 8) hx (amount ∙ up) ∙ ap (λ j. bit_or (shift_lsl 64 (to_bits i8 a) (8 - k) % 2 ^ 64 % 2 ^ 64) (shift_lsr 64 (to_bits i8 a) j % 2 ^ 64 % 2 ^ 64) % 2 ^ 8) back ∙ whole ∙ sym (left_bits i8 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p12;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))))))))))
+
+pub rotate_right_i8 : (right : IntTy) → Correct S.rotate_right i8 right [ 0xd3401c00, 0xd28000e9, 0x8a090021, 0xb40000c1, 0xd2800109, 0xcb010122, 0x9ac12403, 0x9ac22004, 0xaa040060, 0xd3401c00 ]
+rotate_right_i8 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 8) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3401c00 c1 (fetch_at code 0 0xd3401c00 refl p0) refl (does_d3401c00 rights cpu) (
+    let c2 = put 9 (7) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28000e9 c2 (fetch_at code 1 0xd28000e9 refl p1) refl (does_d28000e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let few : modulo b 8 < 8 = modulo-lt 8 omega b in
+    let a_small : (to_bits i8 a) < 2 ^ 8 = to_bits-lt i8 a in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 8 = masked_amount_8 _ b (amount_8 right (x cpu 1) b held_b) in
+    let hx : x c3 0 % 2 ^ 64 ≡ (to_bits i8 a) = omega only held_a in
+    by_cases ((eqb (x c3 1 % 2 ^ 64) 0)) (λ taken.
+    let c9 = jump true 6 c3 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p3 in
+    step 0xb40000c1 c9 (fetch_at code 3 0xb40000c1 refl p3) refl (does_b40000c1 rights c3 ∙ ap (λ t. some (jump t 6 c3)) taken) (
+    let c10 = put 0 (x c9 0 % 2 ^ 8) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0xd3401c00 c10 (fetch_at code 9 0xd3401c00 refl p9) refl (does_d3401c00 rights c9) (
+    let none_ : modulo b 8 ≡ 0 = sym amount ∙ zero_of _ taken in
+    let k0 = none_ in
+    let low : x c3 0 % 2 ^ 8 % 2 ^ 64 ≡ (to_bits i8 a) = omega only (hx, a_small) in
+    arrived (record {
+      in_x0 = low ∙ sym (turned_by_zero 8 (to_bits i8 a) (modulo b 8) k0) ∙ sym (right_bits i8 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p10;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))) (λ taken.
+    let c4 = jump false 6 c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xb40000c1 c4 (fetch_at code 3 0xb40000c1 refl p3) refl (does_b40000c1 rights c3 ∙ ap (λ t. some (jump t 6 c3)) taken) (
+    let c5 = put 9 (8) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd2800109 c5 (fetch_at code 4 0xd2800109 refl p4) refl (does_d2800109 rights c4) (
+    let c6 = put 2 (x c5 9 % 2 ^ 64 + (2 ^ 64 - x c5 1 % 2 ^ 64)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xcb010122 c6 (fetch_at code 5 0xcb010122 refl p5) refl (does_cb010122 rights c5) (
+    let c7 = put 3 (shift_lsr 64 (x c6 0 % 2 ^ 64) (x c6 1 % 2 ^ 64)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x9ac12403 c7 (fetch_at code 6 0x9ac12403 refl p6) refl (does_9ac12403 rights c6) (
+    let c8 = put 4 (shift_lsl 64 (x c7 0 % 2 ^ 64) (x c7 2 % 2 ^ 64)) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0x9ac22004 c8 (fetch_at code 7 0x9ac22004 refl p7) refl (does_9ac22004 rights c7) (
+    let c9 = put 0 (bit_or (x c8 3 % 2 ^ 64) (x c8 4 % 2 ^ 64)) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0xaa040060 c9 (fetch_at code 8 0xaa040060 refl p8) refl (does_aa040060 rights c8) (
+    let c10 = put 0 (x c9 0 % 2 ^ 8) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0xd3401c00 c10 (fetch_at code 9 0xd3401c00 refl p9) refl (does_d3401c00 rights c9) (
+    let some_ : 0 < modulo b 8 = not_zero_of _ _ amount taken in
+    let less : x c6 2 % 2 ^ 64 ≡ 8 - modulo b 8 = omega only (amount, few) in
+    let k = modulo b 8 in
+    let whole = joined 8 (to_bits i8 a) k omega a_small some_ few in
+    arrived (record {
+      in_x0 = fold_8 _ _ (ap₂ (λ m i. bit_or (shift_lsr 64 m i % 2 ^ 64 % 2 ^ 64) (shift_lsl 64 m (x c6 2 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) % 2 ^ 8) hx amount ∙ ap (λ j. bit_or (shift_lsr 64 (to_bits i8 a) k % 2 ^ 64 % 2 ^ 64) (shift_lsl 64 (to_bits i8 a) j % 2 ^ 64 % 2 ^ 64) % 2 ^ 8) less ∙ ap (λ m. m % 2 ^ 8) (bit_or_comm _ _) ∙ whole ∙ sym (right_bits i8 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p10;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))))))))
+
+pub rotate_left_i16 : (right : IntTy) → Correct S.rotate_left i16 right [ 0xd3403c00, 0xd28001e9, 0x8a090021, 0xd2800209, 0xcb010122, 0xd28001e9, 0x8a090042, 0xb4000081, 0x9ac12003, 0x9ac22404, 0xaa040060, 0xd3403c00 ]
+rotate_left_i16 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 16) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3403c00 c1 (fetch_at code 0 0xd3403c00 refl p0) refl (does_d3403c00 rights cpu) (
+    let c2 = put 9 (15) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28001e9 c2 (fetch_at code 1 0xd28001e9 refl p1) refl (does_d28001e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 9 (16) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xd2800209 c4 (fetch_at code 3 0xd2800209 refl p3) refl (does_d2800209 rights c3) (
+    let c5 = put 2 (x c4 9 % 2 ^ 64 + (2 ^ 64 - x c4 1 % 2 ^ 64)) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xcb010122 c5 (fetch_at code 4 0xcb010122 refl p4) refl (does_cb010122 rights c4) (
+    let c6 = put 9 (15) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xd28001e9 c6 (fetch_at code 5 0xd28001e9 refl p5) refl (does_d28001e9 rights c5) (
+    let c7 = put 2 (bit_and (x c6 2 % 2 ^ 64) (x c6 9 % 2 ^ 64)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x8a090042 c7 (fetch_at code 6 0x8a090042 refl p6) refl (does_8a090042 rights c6) (
+    let few : modulo b 16 < 16 = modulo-lt 16 omega b in
+    let a_small : (to_bits i16 a) < 2 ^ 16 = to_bits-lt i16 a in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 16 = masked_amount_16 _ b (amount_16 right (x cpu 1) b held_b) in
+    let hx : x c3 0 % 2 ^ 64 ≡ (to_bits i16 a) = omega only held_a in
+    let less : x c5 2 % 2 ^ 64 ≡ 16 - modulo b 16 = omega only (amount, few) in
+    let back : x c7 2 % 2 ^ 64 ≡ (16 - modulo b 16) % 16 = omega (bit_and-two-pow-sub-one 4 (x c5 2 % 2 ^ 64), less) in
+    by_cases ((eqb (x c7 1 % 2 ^ 64) 0)) (λ taken.
+    let c11 = jump true 4 c7 in
+    let p11 : c11.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 11) = omega only p7 in
+    step 0xb4000081 c11 (fetch_at code 7 0xb4000081 refl p7) refl (does_b4000081 rights c7 ∙ ap (λ t. some (jump t 4 c7)) taken) (
+    let c12 = put 0 (x c11 0 % 2 ^ 16) c11 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p11 in
+    step 0xd3403c00 c12 (fetch_at code 11 0xd3403c00 refl p11) refl (does_d3403c00 rights c11) (
+    let none_ : modulo b 16 ≡ 0 = sym amount ∙ zero_of _ taken in
+    let k0 : ((16 - modulo b 16) % 16) ≡ 0 = omega only none_ in
+    let low : x c3 0 % 2 ^ 16 % 2 ^ 64 ≡ (to_bits i16 a) = omega only (hx, a_small) in
+    arrived (record {
+      in_x0 = low ∙ sym (turned_by_zero 16 (to_bits i16 a) ((16 - modulo b 16) % 16) k0) ∙ sym (left_bits i16 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p12;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))) (λ taken.
+    let c8 = jump false 4 c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0xb4000081 c8 (fetch_at code 7 0xb4000081 refl p7) refl (does_b4000081 rights c7 ∙ ap (λ t. some (jump t 4 c7)) taken) (
+    let c9 = put 3 (shift_lsl 64 (x c8 0 % 2 ^ 64) (x c8 1 % 2 ^ 64)) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0x9ac12003 c9 (fetch_at code 8 0x9ac12003 refl p8) refl (does_9ac12003 rights c8) (
+    let c10 = put 4 (shift_lsr 64 (x c9 0 % 2 ^ 64) (x c9 2 % 2 ^ 64)) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0x9ac22404 c10 (fetch_at code 9 0x9ac22404 refl p9) refl (does_9ac22404 rights c9) (
+    let c11 = put 0 (bit_or (x c10 3 % 2 ^ 64) (x c10 4 % 2 ^ 64)) c10 in
+    let p11 : c11.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 11) = omega only p10 in
+    step 0xaa040060 c11 (fetch_at code 10 0xaa040060 refl p10) refl (does_aa040060 rights c10) (
+    let c12 = put 0 (x c11 0 % 2 ^ 16) c11 in
+    let p12 : c12.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 12) = omega only p11 in
+    step 0xd3403c00 c12 (fetch_at code 11 0xd3403c00 refl p11) refl (does_d3403c00 rights c11) (
+    let some_ : 0 < modulo b 16 = not_zero_of _ _ amount taken in
+    let k = ((16 - modulo b 16) % 16) in
+    let k_is : k ≡ 16 - modulo b 16 = omega only (some_, few) in
+    let up : modulo b 16 ≡ 16 - k = omega only (k_is, few) in
+    let whole = joined 16 (to_bits i16 a) k omega a_small (omega only (k_is, few)) (omega only (k_is, some_)) in
+    arrived (record {
+      in_x0 = fold_16 _ _ (ap₂ (λ m i. bit_or (shift_lsl 64 m i % 2 ^ 64 % 2 ^ 64) (shift_lsr 64 m (x c7 2 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) % 2 ^ 16) hx (amount ∙ up) ∙ ap (λ j. bit_or (shift_lsl 64 (to_bits i16 a) (16 - k) % 2 ^ 64 % 2 ^ 64) (shift_lsr 64 (to_bits i16 a) j % 2 ^ 64 % 2 ^ 64) % 2 ^ 16) back ∙ whole ∙ sym (left_bits i16 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p12;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))))))))))
+
+pub rotate_right_i16 : (right : IntTy) → Correct S.rotate_right i16 right [ 0xd3403c00, 0xd28001e9, 0x8a090021, 0xb40000c1, 0xd2800209, 0xcb010122, 0x9ac12403, 0x9ac22004, 0xaa040060, 0xd3403c00 ]
+rotate_right_i16 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 16) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3403c00 c1 (fetch_at code 0 0xd3403c00 refl p0) refl (does_d3403c00 rights cpu) (
+    let c2 = put 9 (15) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28001e9 c2 (fetch_at code 1 0xd28001e9 refl p1) refl (does_d28001e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let few : modulo b 16 < 16 = modulo-lt 16 omega b in
+    let a_small : (to_bits i16 a) < 2 ^ 16 = to_bits-lt i16 a in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 16 = masked_amount_16 _ b (amount_16 right (x cpu 1) b held_b) in
+    let hx : x c3 0 % 2 ^ 64 ≡ (to_bits i16 a) = omega only held_a in
+    by_cases ((eqb (x c3 1 % 2 ^ 64) 0)) (λ taken.
+    let c9 = jump true 6 c3 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p3 in
+    step 0xb40000c1 c9 (fetch_at code 3 0xb40000c1 refl p3) refl (does_b40000c1 rights c3 ∙ ap (λ t. some (jump t 6 c3)) taken) (
+    let c10 = put 0 (x c9 0 % 2 ^ 16) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0xd3403c00 c10 (fetch_at code 9 0xd3403c00 refl p9) refl (does_d3403c00 rights c9) (
+    let none_ : modulo b 16 ≡ 0 = sym amount ∙ zero_of _ taken in
+    let k0 = none_ in
+    let low : x c3 0 % 2 ^ 16 % 2 ^ 64 ≡ (to_bits i16 a) = omega only (hx, a_small) in
+    arrived (record {
+      in_x0 = low ∙ sym (turned_by_zero 16 (to_bits i16 a) (modulo b 16) k0) ∙ sym (right_bits i16 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p10;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))) (λ taken.
+    let c4 = jump false 6 c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xb40000c1 c4 (fetch_at code 3 0xb40000c1 refl p3) refl (does_b40000c1 rights c3 ∙ ap (λ t. some (jump t 6 c3)) taken) (
+    let c5 = put 9 (16) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd2800209 c5 (fetch_at code 4 0xd2800209 refl p4) refl (does_d2800209 rights c4) (
+    let c6 = put 2 (x c5 9 % 2 ^ 64 + (2 ^ 64 - x c5 1 % 2 ^ 64)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xcb010122 c6 (fetch_at code 5 0xcb010122 refl p5) refl (does_cb010122 rights c5) (
+    let c7 = put 3 (shift_lsr 64 (x c6 0 % 2 ^ 64) (x c6 1 % 2 ^ 64)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x9ac12403 c7 (fetch_at code 6 0x9ac12403 refl p6) refl (does_9ac12403 rights c6) (
+    let c8 = put 4 (shift_lsl 64 (x c7 0 % 2 ^ 64) (x c7 2 % 2 ^ 64)) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0x9ac22004 c8 (fetch_at code 7 0x9ac22004 refl p7) refl (does_9ac22004 rights c7) (
+    let c9 = put 0 (bit_or (x c8 3 % 2 ^ 64) (x c8 4 % 2 ^ 64)) c8 in
+    let p9 : c9.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 9) = omega only p8 in
+    step 0xaa040060 c9 (fetch_at code 8 0xaa040060 refl p8) refl (does_aa040060 rights c8) (
+    let c10 = put 0 (x c9 0 % 2 ^ 16) c9 in
+    let p10 : c10.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 10) = omega only p9 in
+    step 0xd3403c00 c10 (fetch_at code 9 0xd3403c00 refl p9) refl (does_d3403c00 rights c9) (
+    let some_ : 0 < modulo b 16 = not_zero_of _ _ amount taken in
+    let less : x c6 2 % 2 ^ 64 ≡ 16 - modulo b 16 = omega only (amount, few) in
+    let k = modulo b 16 in
+    let whole = joined 16 (to_bits i16 a) k omega a_small some_ few in
+    arrived (record {
+      in_x0 = fold_16 _ _ (ap₂ (λ m i. bit_or (shift_lsr 64 m i % 2 ^ 64 % 2 ^ 64) (shift_lsl 64 m (x c6 2 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) % 2 ^ 16) hx amount ∙ ap (λ j. bit_or (shift_lsr 64 (to_bits i16 a) k % 2 ^ 64 % 2 ^ 64) (shift_lsl 64 (to_bits i16 a) j % 2 ^ 64 % 2 ^ 64) % 2 ^ 16) less ∙ ap (λ m. m % 2 ^ 16) (bit_or_comm _ _) ∙ whole ∙ sym (right_bits i16 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p10;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))))))))
+
+pub rotate_left_i32 : (right : IntTy) → Correct S.rotate_left i32 right [ 0xd3407c00, 0xd28003e9, 0x8a090021, 0xd2800409, 0xcb010122, 0xd28003e9, 0x8a090042, 0x1ac22c00 ]
+rotate_left_i32 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3407c00 c1 (fetch_at code 0 0xd3407c00 refl p0) refl (does_d3407c00 rights cpu) (
+    let c2 = put 9 (31) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28003e9 c2 (fetch_at code 1 0xd28003e9 refl p1) refl (does_d28003e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 9 (32) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xd2800409 c4 (fetch_at code 3 0xd2800409 refl p3) refl (does_d2800409 rights c3) (
+    let c5 = put 2 (x c4 9 % 2 ^ 64 + (2 ^ 64 - x c4 1 % 2 ^ 64)) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xcb010122 c5 (fetch_at code 4 0xcb010122 refl p4) refl (does_cb010122 rights c4) (
+    let c6 = put 9 (31) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0xd28003e9 c6 (fetch_at code 5 0xd28003e9 refl p5) refl (does_d28003e9 rights c5) (
+    let c7 = put 2 (bit_and (x c6 2 % 2 ^ 64) (x c6 9 % 2 ^ 64)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x8a090042 c7 (fetch_at code 6 0x8a090042 refl p6) refl (does_8a090042 rights c6) (
+    let c8 = put 0 (shift_ror 32 (x c7 0 % 2 ^ 32) (x c7 2 % 2 ^ 32)) c7 in
+    let p8 : c8.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 8) = omega only p7 in
+    step 0x1ac22c00 c8 (fetch_at code 7 0x1ac22c00 refl p7) refl (does_1ac22c00 rights c7) (
+    let few : modulo b 32 < 32 = modulo-lt 32 omega b in
+    let a_small : (to_bits i32 a) < 2 ^ 32 = to_bits-lt i32 a in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 32 = masked_amount_32 _ b (amount_32 right (x cpu 1) b held_b) in
+    let hx : x c3 0 % 2 ^ 64 ≡ (to_bits i32 a) = omega only held_a in
+    let less : x c5 2 % 2 ^ 64 ≡ 32 - modulo b 32 = omega only (amount, few) in
+    let back : x c7 2 % 2 ^ 64 ≡ (32 - modulo b 32) % 32 = omega (bit_and-two-pow-sub-one 5 (x c5 2 % 2 ^ 64), less) in
+    let k_few : ((32 - modulo b 32) % 32) < 32 = omega in
+    let hk : x c7 2 % 2 ^ 32 ≡ ((32 - modulo b 32) % 32) = omega only (back, k_few) in
+    let hn : x c3 0 % 2 ^ 32 ≡ (to_bits i32 a) = omega only (hx, a_small) in
+    let small = turned-lt 32 (to_bits i32 a) ((32 - modulo b 32) % 32) a_small (omega only k_few) in
+    let whole : turned 32 (to_bits i32 a) ((32 - modulo b 32) % 32) % 2 ^ 64 ≡ turned 32 (to_bits i32 a) ((32 - modulo b 32) % 32) = omega only small in
+    arrived (record {
+      in_x0 = ap₂ (λ m j. shift_ror 32 m j % 2 ^ 64) hn hk ∙ ap (λ m. m % 2 ^ 64) (ror_turns 32 (to_bits i32 a) ((32 - modulo b 32) % 32) a_small k_few) ∙ whole ∙ sym (left_bits i32 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p8;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))))))
+
+pub rotate_right_i32 : (right : IntTy) → Correct S.rotate_right i32 right [ 0xd3407c00, 0xd28003e9, 0x8a090021, 0x1ac12c00 ]
+rotate_right_i32 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3407c00 c1 (fetch_at code 0 0xd3407c00 refl p0) refl (does_d3407c00 rights cpu) (
+    let c2 = put 9 (31) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28003e9 c2 (fetch_at code 1 0xd28003e9 refl p1) refl (does_d28003e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_ror 32 (x c3 0 % 2 ^ 32) (x c3 1 % 2 ^ 32)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x1ac12c00 c4 (fetch_at code 3 0x1ac12c00 refl p3) refl (does_1ac12c00 rights c3) (
+    let few : modulo b 32 < 32 = modulo-lt 32 omega b in
+    let a_small : (to_bits i32 a) < 2 ^ 32 = to_bits-lt i32 a in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 32 = masked_amount_32 _ b (amount_32 right (x cpu 1) b held_b) in
+    let hx : x c3 0 % 2 ^ 64 ≡ (to_bits i32 a) = omega only held_a in
+    let k_few = few in
+    let hk : x c3 1 % 2 ^ 32 ≡ (modulo b 32) = omega only (amount, k_few) in
+    let hn : x c3 0 % 2 ^ 32 ≡ (to_bits i32 a) = omega only (hx, a_small) in
+    let small = turned-lt 32 (to_bits i32 a) (modulo b 32) a_small (omega only k_few) in
+    let whole : turned 32 (to_bits i32 a) (modulo b 32) % 2 ^ 64 ≡ turned 32 (to_bits i32 a) (modulo b 32) = omega only small in
+    arrived (record {
+      in_x0 = ap₂ (λ m j. shift_ror 32 m j % 2 ^ 64) hn hk ∙ ap (λ m. m % 2 ^ 64) (ror_turns 32 (to_bits i32 a) (modulo b 32) a_small k_few) ∙ whole ∙ sym (right_bits i32 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p4;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    })))))
+
+pub rotate_left_i64 : (right : IntTy) → Correct S.rotate_left i64 right [ 0xd28007e9, 0x8a090021, 0xd2800809, 0xcb010122, 0xd28007e9, 0x8a090042, 0x9ac22c00 ]
+rotate_left_i64 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (63) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd28007e9 c1 (fetch_at code 0 0xd28007e9 refl p0) refl (does_d28007e9 rights cpu) (
+    let c2 = put 1 (bit_and (x c1 1 % 2 ^ 64) (x c1 9 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x8a090021 c2 (fetch_at code 1 0x8a090021 refl p1) refl (does_8a090021 rights c1) (
+    let c3 = put 9 (64) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0xd2800809 c3 (fetch_at code 2 0xd2800809 refl p2) refl (does_d2800809 rights c2) (
+    let c4 = put 2 (x c3 9 % 2 ^ 64 + (2 ^ 64 - x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0xcb010122 c4 (fetch_at code 3 0xcb010122 refl p3) refl (does_cb010122 rights c3) (
+    let c5 = put 9 (63) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd28007e9 c5 (fetch_at code 4 0xd28007e9 refl p4) refl (does_d28007e9 rights c4) (
+    let c6 = put 2 (bit_and (x c5 2 % 2 ^ 64) (x c5 9 % 2 ^ 64)) c5 in
+    let p6 : c6.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 6) = omega only p5 in
+    step 0x8a090042 c6 (fetch_at code 5 0x8a090042 refl p5) refl (does_8a090042 rights c5) (
+    let c7 = put 0 (shift_ror 64 (x c6 0 % 2 ^ 64) (x c6 2 % 2 ^ 64)) c6 in
+    let p7 : c7.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 7) = omega only p6 in
+    step 0x9ac22c00 c7 (fetch_at code 6 0x9ac22c00 refl p6) refl (does_9ac22c00 rights c6) (
+    let few : modulo b 64 < 64 = modulo-lt 64 omega b in
+    let a_small : (to_bits i64 a) < 2 ^ 64 = to_bits-lt i64 a in
+    let amount : x c2 1 % 2 ^ 64 ≡ modulo b 64 = masked_amount_64 _ b (amount_64 right (x cpu 1) b held_b) in
+    let hx : x c2 0 % 2 ^ 64 ≡ (to_bits i64 a) = omega only held_a in
+    let less : x c4 2 % 2 ^ 64 ≡ 64 - modulo b 64 = omega only (amount, few) in
+    let back : x c6 2 % 2 ^ 64 ≡ (64 - modulo b 64) % 64 = omega (bit_and-two-pow-sub-one 6 (x c4 2 % 2 ^ 64), less) in
+    let k_few : ((64 - modulo b 64) % 64) < 64 = omega in
+    let hk : x c6 2 % 2 ^ 64 ≡ ((64 - modulo b 64) % 64) = omega only (back, k_few) in
+    let hn : x c2 0 % 2 ^ 64 ≡ (to_bits i64 a) = omega only (hx, a_small) in
+    let small = turned-lt 64 (to_bits i64 a) ((64 - modulo b 64) % 64) a_small (omega only k_few) in
+    let whole : turned 64 (to_bits i64 a) ((64 - modulo b 64) % 64) % 2 ^ 64 ≡ turned 64 (to_bits i64 a) ((64 - modulo b 64) % 64) = omega only small in
+    arrived (record {
+      in_x0 = ap₂ (λ m j. shift_ror 64 m j % 2 ^ 64) hn hk ∙ ap (λ m. m % 2 ^ 64) (ror_turns 64 (to_bits i64 a) ((64 - modulo b 64) % 64) a_small k_few) ∙ whole ∙ sym (left_bits i64 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p7;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))))
+
+pub rotate_right_i64 : (right : IntTy) → Correct S.rotate_right i64 right [ 0xd28007e9, 0x8a090021, 0x9ac12c00 ]
+rotate_right_i64 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (63) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd28007e9 c1 (fetch_at code 0 0xd28007e9 refl p0) refl (does_d28007e9 rights cpu) (
+    let c2 = put 1 (bit_and (x c1 1 % 2 ^ 64) (x c1 9 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x8a090021 c2 (fetch_at code 1 0x8a090021 refl p1) refl (does_8a090021 rights c1) (
+    let c3 = put 0 (shift_ror 64 (x c2 0 % 2 ^ 64) (x c2 1 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9ac12c00 c3 (fetch_at code 2 0x9ac12c00 refl p2) refl (does_9ac12c00 rights c2) (
+    let few : modulo b 64 < 64 = modulo-lt 64 omega b in
+    let a_small : (to_bits i64 a) < 2 ^ 64 = to_bits-lt i64 a in
+    let amount : x c2 1 % 2 ^ 64 ≡ modulo b 64 = masked_amount_64 _ b (amount_64 right (x cpu 1) b held_b) in
+    let hx : x c2 0 % 2 ^ 64 ≡ (to_bits i64 a) = omega only held_a in
+    let k_few = few in
+    let hk : x c2 1 % 2 ^ 64 ≡ (modulo b 64) = omega only (amount, k_few) in
+    let hn : x c2 0 % 2 ^ 64 ≡ (to_bits i64 a) = omega only (hx, a_small) in
+    let small = turned-lt 64 (to_bits i64 a) (modulo b 64) a_small (omega only k_few) in
+    let whole : turned 64 (to_bits i64 a) (modulo b 64) % 2 ^ 64 ≡ turned 64 (to_bits i64 a) (modulo b 64) = omega only small in
+    arrived (record {
+      in_x0 = ap₂ (λ m j. shift_ror 64 m j % 2 ^ 64) hn hk ∙ ap (λ m. m % 2 ^ 64) (ror_turns 64 (to_bits i64 a) (modulo b 64) a_small k_few) ∙ whole ∙ sym (right_bits i64 a b v gives);
+      untouched = λ i other. grind_qf;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))

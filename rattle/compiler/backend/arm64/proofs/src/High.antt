@@ -1,0 +1,185 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The high half of a product, which says whether the product fits.
+
+from Prim.Native.Nat use bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Order use compared, is_eq, reduced, word_of, word_of-lt
+from Arm64Ops.Wide use from_signed-word_of, to_signed-word_of
+from RattleArm64.Words use cond_holds, cs, eq, ge, sbfm_op, smulh_op, umulh_op, add_with_carry
+from RattleIntegers.Integer use floor_div, ltb_ℤ, magnitude, modulo, negative, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers, magnitude-parts, one_part_zero
+from RattleIntegers.Proofs.Modulo use modulo-mul
+from RattleLanguage.Operators use clamp
+from RattleLanguage.Syntax use i64, u64, u8, u16, u32
+from RattleLanguage.Value use fits, max_value, min_value, to_bits
+from native.Bits use bit_xor-div-two-pow, bit_xor-lt-two-pow
+from native.Bool use eqb
+from native.Nat use mul-le-mul
+from std.Bool use Bool, cond, false, false≢true, not, true
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- `asr #63` gives a word of copies of the sign.
+sign_word : (n : ℕ) → n < 2 ^ 64
+    → sbfm_op 64 (n % 2 ^ 64) 63 63 ≡ cond (eqb (n / 2 ^ 63) 0) 0 (2 ^ 64 - 1)
+sign_word n small = go (n / 2 ^ 63) refl omega
+  where
+    all_ones : bit_or 1 (2 ^ 64 - 1 - 1) ≡ 2 ^ 64 - 1
+    all_ones = refl
+    go : (t : ℕ) → n / 2 ^ 63 ≡ t → t < 2
+        → sbfm_op 64 (n % 2 ^ 64) 63 63 ≡ cond (eqb (n / 2 ^ 63) 0) 0 (2 ^ 64 - 1)
+    go zero is few = grind_qf only (is, small)
+    go (suc zero) is few = grind_qf only (is, small, all_ones)
+    go (suc (suc t)) is few = absurd omega
+
+pub high_half : (n : ℤ) (bound : magnitude n ≤ 2 ^ 126)
+    → eqb (word_of (floor_div n (2 ^ 64))) (cond (eqb (word_of n / 2 ^ 63) 0) 0 (2 ^ 64 - 1)) ≡ fits i64 n
+high_half (pos n) bound = grind_qf
+high_half (negsuc n) bound = grind_qf
+
+pub smulh_word : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true
+    → smulh_op (word_of a) (word_of b) ≡ word_of (floor_div (a *ℤ b) (2 ^ 64))
+smulh_word a b ha hb =
+    let ea : word_of a % 2 ^ 64 ≡ word_of a = omega only (word_of-lt a) in
+    let eb : word_of b % 2 ^ 64 ≡ word_of b = omega only (word_of-lt b) in
+    let sa = ap (λ n. RattleArm64.Words.to_signed 64 n) (sym ea) ∙ to_signed-word_of a ha in
+    let sb = ap (λ n. RattleArm64.Words.to_signed 64 n) (sym eb) ∙ to_signed-word_of b hb in
+    ap₂ (λ p q. RattleArm64.Words.from_signed 64 (floor_div (p *ℤ q) (2 ^ 64))) sa sb
+    ∙ from_signed-word_of (floor_div (a *ℤ b) (2 ^ 64))
+
+-- ---- Saturation of unsigned numbers
+pub add_u64 : (a b : ℤ) → fits u64 a ≡ true → fits u64 b ≡ true
+    → cond (cond_holds cs (add_with_carry 64 (word_of a) (word_of b) false).1) (2 ^ 64 - 1)
+        ((word_of a + word_of b) % 2 ^ 64) % 2 ^ 64
+      ≡ to_bits u64 (clamp u64 (a +ℤ b))
+add_u64 (pos a) (pos b) ha hb = grind_qf
+add_u64 (pos a) (negsuc b) ha hb = grind_qf
+add_u64 (negsuc a) b ha hb = grind_qf
+
+pub sub_u8 : (a b : ℤ) → fits u8 a ≡ true → fits u8 b ≡ true
+    → cond (cond_holds cs (compared (word_of a) (word_of b))) ((word_of a + (2 ^ 64 - word_of b)) % 2 ^ 64) 0 % 2 ^ 64
+      ≡ to_bits u8 (clamp u8 (a -ℤ b))
+sub_u8 (pos a) (pos zero) ha hb = grind_qf
+sub_u8 (pos a) (pos (suc b)) ha hb = grind_qf
+sub_u8 (pos a) (negsuc b) ha hb = grind_qf
+sub_u8 (negsuc a) b ha hb = grind_qf
+
+pub sub_u16 : (a b : ℤ) → fits u16 a ≡ true → fits u16 b ≡ true
+    → cond (cond_holds cs (compared (word_of a) (word_of b))) ((word_of a + (2 ^ 64 - word_of b)) % 2 ^ 64) 0 % 2 ^ 64
+      ≡ to_bits u16 (clamp u16 (a -ℤ b))
+sub_u16 (pos a) (pos zero) ha hb = grind_qf
+sub_u16 (pos a) (pos (suc b)) ha hb = grind_qf
+sub_u16 (pos a) (negsuc b) ha hb = grind_qf
+sub_u16 (negsuc a) b ha hb = grind_qf
+
+pub sub_u32 : (a b : ℤ) → fits u32 a ≡ true → fits u32 b ≡ true
+    → cond (cond_holds cs (compared (word_of a) (word_of b))) ((word_of a + (2 ^ 64 - word_of b)) % 2 ^ 64) 0 % 2 ^ 64
+      ≡ to_bits u32 (clamp u32 (a -ℤ b))
+sub_u32 (pos a) (pos zero) ha hb = grind_qf
+sub_u32 (pos a) (pos (suc b)) ha hb = grind_qf
+sub_u32 (pos a) (negsuc b) ha hb = grind_qf
+sub_u32 (negsuc a) b ha hb = grind_qf
+
+pub sub_u64 : (a b : ℤ) → fits u64 a ≡ true → fits u64 b ≡ true
+    → cond (cond_holds cs (compared (word_of a) (word_of b))) ((word_of a + (2 ^ 64 - word_of b)) % 2 ^ 64) 0 % 2 ^ 64
+      ≡ to_bits u64 (clamp u64 (a -ℤ b))
+sub_u64 (pos a) (pos zero) ha hb = grind_qf
+sub_u64 (pos a) (pos (suc b)) ha hb = grind_qf
+sub_u64 (pos a) (negsuc b) ha hb = grind_qf
+sub_u64 (negsuc a) b ha hb = grind_qf
+
+product_lt : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → a * b < 2 ^ 128
+product_lt a b ha hb = grind only (ha, hb)
+
+saturates : (p : ℕ) → p < 2 ^ 128
+    → cond (cond_holds eq (compared (p / 2 ^ 64 % 2 ^ 64 % 2 ^ 64) 0)) (p % 2 ^ 64) (2 ^ 64 - 1) % 2 ^ 64
+      ≡ to_bits u64 (clamp u64 (pos p))
+saturates p small = grind_qf
+
+pub mul_u64 : (a b : ℤ) → fits u64 a ≡ true → fits u64 b ≡ true
+    → cond (cond_holds eq (compared (umulh_op (word_of a) (word_of b) % 2 ^ 64 % 2 ^ 64) 0))
+        (word_of a * word_of b % 2 ^ 64) (2 ^ 64 - 1) % 2 ^ 64
+      ≡ to_bits u64 (clamp u64 (a *ℤ b))
+mul_u64 (pos a) (pos b) ha hb =
+    let small_a : a < 2 ^ 64 = grind_qf only ha in
+    let small_b : b < 2 ^ 64 = grind_qf only hb in
+    let ea : a % 2 ^ 64 ≡ a = omega only small_a in
+    let eb : b % 2 ^ 64 ≡ b = omega only small_b in
+    rw (ea, eb, ea, eb) (saturates (a * b) (product_lt a b small_a small_b))
+mul_u64 (pos a) (negsuc b) ha hb = absurd (false≢true (grind_qf only hb))
+mul_u64 (negsuc a) b ha hb = absurd (false≢true (grind_qf only ha))
+
+-- ---- Saturation of signed products
+magnitude-mul : (a b : ℤ) → magnitude (a *ℤ b) ≡ magnitude a * magnitude b
+magnitude-mul a b = grind (magnitude-parts, integers, one_part_zero)
+
+magnitude_bound : (a : ℤ) → fits i64 a ≡ true → magnitude a ≤ 2 ^ 63
+magnitude_bound (pos a) fit = grind_qf
+magnitude_bound (negsuc a) fit = grind_qf
+
+pub product_bound : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true → magnitude (a *ℤ b) ≤ 2 ^ 126
+product_bound a b ha hb =
+    rw (magnitude-mul a b) (mul-le-mul (magnitude_bound a ha) (magnitude_bound b hb))
+
+pub mul_flag : (m n : ℕ) (a b : ℤ)
+    → m % 2 ^ 64 ≡ word_of a
+    → n % 2 ^ 64 ≡ word_of b
+    → fits i64 a ≡ true
+    → fits i64 b ≡ true
+    → cond_holds eq
+        (compared (smulh_op (m % 2 ^ 64) (n % 2 ^ 64) % 2 ^ 64 % 2 ^ 64)
+          (sbfm_op 64 (m % 2 ^ 64 * (n % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) 63 63 % 2 ^ 64 % 2 ^ 64))
+      ≡ fits i64 (a *ℤ b)
+mul_flag m n a b hm hn ha hb =
+    let p = a *ℤ b in
+    let sign = cond (eqb (word_of p / 2 ^ 63) 0) 0 (2 ^ 64 - 1) in
+    let high : smulh_op (m % 2 ^ 64) (n % 2 ^ 64) ≡ word_of (floor_div p (2 ^ 64)) =
+      ap₂ smulh_op hm hn ∙ smulh_word a b ha hb in
+    let low : m % 2 ^ 64 * (n % 2 ^ 64) % 2 ^ 64 ≡ word_of p =
+      ap₂ (λ p q. p * q % 2 ^ 64) hm hn ∙ sym (modulo-mul (2 ^ 64) omega a b) in
+    let signs : sbfm_op 64 (m % 2 ^ 64 * (n % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) 63 63 ≡ sign =
+      ap (λ n. sbfm_op 64 (n % 2 ^ 64) 63 63) low ∙ sign_word (word_of p) (word_of-lt p) in
+    let small : sign < 2 ^ 64 = sign_small (eqb (word_of p / 2 ^ 63) 0) in
+    let signs' : sbfm_op 64 (m % 2 ^ 64 * (n % 2 ^ 64) % 2 ^ 64 % 2 ^ 64) 63 63 % 2 ^ 64 % 2 ^ 64 ≡ sign =
+      omega only (signs, small) in
+    ap₂ (λ m n. cond_holds eq (compared m n)) (reduced high) signs'
+    ∙ is_eq (word_of (floor_div p (2 ^ 64))) sign (word_of-lt (floor_div p (2 ^ 64))) small
+    ∙ high_half p (product_bound a b ha hb)
+  where
+    sign_small : (c : Bool) → cond c 0 (2 ^ 64 - 1) < 2 ^ 64
+    sign_small true = omega
+    sign_small false = omega
+
+ge_zero : (n : ℕ) → n < 2 ^ 64 → cond_holds ge (compared n 0) ≡ eqb (n / 2 ^ 63) 0
+ge_zero n small = grind_qf
+
+top_pos : (a : ℕ) → fits i64 (pos a) ≡ true → word_of (pos a) / 2 ^ 63 ≡ 0
+top_pos a fit = grind_qf
+top_negsuc : (a : ℕ) → fits i64 (negsuc a) ≡ true → word_of (negsuc a) / 2 ^ 63 ≡ 1
+top_negsuc a fit = grind_qf
+
+-- An overflow of a product is past the upper end if the signs are the same.
+pub mul_over : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true → fits i64 (a *ℤ b) ≡ false
+    → cond (cond_holds ge (compared (bit_xor (word_of a) (word_of b) % 2 ^ 64 % 2 ^ 64) 0)) (2 ^ 63 - 1) (2 ^ 63)
+        % 2 ^ 64 % 2 ^ 64
+      ≡ to_bits i64 (clamp i64 (a *ℤ b))
+mul_over a b ha hb over =
+    let x = bit_xor (word_of a) (word_of b) in
+    let small : x < 2 ^ 64 = bit_xor-lt-two-pow 64 (word_of a) (word_of b) (word_of-lt a) (word_of-lt b) in
+    let e : x % 2 ^ 64 % 2 ^ 64 ≡ x = omega only small in
+    ap (λ n. cond (cond_holds ge (compared n 0)) (2 ^ 63 - 1) (2 ^ 63) % 2 ^ 64 % 2 ^ 64) e
+    ∙ ap (λ c. cond c (2 ^ 63 - 1) (2 ^ 63) % 2 ^ 64 % 2 ^ 64)
+        (ge_zero x small ∙ ap (λ n. eqb n 0) (bit_xor-div-two-pow 63 (word_of a) (word_of b)))
+    ∙ go a b ha hb over
+  where
+    below : (n : ℕ) → fits i64 (negative n) ≡ false
+        → 2 ^ 63 ≡ to_bits i64 (cond (ltb_ℤ (negative n) (pos 0)) (min_value i64) (max_value i64))
+    below zero over = absurd (false≢true (sym over))
+    below (suc n) over = grind_qf
+    go : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true → fits i64 (a *ℤ b) ≡ false
+        → cond (eqb (bit_xor (word_of a / 2 ^ 63) (word_of b / 2 ^ 63)) 0) (2 ^ 63 - 1) (2 ^ 63) % 2 ^ 64 % 2 ^ 64
+          ≡ to_bits i64 (clamp i64 (a *ℤ b))
+    go (pos a) (pos b) ha hb over = rw (top_pos a ha, top_pos b hb, over) grind_qf
+    go (pos a) (negsuc b) ha hb over = rw (top_pos a ha, top_negsuc b hb, over) (below (a * suc b) over)
+    go (negsuc a) (pos b) ha hb over = rw (top_negsuc a ha, top_pos b hb, over) (below (suc a * b) over)
+    go (negsuc a) (negsuc b) ha hb over = rw (top_negsuc a ha, top_negsuc b hb, over) grind_qf

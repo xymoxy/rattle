@@ -1,0 +1,598 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What each instruction that the emitter gives for an integer operation does.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Arm64Ops.Run use jump, put, run_word, set_flags, skip, x
+from RattleArm64.Step use Registers
+from RattleArm64.Words use
+    Condition, add_with_carry, al, cc, cond_holds, cs, eq, ge, gt, hi, le, ls, lt, mi, msub_op, ne, nv, pl,
+    sbfm_op, sdiv_op, shift_asr, shift_lsl, shift_lsr, shift_ror, sign_extend, smulh_op, sub_with_borrow, trunc, ubfm_op,
+    udiv_op, umulh_op, vc, vs
+from RattleFunction.Processor use Cpu, Rights
+from native.Bits use bit_or_comm, mul-two-pow-bit_or, zero-bit_or
+from native.Bool use eqb
+from std.Bool use cond, false, not, true
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The high ones that `sbfm` joins to a negative number don't overlap it, so joining them adds them.
+high_ones_8 : (low : ℕ) → low < 2 ^ 8 → bit_or low (2 ^ 64 - 2 ^ 8) ≡ low + (2 ^ 64 - 2 ^ 8)
+high_ones_8 low small = bit_or_comm low _ ∙ mul-two-pow-bit_or 8 (2 ^ 56 - 1) low small ∙ omega
+
+high_ones_16 : (low : ℕ) → low < 2 ^ 16 → bit_or low (2 ^ 64 - 2 ^ 16) ≡ low + (2 ^ 64 - 2 ^ 16)
+high_ones_16 low small = bit_or_comm low _ ∙ mul-two-pow-bit_or 16 (2 ^ 48 - 1) low small ∙ omega
+
+high_ones_32 : (low : ℕ) → low < 2 ^ 32 → bit_or low (2 ^ 64 - 2 ^ 32) ≡ low + (2 ^ 64 - 2 ^ 32)
+high_ones_32 low small = bit_or_comm low _ ∙ mul-two-pow-bit_or 32 (2 ^ 32 - 1) low small ∙ omega
+
+-- add
+pub does_8b010000 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x8b010000 cpu ≡ some (put 0 (x cpu 0 + x cpu 1) cpu)
+does_8b010000 r cpu = grind_qf
+
+-- adds
+pub does_ab010002 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xab010002 cpu ≡ some (put 2 (x cpu 0 + x cpu 1) (set_flags (add_with_carry 64 (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64) false).1 cpu))
+does_ab010002 r cpu = grind_qf
+
+-- and
+pub does_8a010000 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x8a010000 cpu ≡ some (put 0 (bit_and (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_8a010000 r cpu = grind_qf
+
+-- and
+pub does_8a090021 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x8a090021 cpu ≡ some (put 1 (bit_and (x cpu 1 % 2 ^ 64) (x cpu 9 % 2 ^ 64)) cpu)
+does_8a090021 r cpu = grind_qf
+
+-- and
+pub does_8a090042 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x8a090042 cpu ≡ some (put 2 (bit_and (x cpu 2 % 2 ^ 64) (x cpu 9 % 2 ^ 64)) cpu)
+does_8a090042 r cpu = grind_qf
+
+-- asrv
+pub does_9ac12800 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9ac12800 cpu ≡ some (put 0 (shift_asr 64 (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_9ac12800 r cpu = grind_qf
+
+-- bcond
+pub does_54000127 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x54000127 cpu ≡ some (jump (cond_holds vc cpu.registers.nzcv) 9 cpu)
+does_54000127 r cpu = grind_qf
+
+-- bcond
+pub does_54000140 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x54000140 cpu ≡ some (jump (cond_holds eq cpu.registers.nzcv) 10 cpu)
+does_54000140 r cpu = grind_qf
+
+-- cb
+pub does_b4000081 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xb4000081 cpu ≡ some (jump ((eqb (x cpu 1 % 2 ^ 64) 0)) 4 cpu)
+does_b4000081 r cpu = grind_qf
+
+-- cb
+pub does_b40000c1 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xb40000c1 cpu ≡ some (jump ((eqb (x cpu 1 % 2 ^ 64) 0)) 6 cpu)
+does_b40000c1 r cpu = grind_qf
+
+-- cb
+pub does_b50000a1 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xb50000a1 cpu ≡ some (jump (not (eqb (x cpu 1 % 2 ^ 64) 0)) 5 cpu)
+does_b50000a1 r cpu = grind_qf
+
+-- cmp
+pub does_eb01001f : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xeb01001f cpu ≡ some (skip (set_flags (sub_with_borrow 64 (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64) true).1 cpu))
+does_eb01001f r cpu = grind_qf
+
+-- cmp
+pub does_eb09001f : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xeb09001f cpu ≡ some (skip (set_flags (sub_with_borrow 64 (x cpu 0 % 2 ^ 64) (x cpu 9 % 2 ^ 64) true).1 cpu))
+does_eb09001f r cpu = grind_qf
+
+-- cmp
+pub does_eb09005f : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xeb09005f cpu ≡ some (skip (set_flags (sub_with_borrow 64 (x cpu 2 % 2 ^ 64) (x cpu 9 % 2 ^ 64) true).1 cpu))
+does_eb09005f r cpu = grind_qf
+
+-- cmp
+pub does_eb09007f : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xeb09007f cpu ≡ some (skip (set_flags (sub_with_borrow 64 (x cpu 3 % 2 ^ 64) (x cpu 9 % 2 ^ 64) true).1 cpu))
+does_eb09007f r cpu = grind_qf
+
+-- cmpi
+pub does_f100003f : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xf100003f cpu ≡ some (skip (set_flags (sub_with_borrow 64 (x cpu 1 % 2 ^ 64) 0 true).1 cpu))
+does_f100003f r cpu = grind_qf
+
+-- cmpi
+pub does_f100007f : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xf100007f cpu ≡ some (skip (set_flags (sub_with_borrow 64 (x cpu 3 % 2 ^ 64) 0 true).1 cpu))
+does_f100007f r cpu = grind_qf
+
+-- cmpi
+pub does_f100015f : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xf100015f cpu ≡ some (skip (set_flags (sub_with_borrow 64 (x cpu 10 % 2 ^ 64) 0 true).1 cpu))
+does_f100015f r cpu = grind_qf
+
+-- csel
+pub does_9a80b120 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a80b120 cpu ≡ some (put 0 (cond (cond_holds lt cpu.registers.nzcv) (x cpu 9) (x cpu 0)) cpu)
+does_9a80b120 r cpu = grind_qf
+
+-- csel
+pub does_9a80c120 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a80c120 cpu ≡ some (put 0 (cond (cond_holds gt cpu.registers.nzcv) (x cpu 9) (x cpu 0)) cpu)
+does_9a80c120 r cpu = grind_qf
+
+-- csel
+pub does_9a813000 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a813000 cpu ≡ some (put 0 (cond (cond_holds cc cpu.registers.nzcv) (x cpu 0) (x cpu 1)) cpu)
+does_9a813000 r cpu = grind_qf
+
+-- csel
+pub does_9a818000 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a818000 cpu ≡ some (put 0 (cond (cond_holds hi cpu.registers.nzcv) (x cpu 0) (x cpu 1)) cpu)
+does_9a818000 r cpu = grind_qf
+
+-- csel
+pub does_9a81b000 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a81b000 cpu ≡ some (put 0 (cond (cond_holds lt cpu.registers.nzcv) (x cpu 0) (x cpu 1)) cpu)
+does_9a81b000 r cpu = grind_qf
+
+-- csel
+pub does_9a81c000 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a81c000 cpu ≡ some (put 0 (cond (cond_holds gt cpu.registers.nzcv) (x cpu 0) (x cpu 1)) cpu)
+does_9a81c000 r cpu = grind_qf
+
+-- csel
+pub does_9a822120 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a822120 cpu ≡ some (put 0 (cond (cond_holds cs cpu.registers.nzcv) (x cpu 9) (x cpu 2)) cpu)
+does_9a822120 r cpu = grind_qf
+
+-- csel
+pub does_9a828120 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a828120 cpu ≡ some (put 0 (cond (cond_holds hi cpu.registers.nzcv) (x cpu 9) (x cpu 2)) cpu)
+does_9a828120 r cpu = grind_qf
+
+-- csel
+pub does_9a890040 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a890040 cpu ≡ some (put 0 (cond (cond_holds eq cpu.registers.nzcv) (x cpu 2) (x cpu 9)) cpu)
+does_9a890040 r cpu = grind_qf
+
+-- csel
+pub does_9a892040 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a892040 cpu ≡ some (put 0 (cond (cond_holds cs cpu.registers.nzcv) (x cpu 2) (x cpu 9)) cpu)
+does_9a892040 r cpu = grind_qf
+
+-- csel
+pub does_9a8aa122 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a8aa122 cpu ≡ some (put 2 (cond (cond_holds ge cpu.registers.nzcv) (x cpu 9) (x cpu 10)) cpu)
+does_9a8aa122 r cpu = grind_qf
+
+-- cset
+pub does_9a9f07e0 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a9f07e0 cpu ≡ some (put 0 (cond (cond_holds eq cpu.registers.nzcv) 0 1) cpu)
+does_9a9f07e0 r cpu = grind_qf
+
+-- cset
+pub does_9a9f17e0 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a9f17e0 cpu ≡ some (put 0 (cond (cond_holds ne cpu.registers.nzcv) 0 1) cpu)
+does_9a9f17e0 r cpu = grind_qf
+
+-- cset
+pub does_9a9f27e0 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a9f27e0 cpu ≡ some (put 0 (cond (cond_holds cs cpu.registers.nzcv) 0 1) cpu)
+does_9a9f27e0 r cpu = grind_qf
+
+-- cset
+pub does_9a9f27e3 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a9f27e3 cpu ≡ some (put 3 (cond (cond_holds cs cpu.registers.nzcv) 0 1) cpu)
+does_9a9f27e3 r cpu = grind_qf
+
+-- cset
+pub does_9a9f37e0 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a9f37e0 cpu ≡ some (put 0 (cond (cond_holds cc cpu.registers.nzcv) 0 1) cpu)
+does_9a9f37e0 r cpu = grind_qf
+
+-- cset
+pub does_9a9f87e0 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a9f87e0 cpu ≡ some (put 0 (cond (cond_holds hi cpu.registers.nzcv) 0 1) cpu)
+does_9a9f87e0 r cpu = grind_qf
+
+-- cset
+pub does_9a9f97e0 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a9f97e0 cpu ≡ some (put 0 (cond (cond_holds ls cpu.registers.nzcv) 0 1) cpu)
+does_9a9f97e0 r cpu = grind_qf
+
+-- cset
+pub does_9a9f97e2 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a9f97e2 cpu ≡ some (put 2 (cond (cond_holds ls cpu.registers.nzcv) 0 1) cpu)
+does_9a9f97e2 r cpu = grind_qf
+
+-- cset
+pub does_9a9fa7e0 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a9fa7e0 cpu ≡ some (put 0 (cond (cond_holds ge cpu.registers.nzcv) 0 1) cpu)
+does_9a9fa7e0 r cpu = grind_qf
+
+-- cset
+pub does_9a9fa7e3 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a9fa7e3 cpu ≡ some (put 3 (cond (cond_holds ge cpu.registers.nzcv) 0 1) cpu)
+does_9a9fa7e3 r cpu = grind_qf
+
+-- cset
+pub does_9a9fb7e0 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a9fb7e0 cpu ≡ some (put 0 (cond (cond_holds lt cpu.registers.nzcv) 0 1) cpu)
+does_9a9fb7e0 r cpu = grind_qf
+
+-- cset
+pub does_9a9fc7e0 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a9fc7e0 cpu ≡ some (put 0 (cond (cond_holds gt cpu.registers.nzcv) 0 1) cpu)
+does_9a9fc7e0 r cpu = grind_qf
+
+-- cset
+pub does_9a9fd7e0 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a9fd7e0 cpu ≡ some (put 0 (cond (cond_holds le cpu.registers.nzcv) 0 1) cpu)
+does_9a9fd7e0 r cpu = grind_qf
+
+-- cset
+pub does_9a9fd7e2 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9a9fd7e2 cpu ≡ some (put 2 (cond (cond_holds le cpu.registers.nzcv) 0 1) cpu)
+does_9a9fd7e2 r cpu = grind_qf
+
+-- eor
+pub does_ca010000 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xca010000 cpu ≡ some (put 0 (bit_xor (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_ca010000 r cpu = grind_qf
+
+-- eor
+pub does_ca01000a : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xca01000a cpu ≡ some (put 10 (bit_xor (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_ca01000a r cpu = grind_qf
+
+-- lslv
+pub does_9ac12000 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9ac12000 cpu ≡ some (put 0 (shift_lsl 64 (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_9ac12000 r cpu = grind_qf
+
+-- lslv
+pub does_9ac12003 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9ac12003 cpu ≡ some (put 3 (shift_lsl 64 (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_9ac12003 r cpu = grind_qf
+
+-- lslv
+pub does_9ac22004 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9ac22004 cpu ≡ some (put 4 (shift_lsl 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu)
+does_9ac22004 r cpu = grind_qf
+
+-- lsrv
+pub does_9ac12400 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9ac12400 cpu ≡ some (put 0 (shift_lsr 64 (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_9ac12400 r cpu = grind_qf
+
+-- lsrv
+pub does_9ac12403 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9ac12403 cpu ≡ some (put 3 (shift_lsr 64 (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_9ac12403 r cpu = grind_qf
+
+-- lsrv
+pub does_9ac22404 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9ac22404 cpu ≡ some (put 4 (shift_lsr 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu)
+does_9ac22404 r cpu = grind_qf
+
+-- mov
+pub does_aa0203e0 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xaa0203e0 cpu ≡ some (put 0 (x cpu 2) cpu)
+does_aa0203e0 r cpu = grind_qf (zero-bit_or (x cpu 2 % 2 ^ 64))
+
+-- movk
+pub does_f2afffe9 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xf2afffe9 cpu ≡ some (put 9 (bit_or (bit_and (x cpu 9 % 2 ^ 64) 18446744069414649855) 2147418112) cpu)
+does_f2afffe9 r cpu = grind_qf
+
+-- movk
+pub does_f2b00009 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xf2b00009 cpu ≡ some (put 9 (bit_or (bit_and (x cpu 9 % 2 ^ 64) 18446744069414649855) 2147483648) cpu)
+does_f2b00009 r cpu = grind_qf
+
+-- movk
+pub does_f2bfffe9 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xf2bfffe9 cpu ≡ some (put 9 (bit_or (bit_and (x cpu 9 % 2 ^ 64) 18446744069414649855) 4294901760) cpu)
+does_f2bfffe9 r cpu = grind_qf
+
+-- movk
+pub does_f2bfffea : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xf2bfffea cpu ≡ some (put 10 (bit_or (bit_and (x cpu 10 % 2 ^ 64) 18446744069414649855) 4294901760) cpu)
+does_f2bfffea r cpu = grind_qf
+
+-- movk
+pub does_f2dfffe9 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xf2dfffe9 cpu ≡ some (put 9 (bit_or (bit_and (x cpu 9 % 2 ^ 64) 18446462603027808255) 281470681743360) cpu)
+does_f2dfffe9 r cpu = grind_qf
+
+-- movk
+pub does_f2dfffea : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xf2dfffea cpu ≡ some (put 10 (bit_or (bit_and (x cpu 10 % 2 ^ 64) 18446462603027808255) 281470681743360) cpu)
+does_f2dfffea r cpu = grind_qf
+
+-- movk
+pub does_f2efffe9 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xf2efffe9 cpu ≡ some (put 9 (bit_or (bit_and (x cpu 9 % 2 ^ 64) 281474976710655) 9223090561878065152) cpu)
+does_f2efffe9 r cpu = grind_qf
+
+-- movk
+pub does_f2efffea : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xf2efffea cpu ≡ some (put 10 (bit_or (bit_and (x cpu 10 % 2 ^ 64) 281474976710655) 9223090561878065152) cpu)
+does_f2efffea r cpu = grind_qf
+
+-- movk
+pub does_f2f00009 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xf2f00009 cpu ≡ some (put 9 (bit_or (bit_and (x cpu 9 % 2 ^ 64) 281474976710655) 9223372036854775808) cpu)
+does_f2f00009 r cpu = grind_qf
+
+-- movk
+pub does_f2f0000a : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xf2f0000a cpu ≡ some (put 10 (bit_or (bit_and (x cpu 10 % 2 ^ 64) 281474976710655) 9223372036854775808) cpu)
+does_f2f0000a r cpu = grind_qf
+
+-- movk
+pub does_f2ffffe9 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xf2ffffe9 cpu ≡ some (put 9 (bit_or (bit_and (x cpu 9 % 2 ^ 64) 281474976710655) 18446462598732840960) cpu)
+does_f2ffffe9 r cpu = grind_qf
+
+-- movn
+pub does_92800009 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x92800009 cpu ≡ some (put 9 (18446744073709551615) cpu)
+does_92800009 r cpu = grind_qf
+
+-- movz
+pub does_d2800009 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd2800009 cpu ≡ some (put 9 (0) cpu)
+does_d2800009 r cpu = grind_qf
+
+-- movz
+pub does_d280000a : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd280000a cpu ≡ some (put 10 (0) cpu)
+does_d280000a r cpu = grind_qf
+
+-- movz
+pub does_d28000e9 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd28000e9 cpu ≡ some (put 9 (7) cpu)
+does_d28000e9 r cpu = grind_qf
+
+-- movz
+pub does_d2800109 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd2800109 cpu ≡ some (put 9 (8) cpu)
+does_d2800109 r cpu = grind_qf
+
+-- movz
+pub does_d28001e9 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd28001e9 cpu ≡ some (put 9 (15) cpu)
+does_d28001e9 r cpu = grind_qf
+
+-- movz
+pub does_d2800209 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd2800209 cpu ≡ some (put 9 (16) cpu)
+does_d2800209 r cpu = grind_qf
+
+-- movz
+pub does_d28003e9 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd28003e9 cpu ≡ some (put 9 (31) cpu)
+does_d28003e9 r cpu = grind_qf
+
+-- movz
+pub does_d2800409 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd2800409 cpu ≡ some (put 9 (32) cpu)
+does_d2800409 r cpu = grind_qf
+
+-- movz
+pub does_d28007e9 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd28007e9 cpu ≡ some (put 9 (63) cpu)
+does_d28007e9 r cpu = grind_qf
+
+-- movz
+pub does_d2800809 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd2800809 cpu ≡ some (put 9 (64) cpu)
+does_d2800809 r cpu = grind_qf
+
+-- movz
+pub does_d2800fe9 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd2800fe9 cpu ≡ some (put 9 (127) cpu)
+does_d2800fe9 r cpu = grind_qf
+
+-- movz
+pub does_d2801fe9 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd2801fe9 cpu ≡ some (put 9 (255) cpu)
+does_d2801fe9 r cpu = grind_qf
+
+-- movz
+pub does_d28fffe9 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd28fffe9 cpu ≡ some (put 9 (32767) cpu)
+does_d28fffe9 r cpu = grind_qf
+
+-- movz
+pub does_d2900009 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd2900009 cpu ≡ some (put 9 (32768) cpu)
+does_d2900009 r cpu = grind_qf
+
+-- movz
+pub does_d29ff009 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd29ff009 cpu ≡ some (put 9 (65408) cpu)
+does_d29ff009 r cpu = grind_qf
+
+-- movz
+pub does_d29fffe9 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd29fffe9 cpu ≡ some (put 9 (65535) cpu)
+does_d29fffe9 r cpu = grind_qf
+
+-- movz
+pub does_d29fffea : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd29fffea cpu ≡ some (put 10 (65535) cpu)
+does_d29fffea r cpu = grind_qf
+
+-- msub
+pub does_9b018040 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9b018040 cpu ≡ some (put 0 (msub_op 64 (x cpu 2 % 2 ^ 64) (x cpu 1 % 2 ^ 64) (x cpu 0 % 2 ^ 64)) cpu)
+does_9b018040 r cpu = grind_qf
+
+-- mul
+pub does_9b017c00 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9b017c00 cpu ≡ some (put 0 ((x cpu 0 % 2 ^ 64) * (x cpu 1 % 2 ^ 64)) cpu)
+does_9b017c00 r cpu = grind_qf
+
+-- mul
+pub does_9b017c02 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9b017c02 cpu ≡ some (put 2 ((x cpu 0 % 2 ^ 64) * (x cpu 1 % 2 ^ 64)) cpu)
+does_9b017c02 r cpu = grind_qf
+
+-- mvn
+pub does_aa2003e0 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xaa2003e0 cpu ≡ some (put 0 (2 ^ 64 - 1 - x cpu 0 % 2 ^ 64) cpu)
+does_aa2003e0 r cpu = grind_qf (zero-bit_or (2 ^ 64 - 1 - x cpu 0 % 2 ^ 64))
+
+-- orr
+pub does_aa010000 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xaa010000 cpu ≡ some (put 0 (bit_or (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_aa010000 r cpu = grind_qf
+
+-- orr
+pub does_aa040060 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xaa040060 cpu ≡ some (put 0 (bit_or (x cpu 3 % 2 ^ 64) (x cpu 4 % 2 ^ 64)) cpu)
+does_aa040060 r cpu = grind_qf
+
+-- ror32
+pub does_1ac12c00 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x1ac12c00 cpu ≡ some (put 0 (shift_ror 32 (x cpu 0 % 2 ^ 32) (x cpu 1 % 2 ^ 32)) cpu)
+does_1ac12c00 r cpu = grind_qf
+
+-- ror32
+pub does_1ac22c00 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x1ac22c00 cpu ≡ some (put 0 (shift_ror 32 (x cpu 0 % 2 ^ 32) (x cpu 2 % 2 ^ 32)) cpu)
+does_1ac22c00 r cpu = grind_qf
+
+-- rorv
+pub does_9ac12c00 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9ac12c00 cpu ≡ some (put 0 (shift_ror 64 (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_9ac12c00 r cpu = grind_qf
+
+-- rorv
+pub does_9ac22c00 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9ac22c00 cpu ≡ some (put 0 (shift_ror 64 (x cpu 0 % 2 ^ 64) (x cpu 2 % 2 ^ 64)) cpu)
+does_9ac22c00 r cpu = grind_qf
+
+-- sbfm
+pub does_937ffc49 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x937ffc49 cpu ≡ some (put 9 (sbfm_op 64 (x cpu 2 % 2 ^ 64) 63 63) cpu)
+does_937ffc49 r cpu = grind_qf
+
+-- sdivv
+pub does_9ac10c00 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9ac10c00 cpu ≡ some (put 0 (sdiv_op 64 (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_9ac10c00 r cpu = grind_qf
+
+-- sdivv
+pub does_9ac10c02 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9ac10c02 cpu ≡ some (put 2 (sdiv_op 64 (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_9ac10c02 r cpu = grind_qf
+
+-- smulh
+pub does_9b417c03 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9b417c03 cpu ≡ some (put 3 (smulh_op (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_9b417c03 r cpu = grind_qf
+
+-- sub
+pub does_cb010000 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xcb010000 cpu ≡ some (put 0 (x cpu 0 % 2 ^ 64 + (2 ^ 64 - x cpu 1 % 2 ^ 64)) cpu)
+does_cb010000 r cpu = grind_qf
+
+-- sub
+pub does_cb010122 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xcb010122 cpu ≡ some (put 2 (x cpu 9 % 2 ^ 64 + (2 ^ 64 - x cpu 1 % 2 ^ 64)) cpu)
+does_cb010122 r cpu = grind_qf
+
+-- sub
+pub does_cb030040 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xcb030040 cpu ≡ some (put 0 (x cpu 2 % 2 ^ 64 + (2 ^ 64 - x cpu 3 % 2 ^ 64)) cpu)
+does_cb030040 r cpu = grind_qf
+
+-- subs
+pub does_eb010002 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xeb010002 cpu ≡ some (put 2 (x cpu 0 % 2 ^ 64 + (2 ^ 64 - x cpu 1 % 2 ^ 64)) (set_flags (sub_with_borrow 64 (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64) true).1 cpu))
+does_eb010002 r cpu = grind_qf
+
+-- sxt
+pub does_93401c00 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x93401c00 cpu ≡ some (put 0 (sign_extend 8 64 (x cpu 0)) cpu)
+does_93401c00 r cpu = grind_qf (high_ones_8 (x cpu 0 % 2 ^ 8) omega)
+
+-- sxt
+pub does_93401c21 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x93401c21 cpu ≡ some (put 1 (sign_extend 8 64 (x cpu 1)) cpu)
+does_93401c21 r cpu = grind_qf (high_ones_8 (x cpu 1 % 2 ^ 8) omega)
+
+-- sxt
+pub does_93403c00 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x93403c00 cpu ≡ some (put 0 (sign_extend 16 64 (x cpu 0)) cpu)
+does_93403c00 r cpu = grind_qf (high_ones_16 (x cpu 0 % 2 ^ 16) omega)
+
+-- sxt
+pub does_93403c21 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x93403c21 cpu ≡ some (put 1 (sign_extend 16 64 (x cpu 1)) cpu)
+does_93403c21 r cpu = grind_qf (high_ones_16 (x cpu 1 % 2 ^ 16) omega)
+
+-- sxt
+pub does_93407c00 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x93407c00 cpu ≡ some (put 0 (sign_extend 32 64 (x cpu 0)) cpu)
+does_93407c00 r cpu = grind_qf (high_ones_32 (x cpu 0 % 2 ^ 32) omega)
+
+-- sxt
+pub does_93407c21 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x93407c21 cpu ≡ some (put 1 (sign_extend 32 64 (x cpu 1)) cpu)
+does_93407c21 r cpu = grind_qf (high_ones_32 (x cpu 1 % 2 ^ 32) omega)
+
+-- udivv
+pub does_9ac10800 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9ac10800 cpu ≡ some (put 0 (udiv_op 64 (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_9ac10800 r cpu = grind_qf
+
+-- udivv
+pub does_9ac10802 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9ac10802 cpu ≡ some (put 2 (udiv_op 64 (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_9ac10802 r cpu = grind_qf
+
+-- umulh
+pub does_9bc17c03 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0x9bc17c03 cpu ≡ some (put 3 (umulh_op (x cpu 0 % 2 ^ 64) (x cpu 1 % 2 ^ 64)) cpu)
+does_9bc17c03 r cpu = grind_qf
+
+-- uxt
+pub does_d3401c00 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd3401c00 cpu ≡ some (put 0 (x cpu 0 % 2 ^ 8) cpu)
+does_d3401c00 r cpu = grind_qf
+
+-- uxt
+pub does_d3401c21 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd3401c21 cpu ≡ some (put 1 (x cpu 1 % 2 ^ 8) cpu)
+does_d3401c21 r cpu = grind_qf
+
+-- uxt
+pub does_d3403c00 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd3403c00 cpu ≡ some (put 0 (x cpu 0 % 2 ^ 16) cpu)
+does_d3403c00 r cpu = grind_qf
+
+-- uxt
+pub does_d3403c21 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd3403c21 cpu ≡ some (put 1 (x cpu 1 % 2 ^ 16) cpu)
+does_d3403c21 r cpu = grind_qf
+
+-- uxt
+pub does_d3407c00 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd3407c00 cpu ≡ some (put 0 (x cpu 0 % 2 ^ 32) cpu)
+does_d3407c00 r cpu = grind_qf
+
+-- uxt
+pub does_d3407c21 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xd3407c21 cpu ≡ some (put 1 (x cpu 1 % 2 ^ 32) cpu)
+does_d3407c21 r cpu = grind_qf

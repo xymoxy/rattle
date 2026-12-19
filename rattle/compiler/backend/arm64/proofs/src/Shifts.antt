@@ -1,0 +1,1060 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Shifts, by an amount of any integer type.
+-- Written by `extract/extract.py` from the words that the emitter gave.
+
+from Arm64Ops.Bitwise use amount_8, amount_16, amount_32, amount_64, asr_word, shl_bits, shr_bits
+from Arm64Ops.Facts use lsr_int, fold_8, low_word_8, masked_amount_8, shl_8, fold_16, low_word_16, masked_amount_16, shl_16, fold_32, low_word_32, masked_amount_32, shl_32, fold_64, low_word_64, masked_amount_64, shl_64, wide_i8, wide_i16, wide_i32, wide_u8, wide_u16, wide_u32
+from Arm64Ops.Instructions use does_8a090021, does_9ac12800, does_9ac12000, does_9ac12400, does_d28000e9, does_d28001e9, does_d28003e9, does_d28007e9, does_93401c00, does_93403c00, does_93407c00, does_d3401c00, does_d3403c00, does_d3407c00
+from Arm64Ops.Order use word_of, reduced, extended_i8, extended_u8, extended_i16, extended_u16, extended_i32, extended_u32, extended_i64, extended_u64
+from Arm64Ops.Run use put, x
+from Arm64Ops.Spec use Correct, arrived, fetch_at, step
+from Prim.Native.Nat use bit_and, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from RattleArm64.Words use shift_asr, shift_lsl, shift_lsr, sign_extend, trunc
+from RattleIntegers.Integer use floor_div, modulo
+from RattleIntegers.Proofs.Modulo use modulo-lt
+from RattleLanguage.Syntax use IntTy, i16, i32, i64, i8, strict, u16, u32, u64, u8, wrapping
+from std.List use [], ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+use RattleLanguage.Syntax as S
+
+pub shl_strict_u8 : (right : IntTy) → Correct (S.shl strict) u8 right [ 0xd3401c00, 0xd28000e9, 0x8a090021, 0x9ac12000, 0xd3401c00 ]
+shl_strict_u8 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 8) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3401c00 c1 (fetch_at code 0 0xd3401c00 refl p0) refl (does_d3401c00 rights cpu) (
+    let c2 = put 9 (7) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28000e9 c2 (fetch_at code 1 0xd28000e9 refl p1) refl (does_d28000e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsl 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12000 c4 (fetch_at code 3 0x9ac12000 refl p3) refl (does_9ac12000 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 8) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3401c00 c5 (fetch_at code 4 0xd3401c00 refl p4) refl (does_d3401c00 rights c4) (
+    let few : modulo b 8 < 8 = modulo-lt 8 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 8 = masked_amount_8 _ b (amount_8 right (x cpu 1) b held_b) in
+    let low : x c3 0 % 2 ^ 64 % 2 ^ 8 ≡ x cpu 0 % 2 ^ 8 = omega in
+    arrived (record {
+      in_x0 = fold_8 _ _ (shl_8 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64) (x cpu 0) (modulo b 8) low amount few ∙ sym (shl_bits strict u8 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shr_strict_u8 : (right : IntTy) → Correct (S.shr strict) u8 right [ 0xd3401c00, 0xd28000e9, 0x8a090021, 0x9ac12400, 0xd3401c00 ]
+shr_strict_u8 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 8) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3401c00 c1 (fetch_at code 0 0xd3401c00 refl p0) refl (does_d3401c00 rights cpu) (
+    let c2 = put 9 (7) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28000e9 c2 (fetch_at code 1 0xd28000e9 refl p1) refl (does_d28000e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsr 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12400 c4 (fetch_at code 3 0x9ac12400 refl p3) refl (does_9ac12400 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 8) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3401c00 c5 (fetch_at code 4 0xd3401c00 refl p4) refl (does_d3401c00 rights c4) (
+    let few : modulo b 8 < 8 = modulo-lt 8 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 8 = masked_amount_8 _ b (amount_8 right (x cpu 1) b held_b) in
+    let hm : x c3 0 % 2 ^ 64 ≡ word_of a = reduced (extended_u8 (x cpu 0) a fit_a held_a) in
+    arrived (record {
+      in_x0 = fold_8 _ _ (ap₂ (λ m n. shift_lsr 64 m n % 2 ^ 8) hm amount ∙ ap (λ n. n % 2 ^ 8) (lsr_int a (modulo b 8) (wide_u8 a fit_a) (omega only few)) ∙ low_word_8 (floor_div a (2 ^ modulo b 8)) ∙ sym (shr_bits strict u8 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shl_wrapping_u8 : (right : IntTy) → Correct (S.shl wrapping) u8 right [ 0xd3401c00, 0xd28000e9, 0x8a090021, 0x9ac12000, 0xd3401c00 ]
+shl_wrapping_u8 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 8) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3401c00 c1 (fetch_at code 0 0xd3401c00 refl p0) refl (does_d3401c00 rights cpu) (
+    let c2 = put 9 (7) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28000e9 c2 (fetch_at code 1 0xd28000e9 refl p1) refl (does_d28000e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsl 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12000 c4 (fetch_at code 3 0x9ac12000 refl p3) refl (does_9ac12000 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 8) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3401c00 c5 (fetch_at code 4 0xd3401c00 refl p4) refl (does_d3401c00 rights c4) (
+    let few : modulo b 8 < 8 = modulo-lt 8 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 8 = masked_amount_8 _ b (amount_8 right (x cpu 1) b held_b) in
+    let low : x c3 0 % 2 ^ 64 % 2 ^ 8 ≡ x cpu 0 % 2 ^ 8 = omega in
+    arrived (record {
+      in_x0 = fold_8 _ _ (shl_8 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64) (x cpu 0) (modulo b 8) low amount few ∙ sym (shl_bits wrapping u8 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shr_wrapping_u8 : (right : IntTy) → Correct (S.shr wrapping) u8 right [ 0xd3401c00, 0xd28000e9, 0x8a090021, 0x9ac12400, 0xd3401c00 ]
+shr_wrapping_u8 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 8) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3401c00 c1 (fetch_at code 0 0xd3401c00 refl p0) refl (does_d3401c00 rights cpu) (
+    let c2 = put 9 (7) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28000e9 c2 (fetch_at code 1 0xd28000e9 refl p1) refl (does_d28000e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsr 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12400 c4 (fetch_at code 3 0x9ac12400 refl p3) refl (does_9ac12400 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 8) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3401c00 c5 (fetch_at code 4 0xd3401c00 refl p4) refl (does_d3401c00 rights c4) (
+    let few : modulo b 8 < 8 = modulo-lt 8 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 8 = masked_amount_8 _ b (amount_8 right (x cpu 1) b held_b) in
+    let hm : x c3 0 % 2 ^ 64 ≡ word_of a = reduced (extended_u8 (x cpu 0) a fit_a held_a) in
+    arrived (record {
+      in_x0 = fold_8 _ _ (ap₂ (λ m n. shift_lsr 64 m n % 2 ^ 8) hm amount ∙ ap (λ n. n % 2 ^ 8) (lsr_int a (modulo b 8) (wide_u8 a fit_a) (omega only few)) ∙ low_word_8 (floor_div a (2 ^ modulo b 8)) ∙ sym (shr_bits wrapping u8 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shl_strict_u16 : (right : IntTy) → Correct (S.shl strict) u16 right [ 0xd3403c00, 0xd28001e9, 0x8a090021, 0x9ac12000, 0xd3403c00 ]
+shl_strict_u16 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 16) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3403c00 c1 (fetch_at code 0 0xd3403c00 refl p0) refl (does_d3403c00 rights cpu) (
+    let c2 = put 9 (15) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28001e9 c2 (fetch_at code 1 0xd28001e9 refl p1) refl (does_d28001e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsl 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12000 c4 (fetch_at code 3 0x9ac12000 refl p3) refl (does_9ac12000 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 16) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3403c00 c5 (fetch_at code 4 0xd3403c00 refl p4) refl (does_d3403c00 rights c4) (
+    let few : modulo b 16 < 16 = modulo-lt 16 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 16 = masked_amount_16 _ b (amount_16 right (x cpu 1) b held_b) in
+    let low : x c3 0 % 2 ^ 64 % 2 ^ 16 ≡ x cpu 0 % 2 ^ 16 = omega in
+    arrived (record {
+      in_x0 = fold_16 _ _ (shl_16 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64) (x cpu 0) (modulo b 16) low amount few ∙ sym (shl_bits strict u16 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shr_strict_u16 : (right : IntTy) → Correct (S.shr strict) u16 right [ 0xd3403c00, 0xd28001e9, 0x8a090021, 0x9ac12400, 0xd3403c00 ]
+shr_strict_u16 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 16) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3403c00 c1 (fetch_at code 0 0xd3403c00 refl p0) refl (does_d3403c00 rights cpu) (
+    let c2 = put 9 (15) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28001e9 c2 (fetch_at code 1 0xd28001e9 refl p1) refl (does_d28001e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsr 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12400 c4 (fetch_at code 3 0x9ac12400 refl p3) refl (does_9ac12400 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 16) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3403c00 c5 (fetch_at code 4 0xd3403c00 refl p4) refl (does_d3403c00 rights c4) (
+    let few : modulo b 16 < 16 = modulo-lt 16 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 16 = masked_amount_16 _ b (amount_16 right (x cpu 1) b held_b) in
+    let hm : x c3 0 % 2 ^ 64 ≡ word_of a = reduced (extended_u16 (x cpu 0) a fit_a held_a) in
+    arrived (record {
+      in_x0 = fold_16 _ _ (ap₂ (λ m n. shift_lsr 64 m n % 2 ^ 16) hm amount ∙ ap (λ n. n % 2 ^ 16) (lsr_int a (modulo b 16) (wide_u16 a fit_a) (omega only few)) ∙ low_word_16 (floor_div a (2 ^ modulo b 16)) ∙ sym (shr_bits strict u16 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shl_wrapping_u16 : (right : IntTy) → Correct (S.shl wrapping) u16 right [ 0xd3403c00, 0xd28001e9, 0x8a090021, 0x9ac12000, 0xd3403c00 ]
+shl_wrapping_u16 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 16) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3403c00 c1 (fetch_at code 0 0xd3403c00 refl p0) refl (does_d3403c00 rights cpu) (
+    let c2 = put 9 (15) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28001e9 c2 (fetch_at code 1 0xd28001e9 refl p1) refl (does_d28001e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsl 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12000 c4 (fetch_at code 3 0x9ac12000 refl p3) refl (does_9ac12000 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 16) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3403c00 c5 (fetch_at code 4 0xd3403c00 refl p4) refl (does_d3403c00 rights c4) (
+    let few : modulo b 16 < 16 = modulo-lt 16 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 16 = masked_amount_16 _ b (amount_16 right (x cpu 1) b held_b) in
+    let low : x c3 0 % 2 ^ 64 % 2 ^ 16 ≡ x cpu 0 % 2 ^ 16 = omega in
+    arrived (record {
+      in_x0 = fold_16 _ _ (shl_16 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64) (x cpu 0) (modulo b 16) low amount few ∙ sym (shl_bits wrapping u16 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shr_wrapping_u16 : (right : IntTy) → Correct (S.shr wrapping) u16 right [ 0xd3403c00, 0xd28001e9, 0x8a090021, 0x9ac12400, 0xd3403c00 ]
+shr_wrapping_u16 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 16) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3403c00 c1 (fetch_at code 0 0xd3403c00 refl p0) refl (does_d3403c00 rights cpu) (
+    let c2 = put 9 (15) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28001e9 c2 (fetch_at code 1 0xd28001e9 refl p1) refl (does_d28001e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsr 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12400 c4 (fetch_at code 3 0x9ac12400 refl p3) refl (does_9ac12400 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 16) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3403c00 c5 (fetch_at code 4 0xd3403c00 refl p4) refl (does_d3403c00 rights c4) (
+    let few : modulo b 16 < 16 = modulo-lt 16 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 16 = masked_amount_16 _ b (amount_16 right (x cpu 1) b held_b) in
+    let hm : x c3 0 % 2 ^ 64 ≡ word_of a = reduced (extended_u16 (x cpu 0) a fit_a held_a) in
+    arrived (record {
+      in_x0 = fold_16 _ _ (ap₂ (λ m n. shift_lsr 64 m n % 2 ^ 16) hm amount ∙ ap (λ n. n % 2 ^ 16) (lsr_int a (modulo b 16) (wide_u16 a fit_a) (omega only few)) ∙ low_word_16 (floor_div a (2 ^ modulo b 16)) ∙ sym (shr_bits wrapping u16 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shl_strict_u32 : (right : IntTy) → Correct (S.shl strict) u32 right [ 0xd3407c00, 0xd28003e9, 0x8a090021, 0x9ac12000, 0xd3407c00 ]
+shl_strict_u32 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3407c00 c1 (fetch_at code 0 0xd3407c00 refl p0) refl (does_d3407c00 rights cpu) (
+    let c2 = put 9 (31) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28003e9 c2 (fetch_at code 1 0xd28003e9 refl p1) refl (does_d28003e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsl 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12000 c4 (fetch_at code 3 0x9ac12000 refl p3) refl (does_9ac12000 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 32) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3407c00 c5 (fetch_at code 4 0xd3407c00 refl p4) refl (does_d3407c00 rights c4) (
+    let few : modulo b 32 < 32 = modulo-lt 32 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 32 = masked_amount_32 _ b (amount_32 right (x cpu 1) b held_b) in
+    let low : x c3 0 % 2 ^ 64 % 2 ^ 32 ≡ x cpu 0 % 2 ^ 32 = omega in
+    arrived (record {
+      in_x0 = fold_32 _ _ (shl_32 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64) (x cpu 0) (modulo b 32) low amount few ∙ sym (shl_bits strict u32 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shr_strict_u32 : (right : IntTy) → Correct (S.shr strict) u32 right [ 0xd3407c00, 0xd28003e9, 0x8a090021, 0x9ac12400, 0xd3407c00 ]
+shr_strict_u32 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3407c00 c1 (fetch_at code 0 0xd3407c00 refl p0) refl (does_d3407c00 rights cpu) (
+    let c2 = put 9 (31) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28003e9 c2 (fetch_at code 1 0xd28003e9 refl p1) refl (does_d28003e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsr 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12400 c4 (fetch_at code 3 0x9ac12400 refl p3) refl (does_9ac12400 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 32) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3407c00 c5 (fetch_at code 4 0xd3407c00 refl p4) refl (does_d3407c00 rights c4) (
+    let few : modulo b 32 < 32 = modulo-lt 32 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 32 = masked_amount_32 _ b (amount_32 right (x cpu 1) b held_b) in
+    let hm : x c3 0 % 2 ^ 64 ≡ word_of a = reduced (extended_u32 (x cpu 0) a fit_a held_a) in
+    arrived (record {
+      in_x0 = fold_32 _ _ (ap₂ (λ m n. shift_lsr 64 m n % 2 ^ 32) hm amount ∙ ap (λ n. n % 2 ^ 32) (lsr_int a (modulo b 32) (wide_u32 a fit_a) (omega only few)) ∙ low_word_32 (floor_div a (2 ^ modulo b 32)) ∙ sym (shr_bits strict u32 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shl_wrapping_u32 : (right : IntTy) → Correct (S.shl wrapping) u32 right [ 0xd3407c00, 0xd28003e9, 0x8a090021, 0x9ac12000, 0xd3407c00 ]
+shl_wrapping_u32 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3407c00 c1 (fetch_at code 0 0xd3407c00 refl p0) refl (does_d3407c00 rights cpu) (
+    let c2 = put 9 (31) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28003e9 c2 (fetch_at code 1 0xd28003e9 refl p1) refl (does_d28003e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsl 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12000 c4 (fetch_at code 3 0x9ac12000 refl p3) refl (does_9ac12000 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 32) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3407c00 c5 (fetch_at code 4 0xd3407c00 refl p4) refl (does_d3407c00 rights c4) (
+    let few : modulo b 32 < 32 = modulo-lt 32 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 32 = masked_amount_32 _ b (amount_32 right (x cpu 1) b held_b) in
+    let low : x c3 0 % 2 ^ 64 % 2 ^ 32 ≡ x cpu 0 % 2 ^ 32 = omega in
+    arrived (record {
+      in_x0 = fold_32 _ _ (shl_32 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64) (x cpu 0) (modulo b 32) low amount few ∙ sym (shl_bits wrapping u32 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shr_wrapping_u32 : (right : IntTy) → Correct (S.shr wrapping) u32 right [ 0xd3407c00, 0xd28003e9, 0x8a090021, 0x9ac12400, 0xd3407c00 ]
+shr_wrapping_u32 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3407c00 c1 (fetch_at code 0 0xd3407c00 refl p0) refl (does_d3407c00 rights cpu) (
+    let c2 = put 9 (31) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28003e9 c2 (fetch_at code 1 0xd28003e9 refl p1) refl (does_d28003e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsr 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12400 c4 (fetch_at code 3 0x9ac12400 refl p3) refl (does_9ac12400 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 32) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3407c00 c5 (fetch_at code 4 0xd3407c00 refl p4) refl (does_d3407c00 rights c4) (
+    let few : modulo b 32 < 32 = modulo-lt 32 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 32 = masked_amount_32 _ b (amount_32 right (x cpu 1) b held_b) in
+    let hm : x c3 0 % 2 ^ 64 ≡ word_of a = reduced (extended_u32 (x cpu 0) a fit_a held_a) in
+    arrived (record {
+      in_x0 = fold_32 _ _ (ap₂ (λ m n. shift_lsr 64 m n % 2 ^ 32) hm amount ∙ ap (λ n. n % 2 ^ 32) (lsr_int a (modulo b 32) (wide_u32 a fit_a) (omega only few)) ∙ low_word_32 (floor_div a (2 ^ modulo b 32)) ∙ sym (shr_bits wrapping u32 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shl_strict_u64 : (right : IntTy) → Correct (S.shl strict) u64 right [ 0xd28007e9, 0x8a090021, 0x9ac12000 ]
+shl_strict_u64 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (63) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd28007e9 c1 (fetch_at code 0 0xd28007e9 refl p0) refl (does_d28007e9 rights cpu) (
+    let c2 = put 1 (bit_and (x c1 1 % 2 ^ 64) (x c1 9 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x8a090021 c2 (fetch_at code 1 0x8a090021 refl p1) refl (does_8a090021 rights c1) (
+    let c3 = put 0 (shift_lsl 64 (x c2 0 % 2 ^ 64) (x c2 1 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9ac12000 c3 (fetch_at code 2 0x9ac12000 refl p2) refl (does_9ac12000 rights c2) (
+    let few : modulo b 64 < 64 = modulo-lt 64 omega b in
+    let amount : x c2 1 % 2 ^ 64 ≡ modulo b 64 = masked_amount_64 _ b (amount_64 right (x cpu 1) b held_b) in
+    let low : x c2 0 % 2 ^ 64 % 2 ^ 64 ≡ x cpu 0 % 2 ^ 64 = omega in
+    arrived (record {
+      in_x0 = fold_64 _ _ (shl_64 (x c2 0 % 2 ^ 64) (x c2 1 % 2 ^ 64) (x cpu 0) (modulo b 64) low amount few ∙ sym (shl_bits strict u64 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub shr_strict_u64 : (right : IntTy) → Correct (S.shr strict) u64 right [ 0xd28007e9, 0x8a090021, 0x9ac12400 ]
+shr_strict_u64 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (63) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd28007e9 c1 (fetch_at code 0 0xd28007e9 refl p0) refl (does_d28007e9 rights cpu) (
+    let c2 = put 1 (bit_and (x c1 1 % 2 ^ 64) (x c1 9 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x8a090021 c2 (fetch_at code 1 0x8a090021 refl p1) refl (does_8a090021 rights c1) (
+    let c3 = put 0 (shift_lsr 64 (x c2 0 % 2 ^ 64) (x c2 1 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9ac12400 c3 (fetch_at code 2 0x9ac12400 refl p2) refl (does_9ac12400 rights c2) (
+    let few : modulo b 64 < 64 = modulo-lt 64 omega b in
+    let amount : x c2 1 % 2 ^ 64 ≡ modulo b 64 = masked_amount_64 _ b (amount_64 right (x cpu 1) b held_b) in
+    let hm : x c2 0 % 2 ^ 64 ≡ word_of a = extended_u64 (x cpu 0) a fit_a held_a in
+    arrived (record {
+      in_x0 = fold_64 _ _ (ap₂ (λ m n. shift_lsr 64 m n % 2 ^ 64) hm amount ∙ ap (λ n. n % 2 ^ 64) (lsr_int a (modulo b 64) fit_a (omega only few)) ∙ low_word_64 (floor_div a (2 ^ modulo b 64)) ∙ sym (shr_bits strict u64 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub shl_wrapping_u64 : (right : IntTy) → Correct (S.shl wrapping) u64 right [ 0xd28007e9, 0x8a090021, 0x9ac12000 ]
+shl_wrapping_u64 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (63) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd28007e9 c1 (fetch_at code 0 0xd28007e9 refl p0) refl (does_d28007e9 rights cpu) (
+    let c2 = put 1 (bit_and (x c1 1 % 2 ^ 64) (x c1 9 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x8a090021 c2 (fetch_at code 1 0x8a090021 refl p1) refl (does_8a090021 rights c1) (
+    let c3 = put 0 (shift_lsl 64 (x c2 0 % 2 ^ 64) (x c2 1 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9ac12000 c3 (fetch_at code 2 0x9ac12000 refl p2) refl (does_9ac12000 rights c2) (
+    let few : modulo b 64 < 64 = modulo-lt 64 omega b in
+    let amount : x c2 1 % 2 ^ 64 ≡ modulo b 64 = masked_amount_64 _ b (amount_64 right (x cpu 1) b held_b) in
+    let low : x c2 0 % 2 ^ 64 % 2 ^ 64 ≡ x cpu 0 % 2 ^ 64 = omega in
+    arrived (record {
+      in_x0 = fold_64 _ _ (shl_64 (x c2 0 % 2 ^ 64) (x c2 1 % 2 ^ 64) (x cpu 0) (modulo b 64) low amount few ∙ sym (shl_bits wrapping u64 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub shr_wrapping_u64 : (right : IntTy) → Correct (S.shr wrapping) u64 right [ 0xd28007e9, 0x8a090021, 0x9ac12400 ]
+shr_wrapping_u64 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (63) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd28007e9 c1 (fetch_at code 0 0xd28007e9 refl p0) refl (does_d28007e9 rights cpu) (
+    let c2 = put 1 (bit_and (x c1 1 % 2 ^ 64) (x c1 9 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x8a090021 c2 (fetch_at code 1 0x8a090021 refl p1) refl (does_8a090021 rights c1) (
+    let c3 = put 0 (shift_lsr 64 (x c2 0 % 2 ^ 64) (x c2 1 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9ac12400 c3 (fetch_at code 2 0x9ac12400 refl p2) refl (does_9ac12400 rights c2) (
+    let few : modulo b 64 < 64 = modulo-lt 64 omega b in
+    let amount : x c2 1 % 2 ^ 64 ≡ modulo b 64 = masked_amount_64 _ b (amount_64 right (x cpu 1) b held_b) in
+    let hm : x c2 0 % 2 ^ 64 ≡ word_of a = extended_u64 (x cpu 0) a fit_a held_a in
+    arrived (record {
+      in_x0 = fold_64 _ _ (ap₂ (λ m n. shift_lsr 64 m n % 2 ^ 64) hm amount ∙ ap (λ n. n % 2 ^ 64) (lsr_int a (modulo b 64) fit_a (omega only few)) ∙ low_word_64 (floor_div a (2 ^ modulo b 64)) ∙ sym (shr_bits wrapping u64 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub shl_strict_i8 : (right : IntTy) → Correct (S.shl strict) i8 right [ 0xd3401c00, 0xd28000e9, 0x8a090021, 0x9ac12000, 0xd3401c00 ]
+shl_strict_i8 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 8) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3401c00 c1 (fetch_at code 0 0xd3401c00 refl p0) refl (does_d3401c00 rights cpu) (
+    let c2 = put 9 (7) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28000e9 c2 (fetch_at code 1 0xd28000e9 refl p1) refl (does_d28000e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsl 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12000 c4 (fetch_at code 3 0x9ac12000 refl p3) refl (does_9ac12000 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 8) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3401c00 c5 (fetch_at code 4 0xd3401c00 refl p4) refl (does_d3401c00 rights c4) (
+    let few : modulo b 8 < 8 = modulo-lt 8 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 8 = masked_amount_8 _ b (amount_8 right (x cpu 1) b held_b) in
+    let low : x c3 0 % 2 ^ 64 % 2 ^ 8 ≡ x cpu 0 % 2 ^ 8 = omega in
+    arrived (record {
+      in_x0 = fold_8 _ _ (shl_8 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64) (x cpu 0) (modulo b 8) low amount few ∙ sym (shl_bits strict i8 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shr_strict_i8 : (right : IntTy) → Correct (S.shr strict) i8 right [ 0x93401c00, 0xd28000e9, 0x8a090021, 0x9ac12800, 0xd3401c00 ]
+shr_strict_i8 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (sign_extend 8 64 (x cpu 0)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x93401c00 c1 (fetch_at code 0 0x93401c00 refl p0) refl (does_93401c00 rights cpu) (
+    let c2 = put 9 (7) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28000e9 c2 (fetch_at code 1 0xd28000e9 refl p1) refl (does_d28000e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_asr 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12800 c4 (fetch_at code 3 0x9ac12800 refl p3) refl (does_9ac12800 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 8) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3401c00 c5 (fetch_at code 4 0xd3401c00 refl p4) refl (does_d3401c00 rights c4) (
+    let few : modulo b 8 < 8 = modulo-lt 8 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 8 = masked_amount_8 _ b (amount_8 right (x cpu 1) b held_b) in
+    let hm : x c3 0 % 2 ^ 64 ≡ word_of a = reduced (extended_i8 (x cpu 0) a fit_a held_a) in
+    arrived (record {
+      in_x0 = fold_8 _ _ (ap₂ (λ m n. shift_asr 64 m n % 2 ^ 8) hm amount ∙ ap (λ n. n % 2 ^ 8) (asr_word a (modulo b 8) (wide_i8 a fit_a) (omega only few)) ∙ low_word_8 (floor_div a (2 ^ modulo b 8)) ∙ sym (shr_bits strict i8 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shl_wrapping_i8 : (right : IntTy) → Correct (S.shl wrapping) i8 right [ 0xd3401c00, 0xd28000e9, 0x8a090021, 0x9ac12000, 0xd3401c00 ]
+shl_wrapping_i8 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 8) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3401c00 c1 (fetch_at code 0 0xd3401c00 refl p0) refl (does_d3401c00 rights cpu) (
+    let c2 = put 9 (7) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28000e9 c2 (fetch_at code 1 0xd28000e9 refl p1) refl (does_d28000e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsl 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12000 c4 (fetch_at code 3 0x9ac12000 refl p3) refl (does_9ac12000 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 8) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3401c00 c5 (fetch_at code 4 0xd3401c00 refl p4) refl (does_d3401c00 rights c4) (
+    let few : modulo b 8 < 8 = modulo-lt 8 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 8 = masked_amount_8 _ b (amount_8 right (x cpu 1) b held_b) in
+    let low : x c3 0 % 2 ^ 64 % 2 ^ 8 ≡ x cpu 0 % 2 ^ 8 = omega in
+    arrived (record {
+      in_x0 = fold_8 _ _ (shl_8 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64) (x cpu 0) (modulo b 8) low amount few ∙ sym (shl_bits wrapping i8 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shr_wrapping_i8 : (right : IntTy) → Correct (S.shr wrapping) i8 right [ 0x93401c00, 0xd28000e9, 0x8a090021, 0x9ac12800, 0xd3401c00 ]
+shr_wrapping_i8 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (sign_extend 8 64 (x cpu 0)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x93401c00 c1 (fetch_at code 0 0x93401c00 refl p0) refl (does_93401c00 rights cpu) (
+    let c2 = put 9 (7) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28000e9 c2 (fetch_at code 1 0xd28000e9 refl p1) refl (does_d28000e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_asr 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12800 c4 (fetch_at code 3 0x9ac12800 refl p3) refl (does_9ac12800 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 8) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3401c00 c5 (fetch_at code 4 0xd3401c00 refl p4) refl (does_d3401c00 rights c4) (
+    let few : modulo b 8 < 8 = modulo-lt 8 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 8 = masked_amount_8 _ b (amount_8 right (x cpu 1) b held_b) in
+    let hm : x c3 0 % 2 ^ 64 ≡ word_of a = reduced (extended_i8 (x cpu 0) a fit_a held_a) in
+    arrived (record {
+      in_x0 = fold_8 _ _ (ap₂ (λ m n. shift_asr 64 m n % 2 ^ 8) hm amount ∙ ap (λ n. n % 2 ^ 8) (asr_word a (modulo b 8) (wide_i8 a fit_a) (omega only few)) ∙ low_word_8 (floor_div a (2 ^ modulo b 8)) ∙ sym (shr_bits wrapping i8 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shl_strict_i16 : (right : IntTy) → Correct (S.shl strict) i16 right [ 0xd3403c00, 0xd28001e9, 0x8a090021, 0x9ac12000, 0xd3403c00 ]
+shl_strict_i16 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 16) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3403c00 c1 (fetch_at code 0 0xd3403c00 refl p0) refl (does_d3403c00 rights cpu) (
+    let c2 = put 9 (15) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28001e9 c2 (fetch_at code 1 0xd28001e9 refl p1) refl (does_d28001e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsl 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12000 c4 (fetch_at code 3 0x9ac12000 refl p3) refl (does_9ac12000 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 16) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3403c00 c5 (fetch_at code 4 0xd3403c00 refl p4) refl (does_d3403c00 rights c4) (
+    let few : modulo b 16 < 16 = modulo-lt 16 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 16 = masked_amount_16 _ b (amount_16 right (x cpu 1) b held_b) in
+    let low : x c3 0 % 2 ^ 64 % 2 ^ 16 ≡ x cpu 0 % 2 ^ 16 = omega in
+    arrived (record {
+      in_x0 = fold_16 _ _ (shl_16 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64) (x cpu 0) (modulo b 16) low amount few ∙ sym (shl_bits strict i16 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shr_strict_i16 : (right : IntTy) → Correct (S.shr strict) i16 right [ 0x93403c00, 0xd28001e9, 0x8a090021, 0x9ac12800, 0xd3403c00 ]
+shr_strict_i16 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (sign_extend 16 64 (x cpu 0)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x93403c00 c1 (fetch_at code 0 0x93403c00 refl p0) refl (does_93403c00 rights cpu) (
+    let c2 = put 9 (15) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28001e9 c2 (fetch_at code 1 0xd28001e9 refl p1) refl (does_d28001e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_asr 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12800 c4 (fetch_at code 3 0x9ac12800 refl p3) refl (does_9ac12800 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 16) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3403c00 c5 (fetch_at code 4 0xd3403c00 refl p4) refl (does_d3403c00 rights c4) (
+    let few : modulo b 16 < 16 = modulo-lt 16 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 16 = masked_amount_16 _ b (amount_16 right (x cpu 1) b held_b) in
+    let hm : x c3 0 % 2 ^ 64 ≡ word_of a = reduced (extended_i16 (x cpu 0) a fit_a held_a) in
+    arrived (record {
+      in_x0 = fold_16 _ _ (ap₂ (λ m n. shift_asr 64 m n % 2 ^ 16) hm amount ∙ ap (λ n. n % 2 ^ 16) (asr_word a (modulo b 16) (wide_i16 a fit_a) (omega only few)) ∙ low_word_16 (floor_div a (2 ^ modulo b 16)) ∙ sym (shr_bits strict i16 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shl_wrapping_i16 : (right : IntTy) → Correct (S.shl wrapping) i16 right [ 0xd3403c00, 0xd28001e9, 0x8a090021, 0x9ac12000, 0xd3403c00 ]
+shl_wrapping_i16 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 16) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3403c00 c1 (fetch_at code 0 0xd3403c00 refl p0) refl (does_d3403c00 rights cpu) (
+    let c2 = put 9 (15) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28001e9 c2 (fetch_at code 1 0xd28001e9 refl p1) refl (does_d28001e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsl 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12000 c4 (fetch_at code 3 0x9ac12000 refl p3) refl (does_9ac12000 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 16) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3403c00 c5 (fetch_at code 4 0xd3403c00 refl p4) refl (does_d3403c00 rights c4) (
+    let few : modulo b 16 < 16 = modulo-lt 16 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 16 = masked_amount_16 _ b (amount_16 right (x cpu 1) b held_b) in
+    let low : x c3 0 % 2 ^ 64 % 2 ^ 16 ≡ x cpu 0 % 2 ^ 16 = omega in
+    arrived (record {
+      in_x0 = fold_16 _ _ (shl_16 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64) (x cpu 0) (modulo b 16) low amount few ∙ sym (shl_bits wrapping i16 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shr_wrapping_i16 : (right : IntTy) → Correct (S.shr wrapping) i16 right [ 0x93403c00, 0xd28001e9, 0x8a090021, 0x9ac12800, 0xd3403c00 ]
+shr_wrapping_i16 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (sign_extend 16 64 (x cpu 0)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x93403c00 c1 (fetch_at code 0 0x93403c00 refl p0) refl (does_93403c00 rights cpu) (
+    let c2 = put 9 (15) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28001e9 c2 (fetch_at code 1 0xd28001e9 refl p1) refl (does_d28001e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_asr 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12800 c4 (fetch_at code 3 0x9ac12800 refl p3) refl (does_9ac12800 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 16) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3403c00 c5 (fetch_at code 4 0xd3403c00 refl p4) refl (does_d3403c00 rights c4) (
+    let few : modulo b 16 < 16 = modulo-lt 16 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 16 = masked_amount_16 _ b (amount_16 right (x cpu 1) b held_b) in
+    let hm : x c3 0 % 2 ^ 64 ≡ word_of a = reduced (extended_i16 (x cpu 0) a fit_a held_a) in
+    arrived (record {
+      in_x0 = fold_16 _ _ (ap₂ (λ m n. shift_asr 64 m n % 2 ^ 16) hm amount ∙ ap (λ n. n % 2 ^ 16) (asr_word a (modulo b 16) (wide_i16 a fit_a) (omega only few)) ∙ low_word_16 (floor_div a (2 ^ modulo b 16)) ∙ sym (shr_bits wrapping i16 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shl_strict_i32 : (right : IntTy) → Correct (S.shl strict) i32 right [ 0xd3407c00, 0xd28003e9, 0x8a090021, 0x9ac12000, 0xd3407c00 ]
+shl_strict_i32 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3407c00 c1 (fetch_at code 0 0xd3407c00 refl p0) refl (does_d3407c00 rights cpu) (
+    let c2 = put 9 (31) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28003e9 c2 (fetch_at code 1 0xd28003e9 refl p1) refl (does_d28003e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsl 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12000 c4 (fetch_at code 3 0x9ac12000 refl p3) refl (does_9ac12000 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 32) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3407c00 c5 (fetch_at code 4 0xd3407c00 refl p4) refl (does_d3407c00 rights c4) (
+    let few : modulo b 32 < 32 = modulo-lt 32 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 32 = masked_amount_32 _ b (amount_32 right (x cpu 1) b held_b) in
+    let low : x c3 0 % 2 ^ 64 % 2 ^ 32 ≡ x cpu 0 % 2 ^ 32 = omega in
+    arrived (record {
+      in_x0 = fold_32 _ _ (shl_32 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64) (x cpu 0) (modulo b 32) low amount few ∙ sym (shl_bits strict i32 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shr_strict_i32 : (right : IntTy) → Correct (S.shr strict) i32 right [ 0x93407c00, 0xd28003e9, 0x8a090021, 0x9ac12800, 0xd3407c00 ]
+shr_strict_i32 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (sign_extend 32 64 (x cpu 0)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x93407c00 c1 (fetch_at code 0 0x93407c00 refl p0) refl (does_93407c00 rights cpu) (
+    let c2 = put 9 (31) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28003e9 c2 (fetch_at code 1 0xd28003e9 refl p1) refl (does_d28003e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_asr 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12800 c4 (fetch_at code 3 0x9ac12800 refl p3) refl (does_9ac12800 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 32) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3407c00 c5 (fetch_at code 4 0xd3407c00 refl p4) refl (does_d3407c00 rights c4) (
+    let few : modulo b 32 < 32 = modulo-lt 32 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 32 = masked_amount_32 _ b (amount_32 right (x cpu 1) b held_b) in
+    let hm : x c3 0 % 2 ^ 64 ≡ word_of a = reduced (extended_i32 (x cpu 0) a fit_a held_a) in
+    arrived (record {
+      in_x0 = fold_32 _ _ (ap₂ (λ m n. shift_asr 64 m n % 2 ^ 32) hm amount ∙ ap (λ n. n % 2 ^ 32) (asr_word a (modulo b 32) (wide_i32 a fit_a) (omega only few)) ∙ low_word_32 (floor_div a (2 ^ modulo b 32)) ∙ sym (shr_bits strict i32 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shl_wrapping_i32 : (right : IntTy) → Correct (S.shl wrapping) i32 right [ 0xd3407c00, 0xd28003e9, 0x8a090021, 0x9ac12000, 0xd3407c00 ]
+shl_wrapping_i32 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (x cpu 0 % 2 ^ 32) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd3407c00 c1 (fetch_at code 0 0xd3407c00 refl p0) refl (does_d3407c00 rights cpu) (
+    let c2 = put 9 (31) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28003e9 c2 (fetch_at code 1 0xd28003e9 refl p1) refl (does_d28003e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_lsl 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12000 c4 (fetch_at code 3 0x9ac12000 refl p3) refl (does_9ac12000 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 32) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3407c00 c5 (fetch_at code 4 0xd3407c00 refl p4) refl (does_d3407c00 rights c4) (
+    let few : modulo b 32 < 32 = modulo-lt 32 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 32 = masked_amount_32 _ b (amount_32 right (x cpu 1) b held_b) in
+    let low : x c3 0 % 2 ^ 64 % 2 ^ 32 ≡ x cpu 0 % 2 ^ 32 = omega in
+    arrived (record {
+      in_x0 = fold_32 _ _ (shl_32 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64) (x cpu 0) (modulo b 32) low amount few ∙ sym (shl_bits wrapping i32 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shr_wrapping_i32 : (right : IntTy) → Correct (S.shr wrapping) i32 right [ 0x93407c00, 0xd28003e9, 0x8a090021, 0x9ac12800, 0xd3407c00 ]
+shr_wrapping_i32 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 0 (sign_extend 32 64 (x cpu 0)) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0x93407c00 c1 (fetch_at code 0 0x93407c00 refl p0) refl (does_93407c00 rights cpu) (
+    let c2 = put 9 (31) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0xd28003e9 c2 (fetch_at code 1 0xd28003e9 refl p1) refl (does_d28003e9 rights c1) (
+    let c3 = put 1 (bit_and (x c2 1 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x8a090021 c3 (fetch_at code 2 0x8a090021 refl p2) refl (does_8a090021 rights c2) (
+    let c4 = put 0 (shift_asr 64 (x c3 0 % 2 ^ 64) (x c3 1 % 2 ^ 64)) c3 in
+    let p4 : c4.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 4) = omega only p3 in
+    step 0x9ac12800 c4 (fetch_at code 3 0x9ac12800 refl p3) refl (does_9ac12800 rights c3) (
+    let c5 = put 0 (x c4 0 % 2 ^ 32) c4 in
+    let p5 : c5.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 5) = omega only p4 in
+    step 0xd3407c00 c5 (fetch_at code 4 0xd3407c00 refl p4) refl (does_d3407c00 rights c4) (
+    let few : modulo b 32 < 32 = modulo-lt 32 omega b in
+    let amount : x c3 1 % 2 ^ 64 ≡ modulo b 32 = masked_amount_32 _ b (amount_32 right (x cpu 1) b held_b) in
+    let hm : x c3 0 % 2 ^ 64 ≡ word_of a = reduced (extended_i32 (x cpu 0) a fit_a held_a) in
+    arrived (record {
+      in_x0 = fold_32 _ _ (ap₂ (λ m n. shift_asr 64 m n % 2 ^ 32) hm amount ∙ ap (λ n. n % 2 ^ 32) (asr_word a (modulo b 32) (wide_i32 a fit_a) (omega only few)) ∙ low_word_32 (floor_div a (2 ^ modulo b 32)) ∙ sym (shr_bits wrapping i32 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p5;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))))
+
+pub shl_strict_i64 : (right : IntTy) → Correct (S.shl strict) i64 right [ 0xd28007e9, 0x8a090021, 0x9ac12000 ]
+shl_strict_i64 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (63) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd28007e9 c1 (fetch_at code 0 0xd28007e9 refl p0) refl (does_d28007e9 rights cpu) (
+    let c2 = put 1 (bit_and (x c1 1 % 2 ^ 64) (x c1 9 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x8a090021 c2 (fetch_at code 1 0x8a090021 refl p1) refl (does_8a090021 rights c1) (
+    let c3 = put 0 (shift_lsl 64 (x c2 0 % 2 ^ 64) (x c2 1 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9ac12000 c3 (fetch_at code 2 0x9ac12000 refl p2) refl (does_9ac12000 rights c2) (
+    let few : modulo b 64 < 64 = modulo-lt 64 omega b in
+    let amount : x c2 1 % 2 ^ 64 ≡ modulo b 64 = masked_amount_64 _ b (amount_64 right (x cpu 1) b held_b) in
+    let low : x c2 0 % 2 ^ 64 % 2 ^ 64 ≡ x cpu 0 % 2 ^ 64 = omega in
+    arrived (record {
+      in_x0 = fold_64 _ _ (shl_64 (x c2 0 % 2 ^ 64) (x c2 1 % 2 ^ 64) (x cpu 0) (modulo b 64) low amount few ∙ sym (shl_bits strict i64 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub shr_strict_i64 : (right : IntTy) → Correct (S.shr strict) i64 right [ 0xd28007e9, 0x8a090021, 0x9ac12800 ]
+shr_strict_i64 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (63) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd28007e9 c1 (fetch_at code 0 0xd28007e9 refl p0) refl (does_d28007e9 rights cpu) (
+    let c2 = put 1 (bit_and (x c1 1 % 2 ^ 64) (x c1 9 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x8a090021 c2 (fetch_at code 1 0x8a090021 refl p1) refl (does_8a090021 rights c1) (
+    let c3 = put 0 (shift_asr 64 (x c2 0 % 2 ^ 64) (x c2 1 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9ac12800 c3 (fetch_at code 2 0x9ac12800 refl p2) refl (does_9ac12800 rights c2) (
+    let few : modulo b 64 < 64 = modulo-lt 64 omega b in
+    let amount : x c2 1 % 2 ^ 64 ≡ modulo b 64 = masked_amount_64 _ b (amount_64 right (x cpu 1) b held_b) in
+    let hm : x c2 0 % 2 ^ 64 ≡ word_of a = extended_i64 (x cpu 0) a fit_a held_a in
+    arrived (record {
+      in_x0 = fold_64 _ _ (ap₂ (λ m n. shift_asr 64 m n % 2 ^ 64) hm amount ∙ ap (λ n. n % 2 ^ 64) (asr_word a (modulo b 64) fit_a (omega only few)) ∙ low_word_64 (floor_div a (2 ^ modulo b 64)) ∙ sym (shr_bits strict i64 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub shl_wrapping_i64 : (right : IntTy) → Correct (S.shl wrapping) i64 right [ 0xd28007e9, 0x8a090021, 0x9ac12000 ]
+shl_wrapping_i64 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (63) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd28007e9 c1 (fetch_at code 0 0xd28007e9 refl p0) refl (does_d28007e9 rights cpu) (
+    let c2 = put 1 (bit_and (x c1 1 % 2 ^ 64) (x c1 9 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x8a090021 c2 (fetch_at code 1 0x8a090021 refl p1) refl (does_8a090021 rights c1) (
+    let c3 = put 0 (shift_lsl 64 (x c2 0 % 2 ^ 64) (x c2 1 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9ac12000 c3 (fetch_at code 2 0x9ac12000 refl p2) refl (does_9ac12000 rights c2) (
+    let few : modulo b 64 < 64 = modulo-lt 64 omega b in
+    let amount : x c2 1 % 2 ^ 64 ≡ modulo b 64 = masked_amount_64 _ b (amount_64 right (x cpu 1) b held_b) in
+    let low : x c2 0 % 2 ^ 64 % 2 ^ 64 ≡ x cpu 0 % 2 ^ 64 = omega in
+    arrived (record {
+      in_x0 = fold_64 _ _ (shl_64 (x c2 0 % 2 ^ 64) (x c2 1 % 2 ^ 64) (x cpu 0) (modulo b 64) low amount few ∙ sym (shl_bits wrapping i64 (x cpu 0) a b v held_a gives));
+      untouched = λ i other. grind_qf;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))
+
+pub shr_wrapping_i64 : (right : IntTy) → Correct (S.shr wrapping) i64 right [ 0xd28007e9, 0x8a090021, 0x9ac12800 ]
+shr_wrapping_i64 right image rights cpu a b v start code fit_a fit_b held_a held_b gives =
+    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in
+    let c1 = put 9 (63) cpu in
+    let p1 : c1.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 1) = omega only p0 in
+    step 0xd28007e9 c1 (fetch_at code 0 0xd28007e9 refl p0) refl (does_d28007e9 rights cpu) (
+    let c2 = put 1 (bit_and (x c1 1 % 2 ^ 64) (x c1 9 % 2 ^ 64)) c1 in
+    let p2 : c2.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 2) = omega only p1 in
+    step 0x8a090021 c2 (fetch_at code 1 0x8a090021 refl p1) refl (does_8a090021 rights c1) (
+    let c3 = put 0 (shift_asr 64 (x c2 0 % 2 ^ 64) (x c2 1 % 2 ^ 64)) c2 in
+    let p3 : c3.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 3) = omega only p2 in
+    step 0x9ac12800 c3 (fetch_at code 2 0x9ac12800 refl p2) refl (does_9ac12800 rights c2) (
+    let few : modulo b 64 < 64 = modulo-lt 64 omega b in
+    let amount : x c2 1 % 2 ^ 64 ≡ modulo b 64 = masked_amount_64 _ b (amount_64 right (x cpu 1) b held_b) in
+    let hm : x c2 0 % 2 ^ 64 ≡ word_of a = extended_i64 (x cpu 0) a fit_a held_a in
+    arrived (record {
+      in_x0 = fold_64 _ _ (ap₂ (λ m n. shift_asr 64 m n % 2 ^ 64) hm amount ∙ ap (λ n. n % 2 ^ 64) (asr_word a (modulo b 64) fit_a (omega only few)) ∙ low_word_64 (floor_div a (2 ^ modulo b 64)) ∙ sym (shr_bits wrapping i64 a b v gives));
+      untouched = λ i other. grind_qf;
+      next = p3;
+      same_memory = refl;
+      same_sp = refl;
+      same_v = refl;
+      same_fpcr = refl;
+      same_fpsr = refl;
+      same_tpidrro = refl;
+      same_exclusive = refl;
+    }))))

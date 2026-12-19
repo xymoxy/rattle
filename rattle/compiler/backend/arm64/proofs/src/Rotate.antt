@@ -1,0 +1,226 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Rotation. The language names each bit of the result, and the processor moves two halves.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Bitwise use lsr_word
+from Arm64Ops.Spec use encoded
+from Arm64Ops.Values use encoded_some, to_bits-from_bits, to_bits-lt
+from RattleArm64.Words use shift_lsl, shift_lsr, shift_ror, trunc
+from RattleIntegers.Integer use modulo, neg_ℤ, ℤ
+from RattleIntegers.Proofs.Modulo use modulo-lt, modulo-neg
+from RattleLanguage.Bits use bit_at, rotated_right, sum_places
+from RattleLanguage.Operators use int_binary, rotated
+from RattleLanguage.Syntax use IntTy
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value, to_bits, width
+from native.Bits use
+    bit_or-mod-two-pow, bit_or_comm, mul-two-pow-bit_or, test_bit, test_bit-div-two-pow,
+    test_bit-mod-two-pow, test_bit-mul-two-pow-add_of_le, test_bit-mul-two-pow-add_of_lt, two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb, ltb
+from native.Nat use add-mul-mod_self_right, add_comm, div-le_self, div-one, mod-mod, mod-one, div-add-mod', div-lt_iff_lt-mul, mod-eq_of_lt, mod-lt, pow-add, pow-suc
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+same_places : (n : ℕ) (f g : ℕ → ℕ) → ((p : ℕ) → p < n → f p ≡ g p) → sum_places n f ≡ sum_places n g
+same_places zero f g same = refl
+same_places (suc n) f g same =
+    ap₂ ◌+◌ (same n omega) (same_places n f g λ p less. same p omega)
+
+mod_double : (m q : ℕ) → 0 < q → m % (q * 2) ≡ m / q % 2 * q + m % q
+mod_double m q q_pos =
+    let d = m / q in
+    let top : d / 2 * 2 + d % 2 ≡ d = div-add-mod' d 2 in
+    let whole : d * q + m % q ≡ m = div-add-mod' m q in
+    let rest : m % q < q = mod-lt m q_pos in
+    let bit : d % 2 < 2 = omega in
+    let split : d * q ≡ d / 2 * (q * 2) + d % 2 * q = ap (λ n. n * q) (sym top) ∙ omega in
+    let parts : m ≡ d % 2 * q + m % q + d / 2 * (q * 2) = omega only (whole, split) in
+    let small : d % 2 * q + m % q < q * 2 = low (d % 2) bit rest in
+    ap (λ n. n % (q * 2)) parts ∙ add-mul-mod_self_right (d % 2 * q + m % q) (d / 2) (q * 2) ∙ mod-eq_of_lt small
+  where
+    low : (t : ℕ) → t < 2 → m % q < q → t * q + m % q < q * 2
+    low zero _ rest = omega
+    low (suc zero) _ rest = omega
+    low (suc (suc t)) few rest = absurd omega
+
+digits : (n m : ℕ) → sum_places n (λ p. cond (test_bit m p) (2 ^ p) 0) ≡ m % 2 ^ n
+unfolding test_bit
+digits zero m = omega
+digits (suc n) m =
+    let double : 2 ^ suc n ≡ 2 ^ n * 2 = pow-suc 2 n in
+    rw (digits n m) (go (m / 2 ^ n % 2) refl omega ∙ sym (mod_double m (2 ^ n) (two-pow-pos n)) ∙ ap (λ q. m % q) (sym double))
+  where
+    go : (t : ℕ) → m / 2 ^ n % 2 ≡ t → t < 2
+        → cond (eqb (m / 2 ^ n % 2) 1) (2 ^ n) 0 + m % 2 ^ n ≡ m / 2 ^ n % 2 * 2 ^ n + m % 2 ^ n
+    go zero is few = rw is omega
+    go (suc zero) is few = rw is omega
+    go (suc (suc t)) is few = absurd omega
+
+-- The low `k` bits go above the others.
+abbrev pub turned : (w n k : ℕ) → ℕ
+turned w n k = (n % 2 ^ k) * 2 ^ (w - k) + n / 2 ^ k
+
+halves : (w k : ℕ) → k ≤ w → 2 ^ k * 2 ^ (w - k) ≡ 2 ^ w
+halves w k small = let sum : k + (w - k) ≡ w = omega in sym (pow-add 2 k (w - k)) ∙ ap (λ n. 2 ^ n) sum
+
+high_small : (w n k : ℕ) → n < 2 ^ w → k ≤ w → n / 2 ^ k < 2 ^ (w - k)
+high_small w n k small less =
+    (div-lt_iff_lt-mul (two-pow-pos k)).1 (omega only (halves w k less, small))
+
+pub turned-lt : (w n k : ℕ) → n < 2 ^ w → k ≤ w → turned w n k < 2 ^ w
+turned-lt w n k small less =
+    grind only (halves w k less, high_small w n k small less, mod-lt n (two-pow-pos k))
+
+swap_place : (p k w : ℕ) → p < w - k → (p + k) % w ≡ k + p
+swap_place p k w below =
+    let same : p + k ≡ k + p = omega in
+    let small : k + p < w = omega in ap (λ m. m % w) same ∙ mod-eq_of_lt small
+
+wrap_place : (p k w : ℕ) → w - k ≤ p → p < w → k < w → (p + k) % w ≡ p - (w - k)
+wrap_place p k w above here less =
+    let same : p + k ≡ p - (w - k) + 1 * w = omega in
+    let small : p - (w - k) < w = omega in
+    ap (λ m. m % w) same ∙ add-mul-mod_self_right (p - (w - k)) 1 w ∙ mod-eq_of_lt small
+
+turned_bit : (w n k p : ℕ) → n < 2 ^ w → k < w → p < w
+    → test_bit (turned w n k) p ≡ test_bit n ((p + k) % w)
+turned_bit w n k p small less here = go (ltb p (w - k)) refl
+  where
+    go : (c : Bool) → ltb p (w - k) ≡ c → test_bit (turned w n k) p ≡ test_bit n ((p + k) % w)
+    go true is =
+        let below : p < w - k = grind_qf only is in
+        let place : (p + k) % w ≡ k + p = swap_place p k w below in
+        test_bit-mul-two-pow-add_of_lt (w - k) (n % 2 ^ k) (n / 2 ^ k) p below
+        ∙ test_bit-div-two-pow k n p
+        ∙ ap (test_bit n) (sym place)
+    go false is =
+        let above : w - k ≤ p = grind_qf only is in
+        let low : ltb (p - (w - k)) k ≡ true = grind_qf only (above, here, less) in
+        test_bit-mul-two-pow-add_of_le (w - k) (n % 2 ^ k) (n / 2 ^ k) p
+          (high_small w n k small (omega only less)) above
+        ∙ test_bit-mod-two-pow k n (p - (w - k))
+        ∙ ap (λ c. c && test_bit n (p - (w - k))) low
+        ∙ ap (test_bit n) (sym (wrap_place p k w above here less))
+
+pub turned_is : (w n k : ℕ) → n < 2 ^ w → k < w → rotated_right w n k ≡ turned w n k
+unfolding test_bit
+turned_is w n k small less =
+    same_places w (λ p. cond (bit_at n ((p + k) % w)) (2 ^ p) 0) (λ p. cond (test_bit (turned w n k) p) (2 ^ p) 0)
+      (λ p here. ap (λ c. cond c (2 ^ p) 0) (sym (turned_bit w n k p small less here)))
+    ∙ digits w (turned w n k)
+    ∙ mod-eq_of_lt (turned-lt w n k small (omega only less))
+
+width_pos : (ty : IntTy) → 0 < width ty
+width_pos S.u8 = omega
+width_pos S.u16 = omega
+width_pos S.u32 = omega
+width_pos S.u64 = omega
+width_pos S.u128 = omega
+width_pos S.i8 = omega
+width_pos S.i16 = omega
+width_pos S.i32 = omega
+width_pos S.i64 = omega
+width_pos S.i128 = omega
+
+rotated_bits : (ty : IntTy) (a b : ℤ) (v : Value)
+    → some (rotated ty a b) ≡ some v
+    → encoded v ≡ turned (width ty) (to_bits ty a) (modulo b (width ty))
+rotated_bits ty a b v gives =
+    let k = modulo b (width ty) in
+    let less : k < width ty = modulo-lt (width ty) (width_pos ty) b in
+    let is = turned_is (width ty) (to_bits ty a) k (to_bits-lt ty a) less in
+    let small = turned-lt (width ty) (to_bits ty a) k (to_bits-lt ty a) (omega only less) in
+    sym (ap encoded_some gives)
+    ∙ to_bits-from_bits ty _ (subst (λ n. n < 2 ^ width ty) (sym is) small)
+    ∙ is
+
+pub right_bits : (ty : IntTy) (a b : ℤ) (v : Value)
+    → int_binary S.rotate_right ty a b ≡ some v
+    → encoded v ≡ turned (width ty) (to_bits ty a) (modulo b (width ty))
+right_bits ty a b v gives = rotated_bits ty a b v gives
+
+pub left_bits : (ty : IntTy) (a b : ℤ) (v : Value)
+    → int_binary S.rotate_left ty a b ≡ some v
+    → encoded v ≡ turned (width ty) (to_bits ty a) ((width ty - modulo b (width ty)) % width ty)
+left_bits ty a b v gives =
+    rotated_bits ty a (neg_ℤ b) v gives
+    ∙ ap (turned (width ty) (to_bits ty a)) (modulo-neg (width ty) (width_pos ty) b)
+
+pub turned_by_zero : (w n k : ℕ) → k ≡ 0 → turned w n k ≡ n
+turned_by_zero w n k zero_ =
+    let none_ : n % 2 ^ 0 ≡ 0 = mod-one n in
+    let all : n / 2 ^ 0 ≡ n = div-one n in
+    let start : 0 * 2 ^ (w - 0) + n ≡ n = omega in rw (zero_, none_, all) start
+
+pub zero_of : (n : ℕ) → eqb n 0 ≡ true → n ≡ 0
+zero_of n is = grind_qf only is
+
+pub not_zero_of : (n k : ℕ) → n ≡ k → eqb n 0 ≡ false → 0 < k
+not_zero_of n k same is = grind_qf only (same, is)
+
+-- `ror`, at either width.
+pub ror_turns : (w n k : ℕ) → n < 2 ^ w → k < w → shift_ror w n k ≡ turned w n k
+ror_turns w n k small less = go (eqb k 0) refl
+  where
+    ek : k % w ≡ k
+    ek = mod-eq_of_lt less
+    en : n % 2 ^ w ≡ n
+    en = mod-eq_of_lt small
+    go : (c : Bool) → eqb k 0 ≡ c → shift_ror w n k ≡ turned w n k
+    go true is =
+        let k0 : k ≡ 0 = grind_qf only is in
+        ap (λ c. cond c (n % 2 ^ w) (trunc w (n % 2 ^ w / 2 ^ (k % w) + (n % 2 ^ w % 2 ^ (k % w)) * 2 ^ (w - k % w))))
+            (ap (λ j. eqb j 0) ek ∙ is)
+        ∙ en
+        ∙ sym (turned_by_zero w n k k0)
+    go false is =
+        ap (λ c. cond c (n % 2 ^ w) (trunc w (n % 2 ^ w / 2 ^ (k % w) + (n % 2 ^ w % 2 ^ (k % w)) * 2 ^ (w - k % w))))
+            (ap (λ j. eqb j 0) ek ∙ is)
+        ∙ ap₂ (λ m j. trunc w (m / 2 ^ j + (m % 2 ^ j) * 2 ^ (w - j))) en ek
+        ∙ ap (trunc w) (add_comm (n / 2 ^ k) ((n % 2 ^ k) * 2 ^ (w - k)))
+        ∙ mod-eq_of_lt (turned-lt w n k small (omega only less))
+
+-- Below 32 bits there is no `ror`, and the two halves are shifted and joined in a wider register.
+mod _ (w n k : ℕ) (w_fits : w ≤ 32) (small : n < 2 ^ w) (some_ : 0 < k) (less : k < w) where
+  low_half : shift_lsr 64 n k % 2 ^ 64 % 2 ^ 64 ≡ n / 2 ^ k
+  low_half =
+      let n_small : n < 2 ^ 64 = grind only (small, two-pow-le-two-pow w 64 (omega only w_fits)) in
+      let quotient : n / 2 ^ k ≤ n = div-le_self n (2 ^ k) in
+      ap (λ m. m % 2 ^ 64 % 2 ^ 64) (lsr_word n k n_small (omega only (w_fits, less)))
+      ∙ omega only (quotient, n_small)
+
+  high_half : shift_lsl 64 n (w - k) % 2 ^ 64 % 2 ^ 64 % 2 ^ w ≡ (n % 2 ^ k) * 2 ^ (w - k)
+  high_half =
+      let j = w - k in
+      let ej : j % 64 ≡ j = omega only (w_fits, some_) in
+      let en : n % 2 ^ 64 ≡ n =
+        mod-eq_of_lt (grind only (small, two-pow-le-two-pow w 64 (omega only w_fits))) in
+      let p = n * 2 ^ j in
+      let r = n % 2 ^ k in
+      let p_small : p < 2 ^ 64 =
+        grind only (small, two-pow-le-two-pow w 32 w_fits, two-pow-le-two-pow j 32 (omega only w_fits)) in
+      let drop : p % 2 ^ 64 % 2 ^ 64 % 2 ^ 64 ≡ p = omega only p_small in
+      let whole : n / 2 ^ k * 2 ^ k + r ≡ n = div-add-mod' n (2 ^ k) in
+      let pieces : p ≡ r * 2 ^ j + n / 2 ^ k * 2 ^ w =
+        grind only (whole, halves w k (omega only less)) in
+      let r_small : r * 2 ^ j < 2 ^ w =
+        grind only (halves w k (omega only less), mod-lt n (two-pow-pos k), two-pow-pos j) in
+      ap₂ (λ m i. m * 2 ^ i % 2 ^ 64 % 2 ^ 64 % 2 ^ 64 % 2 ^ w) en ej
+      ∙ ap (λ m. m % 2 ^ w) drop
+      ∙ ap (λ m. m % 2 ^ w) pieces
+      ∙ add-mul-mod_self_right (r * 2 ^ j) (n / 2 ^ k) (2 ^ w)
+      ∙ mod-eq_of_lt r_small
+
+  pub joined :
+      bit_or (shift_lsl 64 n (w - k) % 2 ^ 64 % 2 ^ 64) (shift_lsr 64 n k % 2 ^ 64 % 2 ^ 64) % 2 ^ w
+        ≡ turned w n k
+  joined =
+      let b_small : n / 2 ^ k < 2 ^ (w - k) = high_small w n k small (omega only less) in
+      let b_low : n / 2 ^ k % 2 ^ w ≡ n / 2 ^ k =
+        mod-eq_of_lt (omega only (div-le_self n (2 ^ k), small)) in
+      bit_or-mod-two-pow w _ _
+      ∙ ap₂ bit_or high_half (ap (λ m. m % 2 ^ w) low_half ∙ b_low)
+      ∙ mul-two-pow-bit_or (w - k) (n % 2 ^ k) (n / 2 ^ k) b_small
