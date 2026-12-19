@@ -143,6 +143,8 @@ def write_module(name, doc, bodies, pre="", uses=()):
     names = {k: v.split() for k, v in NAMES.items()}
     for m in HAND:
         names["Arm64Ops." + m] = [a or b for a, b in re.findall(r"^(?:abbrev |unfoldable )?pub ([^\s:]+) :|^pub record (\w+)", open(f"src/{m}.antt").read(), re.M)]
+    if name == "RemaindersOfFloats":
+        names["Arm64Ops.FloatRemainder"] += "Steps large not_a_number nothing up_to above below from_on alike unlike".split()
     lines = []
     for module, all_names in sorted(names.items()):
         used = [] if module.endswith("." + name) else [n for n in all_names if n in toks or ("◌" in n and n.strip("◌") in toks and n != "◌∷◌")]
@@ -169,7 +171,7 @@ NAMES = {
     "RattleArm64.Words": "add_with_carry al cc clz_op cond_holds cs eq ge gt hi le ls lt mi msub_op ne nv pl rbit_op rev16_op rev32_op rev64_op sbfm_op sdiv_op shift_asr shift_lsl shift_lsr shift_ror sign_extend smulh_op sub_with_borrow trunc ubfm_op udiv_op umulh_op vc vs",
     "Arm64Ops.Rounds": ROUNDS,
     "Arm64Ops.Casts": " ".join(f"{how}_{f}_{t}" for how in ("cast", "saturated") for f in ("i64", "u64") for t in BITS),
-    "RattleArm64.Simd": "fcvtzs fcvtzu fp_abs fp_add fp_cmp fp_cvt fp_div fp_maxnm fp_minnm fp_mul fp_neg fp_rint fp_sqrt fp_sub scvtf ucvtf",
+    "RattleArm64.Simd": "fp_bits fcvtzs fcvtzu fp_abs fp_add fp_cmp fp_cvt fp_div fp_maxnm fp_minnm fp_mul fp_neg fp_rint fp_sqrt fp_sub scvtf ucvtf",
     "RattleIeee.Arithmetic": "ties_away ties_even toward_negative toward_positive toward_zero",
     "RattleIeee.Float": "binary32 binary64 is_nan",
     "RattleIntegers.Integer": "eqb_ℤ floor_div leb_ℤ ltb_ℤ magnitude modulo neg_ℤ negsuc pos ℤ ◌*ℤ◌ ◌+ℤ◌ ◌-ℤ◌ ◌/ℤ◌ ◌%ℤ◌",

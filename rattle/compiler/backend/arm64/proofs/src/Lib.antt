@@ -52,6 +52,7 @@ pub mod Casts
 pub mod Wider
 pub mod FloatOperations
 pub mod CastsOfFloats
+pub mod RemaindersOfFloats
 pub mod CarrylessProducts
 pub mod Rounds
 pub mod LongDivision

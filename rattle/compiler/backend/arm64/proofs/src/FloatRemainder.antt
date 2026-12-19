@@ -12,6 +12,7 @@ from Arm64Ops.FloatSigns use result_seen
 from Arm64Ops.Grid use by_order
 from Arm64Ops.LongFloats use
     Dividing, at_last, divided, doubled, halved, infinity_passes, leaves_it, passed, starts, takes_it
+from Arm64Ops.Order use compared
 from Arm64Ops.Patterns use IsPattern, IsResult, half_pattern, infinity_pattern, nan_pattern, sign_pattern
 from Arm64Ops.Remainders use
     IsLeft, IsRemainder, by_nan, by_zero, has_payload, is_exact_remainder, is_invalid, is_own_remainder,
@@ -24,7 +25,7 @@ from Arm64Ops.Spec use Loaded, Reaches, arrived, by_cases, is_scratch
 from Arm64Ops.Units use HasUnits, infinity, limits, special_pattern, units_grow, units_of
 from RattleArm64.Simd use fp_add, fp_bits, fp_mul, fp_sub
 from RattleArm64.Step use Registers
-from RattleArm64.Words use trunc
+from RattleArm64.Words use cc, cond_holds, eq, ls, trunc
 from RattleFunction.Processor use Cpu, Image, Rights
 use RattleIeee.Arithmetic
 from RattleIeee.Bits use hid, of_bits
@@ -57,8 +58,8 @@ Same f s r = s % 2 ^ fp_bits f ≡ r % 2 ^ fp_bits f
 abbrev pub size_of : Format → (register : ℕ) → ℕ
 size_of f r = bit_and (r % 2 ^ fp_bits f) (sign_pattern f - 1)
 
-abbrev pub sign_of : Format → (register : ℕ) → ℕ
-sign_of f r = bit_and (r % 2 ^ fp_bits f) (sign_pattern f)
+abbrev pub own_sign_of : Format → (register : ℕ) → ℕ
+own_sign_of f r = bit_and (r % 2 ^ fp_bits f) (sign_pattern f)
 
 -- Why there is no remainder.
 pub data Invalid (f : Format) (a b : ℕ) : Type 0 where
@@ -70,9 +71,9 @@ pub record Checked (f : Format) (base index : ℕ) (before after : Cpu Registers
   pub there : after.registers.pc ≡ trunc 64 (base + 4 * index)
   pub keeps : Keeps is_scratch 2 before after
   pub divisor : x after 1 ≡ size_of f (x before 1)
-  pub sign : x after 4 ≡ sign_of f (x before 0)
+  pub sign : x after 4 ≡ own_sign_of f (x before 0)
 
-mod _ (f : Format) (words : List ℕ) where
+mod _ (f : Format) (words : List ℕ) (at_double at_enter at_halve at_subtract at_done : ℕ) where
   abbrev pub Part : (index : ℕ) → ((cpu : Cpu Registers) (base : ℕ) (Next : Cpu Registers → Type 0) → Type 0) → Type 1
   Part index Goes =
       (image : Image) (rights : Rights) (base : ℕ) (P : Cpu Registers → Type 0)
@@ -84,40 +85,40 @@ mod _ (f : Format) (words : List ℕ) where
 
   pub record Steps : Type 1 where
     pub checks : Part 0 λ cpu base Next.
-        ((c : Cpu Registers) → Checked f base 36 cpu c → x c 2 ≡ nan_pattern f
+        ((c : Cpu Registers) → Checked f base at_done cpu c → x c 2 ≡ nan_pattern f
           → Invalid f (size_of f (x cpu 0)) (size_of f (x cpu 1)) → Next c)
-        × ((c : Cpu Registers) → Checked f base 15 cpu c → x c 2 ≡ size_of f (x cpu 0) → x c 0 ≡ size_of f (x cpu 1)
+        × ((c : Cpu Registers) → Checked f base at_double cpu c → x c 2 ≡ size_of f (x cpu 0) → x c 0 ≡ size_of f (x cpu 1)
           → (size_of f (x cpu 0) < infinity f) × (0 < size_of f (x cpu 1)) × (size_of f (x cpu 1) ≤ infinity f) → Next c)
-    pub doubles : Part 15 λ cpu base Next.
+    pub doubles : Part at_double λ cpu base Next.
         (x cpu 0 < 2 ^ 64) × (x cpu 2 < 2 ^ 64)
-        × ((c : Cpu Registers) → Moved base 15 cpu c → x c 2 ≡ x cpu 2 → (s : ℕ) → Same f s (x cpu 0)
+        × ((c : Cpu Registers) → Moved base at_double cpu c → x c 2 ≡ x cpu 2 → (s : ℕ) → Same f s (x cpu 0)
           → x c 0 ≡ fp_add f s s → x c 0 ≤ x cpu 2 → Next c)
-        × ((c : Cpu Registers) → Moved base 21 cpu c → x c 2 ≡ x cpu 2 → x c 3 ≡ x cpu 0 → (s w : ℕ) → Same f s (x cpu 0)
+        × ((c : Cpu Registers) → Moved base at_enter cpu c → x c 2 ≡ x cpu 2 → x c 3 ≡ x cpu 0 → (s w : ℕ) → Same f s (x cpu 0)
           → w ≡ fp_add f s s → x cpu 2 < w → Next c)
-    pub enters : Part 21 λ cpu base Next.
-        (c : Cpu Registers) → Moved base 29 cpu c → x c 2 ≡ x cpu 2 → x c 3 ≡ x cpu 3 → x c 9 ≡ half_pattern f → Next c
-    pub halves : Part 23 λ cpu base Next.
+    pub enters : Part at_enter λ cpu base Next.
+        (c : Cpu Registers) → Moved base at_subtract cpu c → x c 2 ≡ x cpu 2 → x c 3 ≡ x cpu 3 → x c 9 ≡ half_pattern f → Next c
+    pub halves : Part at_halve λ cpu base Next.
         (x cpu 1 < 2 ^ 64) × (x cpu 3 < 2 ^ 64)
-        × ((c : Cpu Registers) → Moved base 36 cpu c → x c 2 ≡ x cpu 2 → x cpu 3 ≡ x cpu 1 → Next c)
-        × ((c : Cpu Registers) → Moved base 29 cpu c → x c 2 ≡ x cpu 2 → x c 9 ≡ x cpu 9 → (s t : ℕ) → Same f s (x cpu 3)
+        × ((c : Cpu Registers) → Moved base at_done cpu c → x c 2 ≡ x cpu 2 → x cpu 3 ≡ x cpu 1 → Next c)
+        × ((c : Cpu Registers) → Moved base at_subtract cpu c → x c 2 ≡ x cpu 2 → x c 9 ≡ x cpu 9 → (s t : ℕ) → Same f s (x cpu 3)
           → Same f t (x cpu 9) → x c 3 ≡ fp_mul f s t → (x cpu 3 ≡ x cpu 1 → ⊥) → Next c)
-    pub subtracts : Part 29 λ cpu base Next.
+    pub subtracts : Part at_subtract λ cpu base Next.
         (x cpu 2 < 2 ^ 64) × (x cpu 3 < 2 ^ 64)
-        × ((c : Cpu Registers) → Moved base 23 cpu c → x c 2 ≡ x cpu 2 → x c 3 ≡ x cpu 3 → x c 9 ≡ x cpu 9 → x cpu 2 < x cpu 3 → Next c)
-        × ((c : Cpu Registers) → Moved base 23 cpu c → x c 3 ≡ x cpu 3 → x c 9 ≡ x cpu 9 → (s t : ℕ) → Same f s (x cpu 2)
+        × ((c : Cpu Registers) → Moved base at_halve cpu c → x c 2 ≡ x cpu 2 → x c 3 ≡ x cpu 3 → x c 9 ≡ x cpu 9 → x cpu 2 < x cpu 3 → Next c)
+        × ((c : Cpu Registers) → Moved base at_halve cpu c → x c 3 ≡ x cpu 3 → x c 9 ≡ x cpu 9 → (s t : ℕ) → Same f s (x cpu 2)
           → Same f t (x cpu 3) → x c 2 ≡ fp_sub f s t → x cpu 3 ≤ x cpu 2 → Next c)
-    pub ends : Part 36 λ cpu base Next.
-        (c : Cpu Registers) → c.registers.pc ≡ trunc 64 (base + 4 * 37) → Keeps is_scratch 2 cpu c
+    pub ends : Part at_done λ cpu base Next.
+        (c : Cpu Registers) → c.registers.pc ≡ trunc 64 (base + 4 * suc at_done) → Keeps is_scratch 2 cpu c
           → x c 0 ≡ bit_or (x cpu 2 % 2 ^ 64) (x cpu 4 % 2 ^ 64) % 2 ^ 64 → Next c
 
 word_below : (f : Format) → infinity f < 2 ^ 64
 word_below f = omega only (limits f).is_unsigned
 
 -- The walk through the words, with the numbers of `LongFloats`.
-mod _ (f : Format) (words : List ℕ) (steps : Steps f words) (image : Image) (rights : Rights) (base : ℕ)
+mod _ (f : Format) (words : List ℕ) (at_double at_enter at_halve at_subtract at_done : ℕ) (steps : Steps f words at_double at_enter at_halve at_subtract at_done) (image : Image) (rights : Rights) (base : ℕ)
     {P : Cpu Registers → Type 0} (code : Loaded image base words) (start : Cpu Registers) (a b : ℕ)
-    (out : (c : Cpu Registers) → c.registers.pc ≡ trunc 64 (base + 4 * 36) → Keeps is_scratch 2 start c
-      → x c 4 ≡ sign_of f (x start 0) → IsRemainder f a b (x c 2) → Reaches image rights P c) where
+    (out : (c : Cpu Registers) → c.registers.pc ≡ trunc 64 (base + 4 * at_done) → Keeps is_scratch 2 start c
+      → x c 4 ≡ own_sign_of f (x start 0) → IsRemainder f a b (x c 2) → Reaches image rights P c) where
   d : ℕ
   d = units_of f b
 
@@ -126,7 +127,7 @@ mod _ (f : Format) (words : List ℕ) (steps : Steps f words) (image : Image) (r
     there : c.registers.pc ≡ trunc 64 (base + 4 * index)
     keeps : Keeps is_scratch 2 start c
     divisor : x c 1 ≡ b
-    sign : x c 4 ≡ sign_of f (x start 0)
+    sign : x c 4 ≡ own_sign_of f (x start 0)
 
   go_on : {i j : ℕ} {c e : Cpu Registers} → Along i c → Moved base j c e → Along j e
   go_on along moved = record {
@@ -137,7 +138,7 @@ mod _ (f : Format) (words : List ℕ) (steps : Steps f words) (image : Image) (r
   }
 
   mod _ (has_b : b < infinity f) (some_b : 0 < d) (has_a : a < infinity f) where
-    finish : (c : Cpu Registers) → Along 36 c → HasUnits f (x c 2) (units_of f a % d) → Reaches image rights P c
+    finish : (c : Cpu Registers) → Along at_done c → HasUnits f (x c 2) (units_of f a % d) → Reaches image rights P c
     unfolding d
     finish c along has = out c along.there along.keeps along.sign (is_exact_remainder f a b has_a (x c 2) has_b some_b has)
 
@@ -146,7 +147,7 @@ mod _ (f : Format) (words : List ℕ) (steps : Steps f words) (image : Image) (r
     unfolding d
     here k c it = it
 
-    last : (k : ℕ) (c : Cpu Registers) → Along 23 c → Dividing f d (units_of f a) k (d * 2 ^ k) (x c 2) (x c 3)
+    last : (k : ℕ) (c : Cpu Registers) → Along at_halve c → Dividing f d (units_of f a) k (d * 2 ^ k) (x c 2) (x c 3)
         → x c 3 ≡ b → HasUnits f (x c 2) (units_of f a % d)
     unfolding d
     last k c along it same = divided f b (units_of f a) k (x c 2) (x c 3) it same
@@ -157,9 +158,9 @@ mod _ (f : Format) (words : List ℕ) (steps : Steps f words) (image : Image) (r
     unfolding d
     half_of k c it w s t one other is = halved f b (units_of f a) k (x c 2) (x c 3) w s t it one other is
 
-    subtracting : (k : ℕ) (c : Cpu Registers) → Along 29 c → x c 9 ≡ half_pattern f
+    subtracting : (k : ℕ) (c : Cpu Registers) → Along at_subtract c → x c 9 ≡ half_pattern f
         → Dividing f d (units_of f a) k (2 * (d * 2 ^ k)) (x c 2) (x c 3)
-        → ((e : Cpu Registers) → Along 23 e → x e 9 ≡ half_pattern f
+        → ((e : Cpu Registers) → Along at_halve e → x e 9 ≡ half_pattern f
             → Dividing f d (units_of f a) k (d * 2 ^ k) (x e 2) (x e 3) → Reaches image rights P e)
         → Reaches image rights P c
     subtracting k c along half it rest =
@@ -175,7 +176,7 @@ mod _ (f : Format) (words : List ℕ) (steps : Steps f words) (image : Image) (r
               (subst (Dividing f d (units_of f a) k (d * 2 ^ k) (x e 2)) (sym three)
                 (takes_it f d (units_of f a) k (x c 2) (x c 3) (x e 2) s t it enough one other is)))
 
-    halving : (k : ℕ) (c : Cpu Registers) → Along 23 c → x c 9 ≡ half_pattern f
+    halving : (k : ℕ) (c : Cpu Registers) → Along at_halve c → x c 9 ≡ half_pattern f
         → Dividing f d (units_of f a) k (d * 2 ^ k) (x c 2) (x c 3)
         → Reaches image rights P c
     halving zero c along half it =
@@ -199,8 +200,8 @@ mod _ (f : Format) (words : List ℕ) (steps : Steps f words) (image : Image) (r
               (halving k))
 
     -- The multiple is past the dividend, and is halved from here on.
-    turns : (k : ℕ) (c e : Cpu Registers) → Along 15 c → HasUnits f (x c 0) (d * 2 ^ k) → HasUnits f (x c 2) (units_of f a)
-        → Moved base 21 c e → x e 2 ≡ x c 2 → x e 3 ≡ x c 0 → (s w : ℕ) → Same f s (x c 0) → w ≡ fp_add f s s → x c 2 < w
+    turns : (k : ℕ) (c e : Cpu Registers) → Along at_double c → HasUnits f (x c 0) (d * 2 ^ k) → HasUnits f (x c 2) (units_of f a)
+        → Moved base at_enter c e → x e 2 ≡ x c 2 → x e 3 ≡ x c 0 → (s w : ℕ) → Same f s (x c 0) → w ≡ fp_add f s s → x c 2 < w
         → Reaches image rights P e
     turns k c e along has_multiple has_left moved two three s w one is larger =
         steps.enters image rights base P code e moved.there λ g moved' two' three' nine.
@@ -211,7 +212,7 @@ mod _ (f : Format) (words : List ℕ) (steps : Steps f words) (image : Image) (r
                   (passed f (x c 0) w s (d * 2 ^ k) (x c 2) (units_of f a) has_multiple has_left one is larger))))
             (halving k)
 
-    doubling : (fuel k : ℕ) (c : Cpu Registers) → Along 15 c
+    doubling : (fuel k : ℕ) (c : Cpu Registers) → Along at_double c
         → HasUnits f (x c 0) (d * 2 ^ k) → HasUnits f (x c 2) (units_of f a)
         → units_of f a < d * 2 ^ k + fuel
         → Reaches image rights P c
@@ -235,7 +236,7 @@ mod _ (f : Format) (words : List ℕ) (steps : Steps f words) (image : Image) (r
           λ e moved two three s w one is larger. turns k c e along has_multiple has_left moved two three s w one is larger)
 
   -- Nothing is taken off if the divisor is infinite.
-  by_infinite : b ≡ infinity f → a < infinity f → (c : Cpu Registers) → Along 15 c → x c 0 ≡ b → x c 2 ≡ a → Reaches image rights P c
+  by_infinite : b ≡ infinity f → a < infinity f → (c : Cpu Registers) → Along at_double c → x c 0 ≡ b → x c 2 ≡ a → Reaches image rights P c
   by_infinite is_b has_a c along zero_ two_ =
       steps.doubles image rights base P code c along.there (
         omega only (zero_, is_b, word_below f), omega only (two_, has_a, word_below f),
@@ -262,17 +263,17 @@ mod _ (f : Format) (words : List ℕ) (steps : Steps f words) (image : Image) (r
       past w s one is =
           infinity_passes f w s (x c 2) (one ∙ ap (λ n. n % 2 ^ fp_bits f) (zero_ ∙ is_b)) is (omega only (two_, has_a))
 
-mod _ (f : Format) (words : List ℕ) (steps : Steps f words) (image : Image) (rights : Rights) (base : ℕ)
+mod _ (f : Format) (words : List ℕ) (at_double at_enter at_halve at_subtract at_done : ℕ) (steps : Steps f words at_double at_enter at_halve at_subtract at_done) (image : Image) (rights : Rights) (base : ℕ)
     {P : Cpu Registers → Type 0} (code : Loaded image base words) (start : Cpu Registers) (a b : ℕ)
-    (out : (c : Cpu Registers) → c.registers.pc ≡ trunc 64 (base + 4 * 36) → Keeps is_scratch 2 start c
-      → x c 4 ≡ sign_of f (x start 0) → IsRemainder f a b (x c 2) → Reaches image rights P c) where
+    (out : (c : Cpu Registers) → c.registers.pc ≡ trunc 64 (base + 4 * at_done) → Keeps is_scratch 2 start c
+      → x c 4 ≡ own_sign_of f (x start 0) → IsRemainder f a b (x c 2) → Reaches image rights P c) where
   begins : b < infinity f → 0 < b → a < infinity f → (c : Cpu Registers)
-      → c.registers.pc ≡ trunc 64 (base + 4 * 15) → Keeps is_scratch 2 start c → x c 1 ≡ b → x c 4 ≡ sign_of f (x start 0)
+      → c.registers.pc ≡ trunc 64 (base + 4 * at_double) → Keeps is_scratch 2 start c → x c 1 ≡ b → x c 4 ≡ own_sign_of f (x start 0)
       → x c 0 ≡ b → x c 2 ≡ a → Reaches image rights P c
   unfolding d
   begins has_b some_b has_a c there keeps divisor sign zero_ two =
       let positive : 0 < units_of f b = omega only (units_grow f 0 b some_b) in
-      doubling f words steps image rights base code start a b out has_b positive has_a (suc (units_of f a)) 0 c
+      doubling f words at_double at_enter at_halve at_subtract at_done steps image rights base code start a b out has_b positive has_a (suc (units_of f a)) 0 c
         (record { there = there; keeps = keeps; divisor = divisor; sign = sign })
         (record { is_finite = omega only (zero_, has_b); is = ap (units_of f) zero_ ∙ omega })
         (record { is_finite = omega only (two, has_a); is = ap (units_of f) two })
@@ -336,8 +337,8 @@ ends_as f left sign sign' word r is same joined small under few =
     let one : r ≡ word = is ∙ ap (λ n. n % 2 ^ 64) whole ∙ omega only (small, top) in
     ap (λ n. n % 2 ^ fp_bits f) one ∙ whole_word f word small
 
-pub remainder_is_right : (f : Format) (words : List ℕ) → length words ≡ 37 → Steps f words → CorrectFloat (rem strict) f words
-remainder_is_right f words count steps a b v gives image rights cpu start code held =
+pub remainder_is_right : (f : Format) (words : List ℕ) (at_double at_enter at_halve at_subtract at_done : ℕ) → length words ≡ suc at_done → Steps f words at_double at_enter at_halve at_subtract at_done → CorrectFloat (rem strict) f words
+remainder_is_right f words at_double at_enter at_halve at_subtract at_done count steps a b v gives image rights cpu start code held =
     let x0 = x cpu 0 % 2 ^ fp_bits f in
     let x1 = x cpu 1 % 2 ^ fp_bits f in
     let small_0 = low_pattern f (x cpu 0) in
@@ -346,15 +347,15 @@ remainder_is_right f words count steps a b v gives image rights cpu start code h
     let under_1 = (magnitude_of f x1 small_1).1 in
     let base = cpu.registers.pc in
     let Goal : Cpu Registers → Type 0 = Done (length words) is_scratch 2 (λ after. HoldsFloat f (x after 0) v) cpu in
-    let out : (c : Cpu Registers) → c.registers.pc ≡ trunc 64 (base + 4 * 36) → Keeps is_scratch 2 cpu c
-        → x c 4 ≡ sign_of f (x cpu 0) → IsRemainder f (size_of f (x cpu 0)) (size_of f (x cpu 1)) (x c 2)
+    let out : (c : Cpu Registers) → c.registers.pc ≡ trunc 64 (base + 4 * at_done) → Keeps is_scratch 2 cpu c
+        → x c 4 ≡ own_sign_of f (x cpu 0) → IsRemainder f (size_of f (x cpu 0)) (size_of f (x cpu 1)) (x c 2)
         → Reaches image rights Goal c =
       λ c there keeps sign is.
         steps.ends image rights base Goal code c there λ e there' keeps' zero_.
           let right = left_is_left f x0 x1 small_0 in
           let joined = with_its_sign f x0 x1 (x c 2) small_0 small_1 is in
           let final : x e 0 % 2 ^ fp_bits f ≡ left_word f x0 x1 =
-            ends_as f (x c 2) (x c 4) (sign_of f (x cpu 0)) (left_word f x0 x1) (x e 0) zero_ sign joined right.is_small is.is_unsigned
+            ends_as f (x c 2) (x c 4) (own_sign_of f (x cpu 0)) (left_word f x0 x1) (x e 0) zero_ sign joined right.is_small is.is_unsigned
               (sign_small f x0 small_0) in
           arrived (done_at (keeps_both keeps keeps') (there' ∙ ap (λ n. trunc 64 (base + 4 * n)) (sym count))
             (rem_holds strict f (x cpu 0) (x cpu 1) (x e 0) v held.0 held.1 gives
@@ -366,9 +367,38 @@ remainder_is_right f words count steps a b v gives image rights cpu start code h
       λ c at two zero_ (has_a, some_b, up_to).
         by_order (infinity f) (size_of f (x cpu 1))
           (λ at_least.
-            by_infinite f words steps image rights base code cpu (size_of f (x cpu 0)) (size_of f (x cpu 1)) out
+            by_infinite f words at_double at_enter at_halve at_subtract at_done steps image rights base code cpu (size_of f (x cpu 0)) (size_of f (x cpu 1)) out
               (omega only (at_least, up_to)) has_a c
               (record { there = at.there; keeps = at.keeps; divisor = at.divisor; sign = at.sign }) zero_ two)
           λ has_b.
-            begins f words steps image rights base code cpu (size_of f (x cpu 0)) (size_of f (x cpu 1)) out has_b
+            begins f words at_double at_enter at_halve at_subtract at_done steps image rights base code cpu (size_of f (x cpu 0)) (size_of f (x cpu 1)) out has_b
               some_b has_a c at.there at.keeps at.divisor at.sign zero_ two)
+
+-- ---- What the generated proofs of the steps read off the flags, and the masks
+
+mod _ (m n : ℕ) (small_m : m < 2 ^ 64) (small_n : n < 2 ^ 64) where
+  pub up_to : cond_holds ls (compared (m % 2 ^ 64) (n % 2 ^ 64)) ≡ true → m ≤ n
+  up_to is = grind_qf only (small_m, small_n, is)
+  pub above : cond_holds ls (compared (m % 2 ^ 64) (n % 2 ^ 64)) ≡ false → n < m
+  above is = grind_qf only (small_m, small_n, is)
+  pub below : cond_holds cc (compared (m % 2 ^ 64) (n % 2 ^ 64)) ≡ true → m < n
+  below is = grind_qf only (small_m, small_n, is)
+  pub from_on : cond_holds cc (compared (m % 2 ^ 64) (n % 2 ^ 64)) ≡ false → n ≤ m
+  from_on is = grind_qf only (small_m, small_n, is)
+  pub alike : cond_holds eq (compared (m % 2 ^ 64) (n % 2 ^ 64)) ≡ true → m ≡ n
+  alike is = grind_qf only (small_m, small_n, is)
+  pub unlike : cond_holds eq (compared (m % 2 ^ 64) (n % 2 ^ 64)) ≡ false → m ≡ n → ⊥
+  unlike is same = std.Bool.false≢true (grind_qf only (small_m, small_n, is, same))
+
+pub sized : (f : Format) (r : ℕ) → bit_and (r % 2 ^ 64) (sign_pattern f - 1) % 2 ^ 64 ≡ size_of f r
+sized binary32 r = omega only (bit_and-two-pow-sub-one 31 (r % 2 ^ 64), bit_and-two-pow-sub-one 31 (r % 2 ^ 32))
+sized binary64 r = omega only (bit_and-two-pow-sub-one 63 (r % 2 ^ 64))
+
+pub size-lt : (f : Format) (r : ℕ) → size_of f r < sign_pattern f
+size-lt binary32 r = omega only (bit_and-two-pow-sub-one 31 (r % 2 ^ 32))
+size-lt binary64 r = omega only (bit_and-two-pow-sub-one 63 (r % 2 ^ 64))
+
+pub sign_masked : (f : Format) (r : ℕ) → bit_and (r % 2 ^ 64) (sign_pattern f) % 2 ^ 64 ≡ own_sign_of f r
+sign_masked binary32 r =
+    grind_qf only (bit_and-two-pow 31 (r % 2 ^ 64), bit_and-two-pow 31 (r % 2 ^ 32), test_bit_def (r % 2 ^ 64) 31, test_bit_def (r % 2 ^ 32) 31)
+sign_masked binary64 r = omega only (native.Bits.bit_and-le_right (r % 2 ^ 64) (2 ^ 63))

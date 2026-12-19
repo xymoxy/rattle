@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """The proofs for the operations with one operand, on 128 bits, on floats, and for the casts."""
 
+import re
+
 from instructions import desc, f
-from proofs import BITS, done, proof, write_module
+from proofs import BITS, done, proof, write_module, tag
 
 
 def words_list(ws):
@@ -1019,5 +1021,110 @@ def write_float_casts(W):
     return ["CastsOfFloats"]
 
 
+def emit_part(ws, start, stops, decide):
+    """The proof of the words from `start` on, up to where `stops` says what to do with the state."""
+    def at(i, c, tags, first=False):
+        if i in stops and not first:
+            return f"    {stops[i](tags, c, i)}"
+        w = ws[i]
+        k, v = desc(w)
+        head = f"(fetch_at code {i} 0x{w:08x} refl p{i}) refl"
+
+        def go(j, nxt, ran, t):
+            return (f"    let c{j} = {nxt} in\n    let p{j} : c{j}.registers.pc ≡ trunc 64 (base + 4 * {j}) = omega only p{i} in\n"
+                    f"    step 0x{w:08x} c{j} {head} {ran} (\n{at(j, f'c{j}', t)})")
+        if k in ("cb", "bcond", "b"):
+            flag = re.match(r"jump (\(.*\)|true) (\d+) cpu$", v)
+            test, off = re.sub(r"\bcpu\b", c, flag.group(1)), int(flag.group(2))
+            away = i + (off if off < 2**63 else off - 2**64)
+
+            def arm(t, e, tags):
+                ran = f"(does_{w:08x} rights {c} ∙ ap (λ t. some (jump t {off} {c})) {e})"
+                return go(away if t else i + 1, f"jump {str(t).lower()} {off} {c}", ran, tags)
+            if k == "b":
+                return go(away, f"jump true {off} {c}", f"(does_{w:08x} rights {c})", tags)
+            n = f"at{i}"
+            return (f"    by_cases {test} (λ {n}.\n{arm(True, n, tags + (tag(True, n),))}) (λ {n}.\n{arm(False, n, tags + (tag(False, n),))})")
+        return go(i + 1, re.sub(r"\bcpu\b", c, v), f"(does_{w:08x} rights {c})", tags)
+    return f"    let p{start} : cpu.registers.pc ≡ trunc 64 (base + 4 * {start}) = here in\n" + at(start, "cpu", (), True)
+
+
+def write_remainder(W):
+    out = []
+    W64 = "% 2 ^ 64"
+    same = "; ".join(f"same_{k} = refl" for k in "memory sp fpcr fpsr tpidrro exclusive".split())
+    keeps = f"record {{ untouched = λ i other. grind_qf only other; untouched_v = λ i above. grind_qf only above; {same} }}"
+    for t, fmt in (("f32", "binary32"), ("f64", "binary64")):
+        ws = W["rem:strict", t]
+        kinds = [desc(w) for w in ws]
+        done_ = len(ws) - 1
+        add = next(i for i, d in enumerate(kinds) if d[0] == "fp_add")
+        double, enter = add - 2, add + 4
+        mul_, sub_ = (next(i for i, d in enumerate(kinds) if d[0] == k) for k in ("fp_mul", "fp_sub"))
+        halve, subtract = mul_ - 4, sub_ - 4
+        places = f"{double} {enter} {halve} {subtract} {done_}"
+        moved = lambda i: f"(record {{ there = p{i}; keeps = {keeps}; divisor = refl; sign = refl }})"
+        seen = lambda i, r: f"(c{i}.registers.v {r})"
+        fields = []
+
+        def field(name, start, pattern, stops):
+            fields.append(f"  {name} = λ image rights base P code cpu here {pattern}.\n{emit_part(ws, start, stops, None)};\n")
+
+        # ---- the checks
+        masks = [i for i, d in enumerate(kinds) if d[0] == "and"]
+        sizes = (f"let size_0 : x c{masks[1] + 1} 0 ≡ size_of {fmt} (x cpu 0) = sized {fmt} (x cpu 0) in "
+                 f"let size_1 : x c{masks[2] + 1} 1 ≡ size_of {fmt} (x cpu 1) = sized {fmt} (x cpu 1) in "
+                 f"let own_sign : x c{masks[0] + 1} 4 ≡ own_sign_of {fmt} (x cpu 0) = sign_masked {fmt} (x cpu 0) in "
+                 f"let few_0 = size-lt {fmt} (x cpu 0) in let few_1 = size-lt {fmt} (x cpu 1) in ")
+        checked = lambda i, tail="": (f"(record {{ there = p{i}; keeps = {keeps}; divisor = {{}}; sign = omega only (own_sign, "
+                                      f"native.Bits.bit_and-le_right (x cpu 0 % 2 ^ fp_bits {fmt}) (sign_pattern {fmt})) }})")
+        branches = [i for i, d in enumerate(kinds) if d[0] in ("bcond", "cb") and i < double]
+
+        def bad(tags, c, i):
+            b, last = branches, int(tags[-1].name[2:])
+            if last == b[0]:
+                why = f"(large (grind_qf only ({tags[-1].name}, size_0, few_0)))"
+            elif last == b[1]:
+                why = f"(not_a_number (grind_qf only ({tags[-1].name}, size_1, few_1)))"
+            else:
+                why = f"(nothing (grind_qf only ({tags[-1].name}, size_1, few_1)))"
+            return sizes + f"invalid {c} {checked(i).replace('{}', 'omega only (size_1, few_1)')} refl {why}"
+
+        def good(tags, c, i):
+            a, b, z = (t.name for t in tags)
+            facts = f"(grind_qf only ({a}, size_0, few_0), grind_qf only ({z}, size_1, few_1), grind_qf only ({b}, size_1, few_1))"
+            return sizes + (f"valid {c} {checked(i).replace('{}', 'omega only (size_1, few_1)')} (omega only (size_0, few_0))"
+                            f" (omega only (size_1, few_1)) {facts}")
+        field("checks", 0, "(invalid, valid)", {done_: bad, double: good})
+
+        # ---- the loops
+        s_ = seen(add, 0)
+        one = lambda i, r: f"{seen(i, r)}"
+        field("doubles", double, "(small_0, small_2, again, out)", {
+            double: lambda tags, c, i: f"again {c} {moved(i)} refl {s_} omega omega (up_to (x c{enter - 2} 0) (x cpu 2) omega small_2 {tags[-1].name})",
+            enter: lambda tags, c, i: f"out {c} {moved(i)} refl (omega only small_0) {s_} (x c{enter - 2} 0) omega omega (above (x c{enter - 2} 0) (x cpu 2) omega small_2 {tags[-1].name})",
+        })
+        field("enters", enter, "go", {subtract: lambda tags, c, i: f"go {c} {moved(i)} refl refl refl"})
+        field("halves", halve, "(small_1, small_3, out, go)", {
+            done_: lambda tags, c, i: f"out {c} {moved(i)} refl (alike (x cpu 3) (x cpu 1) small_3 small_1 {tags[-1].name})",
+            subtract: lambda tags, c, i: (f"go {c} {moved(i)} refl refl {seen(mul_, 0)} {seen(mul_, 1)} omega omega omega"
+                                          f" (unlike (x cpu 3) (x cpu 1) small_3 small_1 {tags[-1].name})"),
+        })
+
+        def after(tags, c, i):
+            if tags[0]:
+                return f"stays {c} {moved(i)} refl refl refl (below (x cpu 2) (x cpu 3) small_2 small_3 {tags[0].name})"
+            return (f"takes {c} {moved(i)} refl refl {seen(sub_, 0)} {seen(sub_, 1)} omega omega omega"
+                    f" (from_on (x cpu 2) (x cpu 3) small_2 small_3 {tags[0].name})")
+        field("subtracts", subtract, "(small_2, small_3, stays, takes)", {halve: after})
+        fields.append(f"  ends = λ image rights base P code cpu here go.\n{emit_part(ws + [0], done_, {done_ + 1: lambda tags, c, i: f'go {c} p{i} ({keeps}) refl'}, None)};\n")
+        words = words_list(ws)
+        out.append(f"steps_{t} : Steps {fmt} {words} {places}\nsteps_{t} = record {{\n{''.join(fields)}}}\n")
+        out.append(f"pub rem_strict_{t} : CorrectFloat (S.rem strict) {fmt} {words}\n"
+                   f"rem_strict_{t} = remainder_is_right {fmt} {words} {places} refl steps_{t}\n")
+    write_module("RemaindersOfFloats", "The remainder of floats.", out, uses=["RattleLanguage.Syntax as S"])
+    return ["RemaindersOfFloats"]
+
+
 def write_more(words):
-    return write_unary(words) + write_bools(words) + write_casts(words) + write_two_results(words) + write_floats(words) + write_float_casts(words) + write_carryless(words) + write_division(words) + write_long(words)
+    return write_unary(words) + write_bools(words) + write_casts(words) + write_two_results(words) + write_floats(words) + write_float_casts(words) + write_remainder(words) + write_carryless(words) + write_division(words) + write_long(words)
