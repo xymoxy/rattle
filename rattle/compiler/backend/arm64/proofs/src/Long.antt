@@ -1,0 +1,116 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The last steps of the proofs about 128-bit operations. A number is its low word and its high one.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Order use compared
+from Arm64Ops.Results use long
+from Arm64Ops.Spec use encoded
+from Arm64Ops.Values use encoded_some, to_bits-from_bits, to_bits-lt
+from RattleArm64.Words use
+    Condition, Flags, add_with_carry, cond_holds, cc, cs, eq, ge, gt, hi, le, ls, lt, ne, vc, sub_with_borrow
+from RattleIntegers.Integer use
+    eqb_ℤ, leb_ℤ, ltb_ℤ, magnitude, modulo, neg_ℤ, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Modulo use modulo-add, modulo-mul, modulo-neg, modulo-sub
+from RattleLanguage.Operators use clamp, int_binary, int_result
+from RattleLanguage.Syntax use IntTy, i128, u128
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value, fits, int, to_bits
+from native.Bits use bit_or-eq-zero_iff, bit_xor-eq-zero_iff, digit_laws, eq_of_test_bit-eq, mul-two-pow-bit_or, test_bit, two-pow-pos
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, xor, ◌&&◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Sums and products, for words below 2 ^ 64
+
+pub long_plus : (l0 h0 l1 h1 : ℕ) → l0 < 2 ^ 64 → h0 < 2 ^ 64 → l1 < 2 ^ 64 → h1 < 2 ^ 64
+    → long (l0 + l1) (h0 + h1 + cond (add_with_carry 64 l0 l1 false).1.c 1 0)
+      ≡ (l0 + 2 ^ 64 * h0 + (l1 + 2 ^ 64 * h1)) % 2 ^ 128
+long_plus l0 h0 l1 h1 a b c d = grind_qf
+
+pub long_minus : (l0 h0 l1 h1 : ℕ) → l0 < 2 ^ 64 → h0 < 2 ^ 64 → l1 < 2 ^ 64 → h1 < 2 ^ 64
+    → long (l0 + (2 ^ 64 - l1)) (h0 + (2 ^ 64 - 1 - h1) + cond (compared l0 l1).c 1 0)
+      ≡ (l0 + 2 ^ 64 * h0 + (2 ^ 128 - (l1 + 2 ^ 64 * h1))) % 2 ^ 128
+long_minus l0 h0 l1 h1 a b c d = grind_qf
+
+pub long_times : (l0 h0 l1 h1 : ℕ) → l0 < 2 ^ 64 → l1 < 2 ^ 64
+    → long (l0 * l1) (l0 * l1 / 2 ^ 64 + l0 * h1 + h0 * l1)
+      ≡ (l0 + 2 ^ 64 * h0) * (l1 + 2 ^ 64 * h1) % 2 ^ 128
+long_times l0 h0 l1 h1 a b = omega
+
+pub long_xor_zero : (l0 h0 l1 h1 : ℕ)
+    → eqb (bit_or (bit_xor l0 l1) (bit_xor h0 h1)) 0 ≡ (eqb l0 l1 && eqb h0 h1)
+long_xor_zero l0 h0 l1 h1 =
+    let zero_of = bit_or-eq-zero_iff (bit_xor l0 l1) (bit_xor h0 h1) in
+    let low = bit_xor-eq-zero_iff l0 l1 in
+    let high = bit_xor-eq-zero_iff h0 h1 in
+    grind_qf only (zero_of.0, zero_of.1, low.0, low.1, high.0, high.1)
+
+-- A number of two words is as small as its parts say.
+pub long-lt : (low high : ℕ) → long low high < 2 ^ 128
+long-lt low high = omega
+
+pub same_long : (l0 h0 l1 h1 : ℕ)
+    → (eqb (l0 % 2 ^ 64) (l1 % 2 ^ 64) && eqb (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ eqb (long l0 h0) (long l1 h1)
+same_long l0 h0 l1 h1 = grind_qf
+
+pub equal_u128 : (a b : ℤ) → fits u128 a ≡ true → fits u128 b ≡ true
+    → eqb (to_bits u128 a) (to_bits u128 b) ≡ eqb_ℤ a b
+equal_u128 (pos a) (pos b) fit_a fit_b = grind_qf
+equal_u128 (pos a) (negsuc b) fit_a fit_b = grind_qf
+equal_u128 (negsuc a) (pos b) fit_a fit_b = grind_qf
+equal_u128 (negsuc a) (negsuc b) fit_a fit_b = grind_qf
+
+-- The high words decide, unless they are the same.
+pub high_u128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) → fits u128 a ≡ true → fits u128 b ≡ true
+    → long l0 h0 ≡ to_bits u128 a → long l1 h1 ≡ to_bits u128 b
+    → cond_holds eq (compared (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ false
+    → (cond_holds cc (compared (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ ltb_ℤ a b)
+      × (cond_holds hi (compared (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ ltb_ℤ b a)
+      × (ltb_ℤ a b ≡ not (ltb_ℤ b a))
+high_u128 l0 h0 l1 h1 (pos a) (pos b) fit_a fit_b ha hb differ = (grind_qf, grind_qf, grind_qf)
+high_u128 l0 h0 l1 h1 (pos a) (negsuc b) fit_a fit_b ha hb differ = (grind_qf, grind_qf, grind_qf)
+high_u128 l0 h0 l1 h1 (negsuc a) (pos b) fit_a fit_b ha hb differ = (grind_qf, grind_qf, grind_qf)
+high_u128 l0 h0 l1 h1 (negsuc a) (negsuc b) fit_a fit_b ha hb differ = (grind_qf, grind_qf, grind_qf)
+
+pub low_u128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) → fits u128 a ≡ true → fits u128 b ≡ true
+    → long l0 h0 ≡ to_bits u128 a → long l1 h1 ≡ to_bits u128 b
+    → cond_holds eq (compared (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ true
+    → (cond_holds cc (compared (l0 % 2 ^ 64) (l1 % 2 ^ 64)) ≡ ltb_ℤ a b)
+      × (cond_holds hi (compared (l0 % 2 ^ 64) (l1 % 2 ^ 64)) ≡ ltb_ℤ b a)
+low_u128 l0 h0 l1 h1 (pos a) (pos b) fit_a fit_b ha hb same = (grind_qf, grind_qf)
+low_u128 l0 h0 l1 h1 (pos a) (negsuc b) fit_a fit_b ha hb same = (grind_qf, grind_qf)
+low_u128 l0 h0 l1 h1 (negsuc a) (pos b) fit_a fit_b ha hb same = (grind_qf, grind_qf)
+low_u128 l0 h0 l1 h1 (negsuc a) (negsuc b) fit_a fit_b ha hb same = (grind_qf, grind_qf)
+
+pub equal_i128 : (a b : ℤ) → fits i128 a ≡ true → fits i128 b ≡ true
+    → eqb (to_bits i128 a) (to_bits i128 b) ≡ eqb_ℤ a b
+equal_i128 (pos a) (pos b) fit_a fit_b = grind_qf
+equal_i128 (pos a) (negsuc b) fit_a fit_b = grind_qf
+equal_i128 (negsuc a) (pos b) fit_a fit_b = grind_qf
+equal_i128 (negsuc a) (negsuc b) fit_a fit_b = grind_qf
+
+-- The high words decide, unless they are the same.
+pub high_i128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) → fits i128 a ≡ true → fits i128 b ≡ true
+    → long l0 h0 ≡ to_bits i128 a → long l1 h1 ≡ to_bits i128 b
+    → cond_holds eq (compared (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ false
+    → (cond_holds lt (compared (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ ltb_ℤ a b)
+      × (cond_holds gt (compared (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ ltb_ℤ b a)
+      × (ltb_ℤ a b ≡ not (ltb_ℤ b a))
+unfolding xor
+high_i128 l0 h0 l1 h1 (pos a) (pos b) fit_a fit_b ha hb differ = (grind_qf, grind_qf, grind_qf)
+high_i128 l0 h0 l1 h1 (pos a) (negsuc b) fit_a fit_b ha hb differ = (grind_qf, grind_qf, grind_qf)
+high_i128 l0 h0 l1 h1 (negsuc a) (pos b) fit_a fit_b ha hb differ = (grind_qf, grind_qf, grind_qf)
+high_i128 l0 h0 l1 h1 (negsuc a) (negsuc b) fit_a fit_b ha hb differ = (grind_qf, grind_qf, grind_qf)
+
+pub low_i128 : (l0 h0 l1 h1 : ℕ) (a b : ℤ) → fits i128 a ≡ true → fits i128 b ≡ true
+    → long l0 h0 ≡ to_bits i128 a → long l1 h1 ≡ to_bits i128 b
+    → cond_holds eq (compared (h0 % 2 ^ 64) (h1 % 2 ^ 64)) ≡ true
+    → (cond_holds cc (compared (l0 % 2 ^ 64) (l1 % 2 ^ 64)) ≡ ltb_ℤ a b)
+      × (cond_holds hi (compared (l0 % 2 ^ 64) (l1 % 2 ^ 64)) ≡ ltb_ℤ b a)
+low_i128 l0 h0 l1 h1 (pos a) (pos b) fit_a fit_b ha hb same = (grind_qf, grind_qf)
+low_i128 l0 h0 l1 h1 (pos a) (negsuc b) fit_a fit_b ha hb same = (grind_qf, grind_qf)
+low_i128 l0 h0 l1 h1 (negsuc a) (pos b) fit_a fit_b ha hb same = (grind_qf, grind_qf)
+low_i128 l0 h0 l1 h1 (negsuc a) (negsuc b) fit_a fit_b ha hb same = (grind_qf, grind_qf)

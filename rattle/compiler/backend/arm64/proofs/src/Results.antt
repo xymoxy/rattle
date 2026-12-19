@@ -10,10 +10,10 @@ from Arm64Ops.Spec use Holds, Loaded, Reaches, encoded, is_scratch
 from RattleArm64.Step use Registers
 from RattleArm64.Words use trunc
 from RattleFunction.Processor use Cpu, Image, Rights
-from RattleIntegers.Integer use pos, ℤ
-from RattleLanguage.Operators use int_wide
-from RattleLanguage.Syntax use IntTy, WideOp, widening_mul
-from RattleLanguage.Value use Value, bool, fits, int
+from RattleIntegers.Integer use modulo, pos, ℤ
+from RattleLanguage.Operators use int_binary, int_wide, unary_value
+from RattleLanguage.Syntax use BinaryOp, IntTy, UnaryOp, WideOp, i128, u128, widening_mul
+from RattleLanguage.Value use Value, bool, fits, int, to_bits
 from native.Bool use leb
 from native.List use length
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
@@ -129,3 +129,60 @@ CorrectWidening ty words =
           Holds ty (x cpu 0) a × Holds ty (x cpu 1) b
           × Holds ty (x cpu 3) (third more) × Holds ty (x cpu 4) (fourth more))
         (TwoResults first second)
+
+-- ---- 128 bits, in two registers
+
+abbrev pub long : (low high : ℕ) → ℕ
+long low high = low % 2 ^ 64 + 2 ^ 64 * (high % 2 ^ 64)
+
+abbrev pub HoldsLong : IntTy → (low high : ℕ) → ℤ → Type 0
+HoldsLong ty low high a = long low high ≡ to_bits ty a
+
+abbrev pub LongResult : Value → Cpu Registers → Type 0
+LongResult v after = long (x after 0) (x after 1) ≡ encoded v
+
+-- `a` is in X0 and X1, with its low half first, and the result replaces it.
+abbrev pub CorrectLongUnary : UnaryOp → IntTy → List ℕ → Type 0
+CorrectLongUnary op ty words =
+    (a : ℤ) (v : Value)
+    → fits ty a ≡ true
+    → unary_value op (int ty a) ≡ some v
+    → Computes words is_wide_scratch 1 (λ cpu. HoldsLong ty (x cpu 0) (x cpu 1) a) (LongResult v)
+
+-- `b` is in X2 and X3.
+abbrev pub CorrectLong : BinaryOp → IntTy → List ℕ → Type 0
+CorrectLong op ty words =
+    (a b : ℤ) (v : Value)
+    → fits ty a ≡ true
+    → fits ty b ≡ true
+    → int_binary op ty a b ≡ some v
+    → Computes words is_wide_scratch 0
+        (λ cpu. HoldsLong ty (x cpu 0) (x cpu 1) a × HoldsLong ty (x cpu 2) (x cpu 3) b)
+        (LongResult v)
+
+-- For a result of at most 64 bits, which is in X0.
+abbrev pub CorrectLongTest : BinaryOp → IntTy → List ℕ → Type 0
+CorrectLongTest op ty words =
+    (a b : ℤ) (v : Value)
+    → fits ty a ≡ true
+    → fits ty b ≡ true
+    → int_binary op ty a b ≡ some v
+    → Computes words is_wide_scratch 0
+        (λ cpu. HoldsLong ty (x cpu 0) (x cpu 1) a × HoldsLong ty (x cpu 2) (x cpu 3) b)
+        (λ after. x after 0 % 2 ^ 64 ≡ encoded v)
+
+-- The amount of a shift is in X2, which of a type of 128 bits has the low half.
+abbrev pub HoldsAmount : IntTy → (register : ℕ) → ℤ → Type 0
+HoldsAmount u128 register b = register % 2 ^ 64 ≡ modulo b (2 ^ 64)
+HoldsAmount i128 register b = register % 2 ^ 64 ≡ modulo b (2 ^ 64)
+HoldsAmount ty register b = Holds ty register b
+
+abbrev pub CorrectLongShift : BinaryOp → IntTy → List ℕ → Type 0
+CorrectLongShift op ty words =
+    (right : IntTy) (a b : ℤ) (v : Value)
+    → fits ty a ≡ true
+    → fits right b ≡ true
+    → int_binary op ty a b ≡ some v
+    → Computes words is_wide_scratch 0
+        (λ cpu. HoldsLong ty (x cpu 0) (x cpu 1) a × HoldsAmount right (x cpu 2) b)
+        (LongResult v)
