@@ -120,7 +120,7 @@ def proof(ws,value,extra=(),decide=None,tail=leaves):
     final=value if callable(value) else (tuple(extra),value)
     return "    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in\n"+emit(ws,decide,final,tail=tail)
 
-HAND = "Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing Instructions".split()
+HAND = "Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Instructions".split()
 
 
 def write_module(name, doc, bodies, pre="", uses=()):
@@ -151,7 +151,7 @@ NAMES = {
     "Prim.Native.Nat": "bit_and bit_or bit_xor ℕ ◌%◌ ◌*◌ ◌+◌ ◌-◌ ◌/◌ ◌<◌ ◌^◌",
     "Arm64Ops.Run": "jump put put_v set_flags skip x",
     "Arm64Ops.Spec": "Correct arrived by_cases encoded fetch_at step",
-    "Arm64Ops.Results": "CorrectBool CorrectFromBool CorrectUnary",
+    "Arm64Ops.Results": "CorrectBool CorrectFromBool CorrectOverflowing CorrectUnary CorrectWidening carry fourth third",
     "Arm64Ops.Values": "encoded-strict encoded-wrapping encoded_some to_bits-from_bits to_bits-lt",
     "RattleArm64.Words": "add_with_carry al cc clz_op cond_holds cs eq ge gt hi le ls lt mi msub_op ne nv pl rbit_op rev16_op rev32_op rev64_op sbfm_op sdiv_op shift_asr shift_lsl shift_lsr shift_ror sign_extend smulh_op sub_with_borrow trunc ubfm_op udiv_op umulh_op vc vs",
     "RattleIntegers.Integer": "eqb_ℤ floor_div leb_ℤ ltb_ℤ magnitude modulo neg_ℤ negsuc pos ℤ ◌*ℤ◌ ◌+ℤ◌ ◌-ℤ◌ ◌/ℤ◌ ◌%ℤ◌",
@@ -162,7 +162,7 @@ NAMES = {
     "RattleLanguage.Value": "bool fits int to_bits",
     "std.Bool": "cond false not true xor",
     "std.List": "[] ◌∷◌",
-    "std.Option": "some",
+    "std.Option": "none some",
     "native.Bits": "bit_and-mod-two-pow bit_or-lt-two-pow bit_or-mod-two-pow bit_xor-mod-two-pow",
     "native.Bool": "eqb",
     "std.Path": "ap ap₂ refl sym ◌∙◌ ◌≡◌",

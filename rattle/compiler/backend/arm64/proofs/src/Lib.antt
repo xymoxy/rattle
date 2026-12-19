@@ -31,3 +31,4 @@ pub mod Rotation
 pub mod Unary
 pub mod Bools
 pub mod Casts
+pub mod Wider

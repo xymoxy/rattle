@@ -4,20 +4,23 @@
 -- The last steps of the proofs about operations with two results.
 
 from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Arm64Ops.High use mul_flag, smulh_word
+from Arm64Ops.High use sign_word
 from Arm64Ops.Order use compared, word_of
-from Arm64Ops.Results use IsBool
+from Arm64Ops.Results use addends, carried, carry, fourth, third
 from Arm64Ops.Spec use encoded
+from Arm64Ops.Narrowing use by_sign
 from Arm64Ops.Values use to_bits-from_bits, to_bits-lt
 from RattleArm64.Words use add_with_carry, cond_holds, cs, cc, eq, sbfm_op, sign_extend, sub_with_borrow
 from RattleIntegers.Integer use floor_div, leb_ℤ, modulo, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
-from RattleLanguage.Operators use carry_in, with_overflow, wrap, halves
+from RattleLanguage.Operators use halves, int_wide, with_overflow, wrap
+use RattleLanguage.Syntax as S
 from RattleLanguage.Syntax use IntTy, i16, i32, i64, i8, u16, u32, u64, u8
+from RattleLanguage.Proofs.Value use eqb_IntTy_refl
 from RattleLanguage.Value use Value, bool, fits, int, to_bits, unsigned_of, width
 from native.Bool use eqb, leb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], ◌∷◌
-from std.Option use Option, none, some
+from std.Option use Option, none, none-ne-some, some
 from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
 
 -- The two results, as registers hold them.
@@ -29,23 +32,46 @@ abbrev pub encoded_second : Option (List Value) → ℕ
 encoded_second (some (_ ∷ v ∷ _)) = encoded v
 encoded_second _ = 0
 
--- An operation that may take a carry gets it in a register, where no carry is 0.
-abbrev pub carried : Option Bool → List Value
-carried none = []
-carried (some c) = [ bool c ]
-
-abbrev pub carry : Option Bool → ℕ
-carry none = 0
-carry (some c) = cond c 1 0
-
 pub carry-le : (c : Option Bool) → carry c ≤ 1
 carry-le none = omega
 carry-le (some true) = omega
 carry-le (some false) = omega
 
-pub carry_is : (c : Option Bool) → carry_in (carried c) ≡ some (pos (carry c))
-carry_is none = refl
-carry_is (some c) = refl
+pub sum_results : (ty : IntTy) (a b : ℤ) (c : Option Bool) (results : Option (List Value))
+    → int_wide S.overflowing_add ty a b (carried c) ≡ results
+    → with_overflow ty (a +ℤ b +ℤ pos (carry c)) ≡ results
+sum_results ty a b none results gives = gives
+sum_results ty a b (some c) results gives = gives
+
+pub difference_results : (ty : IntTy) (a b : ℤ) (c : Option Bool) (results : Option (List Value))
+    → int_wide S.overflowing_sub ty a b (carried c) ≡ results
+    → with_overflow ty (a -ℤ b -ℤ pos (carry c)) ≡ results
+difference_results ty a b none results gives = gives
+difference_results ty a b (some c) results gives = gives
+
+plus_zero : (p : ℤ) → p +ℤ pos 0 ≡ p
+plus_zero (pos p) = ap pos omega
+plus_zero (negsuc p) = grind
+
+pub widening_results : (ty : IntTy) (a b : ℤ) (more : Option (ℤ × ℤ)) (results : Option (List Value))
+    → int_wide S.widening_mul ty a b (addends ty more) ≡ results
+    → halves ty (a *ℤ b +ℤ third more +ℤ fourth more) ≡ results
+widening_results ty a b none results gives =
+    ap (halves ty) (plus_zero (a *ℤ b +ℤ pos 0) ∙ plus_zero (a *ℤ b)) ∙ gives
+widening_results ty a b (some (c, d)) results gives = rw (eqb_IntTy_refl ty) at gives
+
+pub product_results : (ty : IntTy) (a b : ℤ) (c : Option Bool) (first second : Value)
+    → int_wide S.overflowing_mul ty a b (carried c) ≡ some [ first, second ]
+    → with_overflow ty (a *ℤ b) ≡ some [ first, second ]
+product_results ty a b none first second gives = gives
+product_results ty a b (some c) first second gives = absurd (none-ne-some _ gives)
+
+pub or_flags : (p q : Bool)
+    → bit_or (cond p 0 1 % 2 ^ 64 % 2 ^ 64) (cond q 0 1 % 2 ^ 64 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64 ≡ cond (p && q) 0 1
+or_flags true true = refl
+or_flags true false = refl
+or_flags false true = refl
+or_flags false false = refl
 
 pub overflow_results : (ty : IntTy) (n : ℤ) (first second : Value)
     → with_overflow ty n ≡ some [ first, second ]
@@ -345,3 +371,89 @@ pub upper_i32 : (s : ℕ) (n : ℤ) → s % 2 ^ 64 ≡ word_of n → near true n
 upper_i32 s (pos n) same fit = grind_qf
 upper_i32 s (negsuc n) same fit = grind_qf
 
+-- ---- 64 bits, where a sum or a difference with its carry takes two steps
+
+pub no_carry : (m n k s c : ℕ) (a b : ℤ) → m ≡ word_of a → n ≡ word_of b → fits u64 a ≡ true → fits u64 b ≡ true
+    → k ≡ c → c ≤ 1 → s ≡ (m + n) % 2 ^ 64
+    → (cond_holds cc (add_with_carry 64 m n false).1 && cond_holds cc (add_with_carry 64 s k false).1)
+      ≡ fits u64 (a +ℤ b +ℤ pos c)
+no_carry m n k s c (pos a) (pos b) hm hn fit_a fit_b hk few hs = grind_qf
+no_carry m n k s c (pos a) (negsuc b) hm hn fit_a fit_b hk few hs = absurd (std.Bool.false≢true (grind_qf only fit_b))
+no_carry m n k s c (negsuc a) b hm hn fit_a fit_b hk few hs = absurd (std.Bool.false≢true (grind_qf only fit_a))
+
+pub no_borrow : (m n k s c : ℕ) (a b : ℤ) → m ≡ word_of a → n ≡ word_of b → fits u64 a ≡ true → fits u64 b ≡ true
+    → k ≡ c → c ≤ 1 → s ≡ (m + (2 ^ 64 - n)) % 2 ^ 64
+    → (cond_holds cs (compared m n) && cond_holds cs (compared s k)) ≡ fits u64 (a -ℤ b -ℤ pos c)
+no_borrow m n k s c (pos a) (pos b) hm hn fit_a fit_b hk few hs = grind_qf
+no_borrow m n k s c (pos a) (negsuc b) hm hn fit_a fit_b hk few hs = absurd (std.Bool.false≢true (grind_qf only fit_b))
+no_borrow m n k s c (negsuc a) b hm hn fit_a fit_b hk few hs = absurd (std.Bool.false≢true (grind_qf only fit_a))
+
+-- The word above a word that holds a signed number.
+abbrev pub sign_of : ℕ → ℕ
+sign_of n = cond (eqb (n / 2 ^ 63) 0) 0 (2 ^ 64 - 1)
+
+pub sign_is : (n : ℕ) → sbfm_op 64 (n % 2 ^ 64) 63 63 % 2 ^ 64 % 2 ^ 64 ≡ sign_of (n % 2 ^ 64)
+sign_is n = grind_qf only (sign_word (n % 2 ^ 64) omega)
+
+pub long_sum : (m n k s h1 h l c : ℕ) (a b : ℤ) → m ≡ word_of a → n ≡ word_of b → fits i64 a ≡ true → fits i64 b ≡ true
+    → k ≡ c → c ≤ 1
+    → s ≡ (m + n) % 2 ^ 64
+    → h1 ≡ (sign_of m + sign_of n + cond (add_with_carry 64 m n false).1.c 1 0) % 2 ^ 64
+    → l ≡ (s + k) % 2 ^ 64
+    → h ≡ (h1 + cond (add_with_carry 64 s k false).1.c 1 0) % 2 ^ 64
+    → cond_holds eq (compared h (sign_of l)) ≡ fits i64 (a +ℤ b +ℤ pos c)
+long_sum m n k s h1 h l c (pos a) (pos b) hm hn fit_a fit_b hk few hs hh1 hl hh = grind_qf
+long_sum m n k s h1 h l c (pos a) (negsuc b) hm hn fit_a fit_b hk few hs hh1 hl hh = grind_qf
+long_sum m n k s h1 h l c (negsuc a) (pos b) hm hn fit_a fit_b hk few hs hh1 hl hh = grind_qf
+long_sum m n k s h1 h l c (negsuc a) (negsuc b) hm hn fit_a fit_b hk few hs hh1 hl hh = grind_qf
+
+pub long_difference : (m n k s h1 h l c : ℕ) (a b : ℤ) → m ≡ word_of a → n ≡ word_of b → fits i64 a ≡ true → fits i64 b ≡ true
+    → k ≡ c → c ≤ 1
+    → s ≡ (m + (2 ^ 64 - n)) % 2 ^ 64
+    → h1 ≡ (sign_of m + (2 ^ 64 - 1 - sign_of n) + cond (compared m n).c 1 0) % 2 ^ 64
+    → l ≡ (s + (2 ^ 64 - k)) % 2 ^ 64
+    → h ≡ (h1 + (2 ^ 64 - 1) + cond (compared s k).c 1 0) % 2 ^ 64
+    → cond_holds eq (compared h (sign_of l)) ≡ fits i64 (a -ℤ b -ℤ pos c)
+long_difference m n k s h1 h l c (pos a) (pos b) hm hn fit_a fit_b hk few hs hh1 hl hh = grind_qf
+long_difference m n k s h1 h l c (pos a) (negsuc b) hm hn fit_a fit_b hk few hs hh1 hl hh = grind_qf
+long_difference m n k s h1 h l c (negsuc a) (pos b) hm hn fit_a fit_b hk few hs hh1 hl hh = grind_qf
+long_difference m n k s h1 h l c (negsuc a) (negsuc b) hm hn fit_a fit_b hk few hs hh1 hl hh = grind_qf
+
+-- Adds a signed word to a number of two words.
+pub long_add : (s h m : ℕ) (p c : ℤ) → s ≡ word_of p → h ≡ word_of (floor_div p (2 ^ 64)) → m ≡ word_of c → fits i64 c ≡ true
+    → ((s + m) % 2 ^ 64 ≡ word_of (p +ℤ c))
+      × ((h + sign_of m + cond (add_with_carry 64 s m false).1.c 1 0) % 2 ^ 64 ≡ word_of (floor_div (p +ℤ c) (2 ^ 64)))
+long_add s h m (pos p) (pos c) hs hh hm fit = (grind_qf, grind_qf)
+long_add s h m (pos p) (negsuc c) hs hh hm fit = (grind_qf, grind_qf)
+long_add s h m (negsuc p) (pos c) hs hh hm fit = (grind_qf, grind_qf)
+long_add s h m (negsuc p) (negsuc c) hs hh hm fit = (grind_qf, grind_qf)
+
+as_natural : (a : ℤ) → fits u64 a ≡ true → (n : ℕ) × (a ≡ pos n) × (word_of a ≡ n) × (n < 2 ^ 64)
+as_natural (pos n) fit =
+    let small : n < 2 ^ 64 = grind_qf only fit in (n, refl, omega only small, small)
+as_natural (negsuc n) fit = absurd (std.Bool.false≢true (grind_qf only fit))
+
+pub high_is_zero : (m n h : ℕ) (a b : ℤ) → m ≡ word_of a → n ≡ word_of b → fits u64 a ≡ true → fits u64 b ≡ true
+    → h ≡ m * n / 2 ^ 64 % 2 ^ 64
+    → cond_holds eq (compared h 0) ≡ fits u64 (a *ℤ b)
+high_is_zero m n h a b hm hn fit_a fit_b hh =
+    let (i, is_a, word_a, small_a) = as_natural a fit_a in
+    let (j, is_b, word_b, small_b) = as_natural b fit_b in
+    let whole : h ≡ i * j / 2 ^ 64 % 2 ^ 64 = hh ∙ ap₂ (λ p q. p * q / 2 ^ 64 % 2 ^ 64) (hm ∙ word_a) (hn ∙ word_b) in
+    let bound : suc i * suc j ≤ 2 ^ 64 * 2 ^ 64 = native.Nat.mul-le-mul {n₁ = suc i} {m₁ = suc j} small_a small_b in
+    let less : i * j < 2 ^ 64 * 2 ^ 64 = omega only bound in
+    rw (is_a, is_b) (both (i * j) less whole)
+  where
+    both : (p : ℕ) → p < 2 ^ 64 * 2 ^ 64 → h ≡ p / 2 ^ 64 % 2 ^ 64 → cond_holds eq (compared h 0) ≡ fits u64 (pos p)
+    both p less whole = grind_qf only (less, whole)
+
+pub wide_sum : (m n c' d' : ℕ) (a b c d : ℤ) → m ≡ word_of a → n ≡ word_of b → c' ≡ word_of c → d' ≡ word_of d
+    → fits u64 a ≡ true → fits u64 b ≡ true → fits u64 c ≡ true → fits u64 d ≡ true
+    → ((m * n + c' + d') % 2 ^ 64 ≡ word_of (a *ℤ b +ℤ c +ℤ d))
+      × ((m * n + c' + d') / 2 ^ 64 % 2 ^ 64 ≡ word_of (floor_div (a *ℤ b +ℤ c +ℤ d) (2 ^ 64)))
+wide_sum m n c' d' a b c d hm hn hc hd fit_a fit_b fit_c fit_d =
+    let (i, is_a, word_a, _) = as_natural a fit_a in
+    let (j, is_b, word_b, _) = as_natural b fit_b in
+    let (k, is_c, word_c, _) = as_natural c fit_c in
+    let (l, is_d, word_d, _) = as_natural d fit_d in
+    rw (is_a, is_b, is_c, is_d, hm ∙ word_a, hn ∙ word_b, hc ∙ word_c, hd ∙ word_d) (refl, refl)

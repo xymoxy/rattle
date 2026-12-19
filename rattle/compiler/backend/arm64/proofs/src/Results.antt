@@ -10,14 +10,15 @@ from Arm64Ops.Spec use Holds, Loaded, Reaches, encoded, is_scratch
 from RattleArm64.Step use Registers
 from RattleArm64.Words use trunc
 from RattleFunction.Processor use Cpu, Image, Rights
-from RattleIntegers.Integer use ℤ
-from RattleLanguage.Syntax use IntTy
-from RattleLanguage.Value use Value, fits
+from RattleIntegers.Integer use pos, ℤ
+from RattleLanguage.Operators use int_wide
+from RattleLanguage.Syntax use IntTy, WideOp, widening_mul
+from RattleLanguage.Value use Value, bool, fits, int
 from native.Bool use leb
 from native.List use length
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
-from std.List use List
-from std.Option use Option, some
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 -- The 128-bit operations overwrite X5, X6 and X7 too.
@@ -78,3 +79,53 @@ CorrectFromBool op words =
     → op a ≡ some v
     → Computes words is_scratch 0 (λ cpu. IsBool (x cpu 0) a)
         (λ after. x after 0 % 2 ^ 64 ≡ encoded v)
+
+-- An operation that may take a carry gets it in X3, where no carry is 0.
+abbrev pub carried : Option Bool → List Value
+carried none = []
+carried (some c) = [ bool c ]
+
+abbrev pub carry : Option Bool → ℕ
+carry none = 0
+carry (some c) = cond c 1 0
+
+abbrev pub TwoResults : (first second : Value) → Cpu Registers → Type 0
+TwoResults first second after =
+    (x after 0 % 2 ^ 64 ≡ encoded first) × (x after 2 % 2 ^ 64 ≡ encoded second)
+
+abbrev pub CorrectOverflowing : WideOp → IntTy → List ℕ → Type 0
+CorrectOverflowing op ty words =
+    (a b : ℤ) (c : Option Bool) (first second : Value)
+    → fits ty a ≡ true
+    → fits ty b ≡ true
+    → int_wide op ty a b (carried c) ≡ some [ first, second ]
+    → Computes words is_scratch 0
+        (λ cpu. Holds ty (x cpu 0) a × Holds ty (x cpu 1) b × (x cpu 3 % 2 ^ 64 ≡ carry c))
+        (TwoResults first second)
+
+-- A widening product may add two more numbers, from X3 and X4, where none is 0.
+abbrev pub addends : IntTy → Option (ℤ × ℤ) → List Value
+addends ty none = []
+addends ty (some (c, d)) = [ int ty c, int ty d ]
+
+abbrev pub third : Option (ℤ × ℤ) → ℤ
+third none = pos 0
+third (some (c, d)) = c
+
+abbrev pub fourth : Option (ℤ × ℤ) → ℤ
+fourth none = pos 0
+fourth (some (c, d)) = d
+
+abbrev pub CorrectWidening : IntTy → List ℕ → Type 0
+CorrectWidening ty words =
+    (a b : ℤ) (more : Option (ℤ × ℤ)) (first second : Value)
+    → fits ty a ≡ true
+    → fits ty b ≡ true
+    → fits ty (third more) ≡ true
+    → fits ty (fourth more) ≡ true
+    → int_wide widening_mul ty a b (addends ty more) ≡ some [ first, second ]
+    → Computes words is_scratch 0
+        (λ cpu.
+          Holds ty (x cpu 0) a × Holds ty (x cpu 1) b
+          × Holds ty (x cpu 3) (third more) × Holds ty (x cpu 4) (fourth more))
+        (TwoResults first second)

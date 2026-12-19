@@ -20,7 +20,7 @@ from std.Bool use Bool, cond, false, false≢true, not, true
 from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
 
 -- `asr #63` gives a word of copies of the sign.
-sign_word : (n : ℕ) → n < 2 ^ 64
+pub sign_word : (n : ℕ) → n < 2 ^ 64
     → sbfm_op 64 (n % 2 ^ 64) 63 63 ≡ cond (eqb (n / 2 ^ 63) 0) 0 (2 ^ 64 - 1)
 sign_word n small = go (n / 2 ^ 63) refl omega
   where
