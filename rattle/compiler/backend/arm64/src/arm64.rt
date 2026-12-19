@@ -148,7 +148,7 @@ fn mask_signed(bits: u32, v: i64) -> u32 {
     } else {
         1u32.wrapping_shl(bits).wrapping_sub(1)
     };
-    (v as u32) & mask
+    (v.cast_unsigned() & (mask as u64)) as u32
 }
 
 fn rd_rn(rd: u32, rn: u32) -> u32 {
