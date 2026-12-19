@@ -673,12 +673,19 @@ fn emit_binary_float(b: &mut CodeBuf, op: BinaryOp, fmt: Format) {
             b.emit(fmov_to_gpr(d, X0, 0));
         }
         BinaryOp::Min(_) => {
-            b.emit(fminnm(d, 0, 0, 1));
-            b.emit(fmov_to_gpr(d, X0, 0));
+            // Language semantics: pick y if x is NaN or y < x, otherwise keep x
+            // (preserving the first operand on +0/-0 ties and handling signaling NaNs).
+            b.emit(fcmp(d, 0, 1));
+            b.emit(csel(X0, X1, X0, Cond::Gt));
+            b.emit(fcmp(d, 0, 0));
+            b.emit(csel(X0, X1, X0, Cond::Vs));
         }
         BinaryOp::Max(_) => {
-            b.emit(fmaxnm(d, 0, 0, 1));
-            b.emit(fmov_to_gpr(d, X0, 0));
+            // Language semantics: pick y if x is NaN or x < y, otherwise keep x.
+            b.emit(fcmp(d, 0, 1));
+            b.emit(csel(X0, X1, X0, Cond::Mi));
+            b.emit(fcmp(d, 0, 0));
+            b.emit(csel(X0, X1, X0, Cond::Vs));
         }
         BinaryOp::Minimum(_) => {
             b.emit(fmin(d, 0, 0, 1));
