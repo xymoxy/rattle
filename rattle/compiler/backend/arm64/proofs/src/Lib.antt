@@ -22,6 +22,7 @@ pub mod OneOperand
 pub mod Narrowing
 pub mod TwoResults
 pub mod Long
+pub mod LongShift
 pub mod Arithmetic
 pub mod Logic
 pub mod Comparison

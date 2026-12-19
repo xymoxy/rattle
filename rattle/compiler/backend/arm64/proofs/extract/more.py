@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The proofs for the operations with one operand, on 128 bits, on floats, and for the casts."""
 
+from instructions import desc, f
 from proofs import BITS, done, proof, write_module
 
 
@@ -311,6 +312,11 @@ WORD = ["(x cpu {0} % 2 ^ 64)".format(i) for i in range(4)]
 SMALL = "omega omega omega omega"
 
 
+def desc_jump(word):
+    """How many words a conditional branch goes ahead."""
+    return f(word, 5, 19)
+
+
 def write_long(W):
     out = []
 
@@ -430,6 +436,125 @@ def write_long(W):
                 return ((f"let all = {law}_{t} {raw} a b fit_a fit_b held.0 held.1 {tags[0].name} in",),
                         f"grind_qf only (all, held.0, held.1, {some}{went(tags)})")
             theorem(f"{o}:strict", t, "CorrectLong", f"(S.{o} strict)", value, (), split, "unfolding xor\n")
+        # ---- shifts and rotations
+        W64 = "% 2 ^ 64"
+
+        def turn_block(i, n):
+            """The facts about the nine instructions from i on, which turn X0 and X1 by n, below 64."""
+            l, h, two = f"(x c{i} 0)", f"(x c{i} 1)", f"(x c{i} 2 {W64})"
+            over = f"(x c{i + 2} 9 {W64})"
+            rest = f"(64 - {n})"
+            facts = [f"let rest_is : {over} ≡ {rest} = omega only (n_is, low) in"]
+            for name, reg, at, law, v, amount, k, is_ in (
+                ("a1", 4, i + 3, "lsl_is", l, two, n, "n_is"), ("a2", 5, i + 4, "lsr_is", h, over, rest, "rest_is"),
+                ("b1", 5, i + 6, "lsl_is", h, two, n, "n_is"), ("b2", 6, i + 7, "lsr_is", l, over, rest, "rest_is"),
+            ):
+                end = f"{v} {W64} * 2 ^ {n} {W64}" if law == "lsl_is" else f"{v} {W64} / 2 ^ {k}"
+                bound = "" if law == "lsl_is" else f", div-le_self ({v} {W64}) (2 ^ {k})"
+                facts.append(f"let {name} : x c{at} {reg} {W64} ≡ {end} = omega only ({law} {v} {amount} {k} {is_} (omega only (low, some_)){bound}) in")
+            facts += ["let a3 = ap₂ bit_or a1 a2 in", "let b3 = ap₂ bit_or b1 b2 in"]
+            return facts, l, h
+
+        def shift_final(op, mode):
+            def value(tags, t=t):
+                amount = "let amount : x c2 2 % 2 ^ 64 ≡ modulo b 128 = omega only (long_amount right (x cpu 2) b held.1, few_bits b) in"
+                facts = [amount, "let few = few_bits b in", "let whole : long (x cpu 0) (x cpu 1) % 2 ^ 128 ≡ long (x cpu 0) (x cpu 1) = omega in"]
+                A = f"(long (x cpu 0) (x cpu 1))"
+                if op == "shl":
+                    end = f"shl_bits {mode[1:]} {t} {A} a b v (whole ∙ held.0) gives"
+                elif op == "shr":
+                    end = f"shr_bits {mode[1:]} {t} a b v gives"
+                else:
+                    end = f"{'left' if op == 'rotate_left' else 'right'}_bits {t} a b v gives"
+                facts.append(f"let end = {end} in")
+                K = {"rotate_left": "((128 - modulo b 128) % 128)", "rotate_right": "(modulo b 128)"}.get(op)
+                if tags[0]:
+                    facts.append(f"let none_ : modulo b 128 ≡ 0 = grind_qf only (amount, {tags[0].name}) in")
+                    if op == "shl":
+                        return facts, "omega only (end, ap (λ k. long (x cpu 0) (x cpu 1) % 2 ^ 128 * 2 ^ k % 2 ^ 128) none_)"
+                    if op == "shr":
+                        law = f"ap (λ k. to_bits {t} (floor_div a (2 ^ k))) none_ ∙ floor_by_one {t} a"
+                        return facts, f"omega only (end, {law}, held.0)"
+                    return facts, f"omega only (end, turned_by_zero 128 (to_bits {t} a) {K} (omega only none_), held.0)"
+                facts.append(f"let some_0 : 0 < modulo b 128 = grind_qf only (amount, {tags[0].name}) in")
+                n = "(modulo b 128)" if op != "rotate_right" else "(128 - modulo b 128)"
+                branch = int(tags[1].name[2:])
+                facts.append(f"let all_is : x c{branch} 2 % 2 ^ 64 ≡ {n} = omega only (amount, few, some_0) in")
+                if not tags[1]:
+                    i = branch + 1
+                    facts += [f"let low : {n} < 64 = grind_qf only (all_is, {tags[1].name}) in", "let n_is = all_is in", f"let some_ : 0 < {n} = omega only (some_0, few) in"]
+                    if op.startswith("rotate"):
+                        more_, l, h = turn_block(i, n)
+                        return facts + more_, (
+                            f"omega only (a3, b3, turns_below {l} {h} {n} {K} some_ low (omega only (some_0, few)),"
+                            f" ap (λ m. turned 128 m {K}) held.0, end)"
+                        )
+                    over, rest = f"(x c{i + 2} 9 {W64})", f"(64 - {n})"
+                    facts.append(f"let rest_is : {over} ≡ {rest} = omega only (n_is, low) in")
+                    l, h, two = "(x cpu 0)", "(x cpu 1)", f"(x c{i} 2 {W64})"
+                    sure = "(omega only (low, some_))"
+                    if op == "shl":
+                        facts += [
+                            f"let p : x c{i + 4} 10 {W64} ≡ {l} {W64} / 2 ^ {rest} = omega only (lsr_is {l} {over} {rest} rest_is {sure}, div-le_self ({l} {W64}) (2 ^ {rest})) in",
+                            f"let q : x c{i + 4} 1 {W64} ≡ {h} {W64} * 2 ^ {n} {W64} = omega only (lsl_is {h} {two} {n} n_is low) in",
+                            "let joined = ap₂ bit_or q p in",
+                        ]
+                        return facts, f"omega only (joined, lsl_is {l} {two} {n} n_is low, left_below {l} {h} {n} some_ low, ap (λ m. m * 2 ^ {n} % 2 ^ 128) whole, end)"
+                    facts += [
+                        f"let p : x c{i + 4} 10 {W64} ≡ {h} {W64} * 2 ^ {rest} {W64} = omega only (lsl_is {h} {over} {rest} rest_is {sure}) in",
+                        f"let q : x c{i + 4} 0 {W64} ≡ {l} {W64} / 2 ^ {n} = omega only (lsr_is {l} {two} {n} n_is low, div-le_self ({l} {W64}) (2 ^ {n})) in",
+                        "let joined = ap₂ bit_or q p in",
+                    ]
+                    if t[0] == "i":
+                        return facts, f"grind_qf only (joined, asr_is {h} {two} {n} n_is low, signed_word ({h} {W64}) {n} omega low, signed_below {l} {h} {n} a fit_a held.0 some_ low, end)"
+                    return facts, (
+                        f"omega only (joined, lsr_is {h} {two} {n} n_is low, div-le_self ({h} {W64}) (2 ^ {n}), right_below {l} {h} {n} some_ low,"
+                        f" ap (λ m. m / 2 ^ {n}) held.0, floor_natural a {n} fit_a, end)"
+                    )
+                i = int(branch)  # the branch goes to `ge64`
+                facts.append(f"let high : 64 ≤ {n} = grind_qf only (all_is, {tags[1].name}) in")
+                ws = W[op + mode, t]
+                i += desc_jump(ws[branch])
+                less = f"({n} - 64)"
+                back = f"let back : {less} + 64 ≡ {n} = omega only high in"
+                if op.startswith("rotate"):
+                    i += 4  # past the swap of the halves and `sub`
+                    facts.append(f"let n_is : x c{i} 2 {W64} ≡ {less} = omega only (all_is, high, few) in")
+                    swapped = f"let swapped : long (x c{i} 1) (x c{i} 0) ≡ to_bits {t} a = omega only held.0 in"
+                    facts += [back, swapped]
+                    if tags[2]:
+                        facts.append(f"let half : {n} ≡ 64 = grind_qf only (n_is, high, {tags[2].name}) in")
+                        return facts, f"omega only (turns_half (x cpu 0) (x cpu 1) {K} (omega only (half, few, some_0)), ap (λ m. turned 128 m {K}) held.0, end)"
+                    i += 1
+                    facts += [f"let some_ : 0 < {less} = grind_qf only (n_is, {tags[2].name}) in", f"let low : {less} < 64 = omega only (few, some_0) in"]
+                    more_, l, h = turn_block(i, less)
+                    return facts + more_, (
+                        f"omega only (a3, b3, turns_above {h} {l} {less} {K} some_ low (omega only (some_0, few, high)),"
+                        f" ap (λ m. turned 128 m {K}) swapped, end)"
+                    )
+                two = f"(x c{i + 1} 2 {W64})"
+                facts += [f"let n_is : {two} ≡ {less} = omega only (all_is, high, few) in", back, f"let low : {less} < 64 = omega only few in"]
+                l, h = "(x cpu 0)", "(x cpu 1)"
+                if op == "shl":
+                    return facts, (
+                        f"omega only (lsl_is {l} {two} {less} n_is low, left_above {l} {h} {less} low,"
+                        f" ap (λ k. long {l} {h} * 2 ^ k % 2 ^ 128) back, ap (λ m. m * 2 ^ {n} % 2 ^ 128) whole, end)"
+                    )
+                if t[0] == "i":
+                    return facts, (
+                        f"grind_qf only (asr_is {h} {two} {less} n_is low, signed_word ({h} {W64}) {less} omega low, sign_is {h},"
+                        f" signed_above {l} {h} {less} a fit_a held.0 low, ap (λ k. to_bits i128 (floor_div a (2 ^ k))) back, end)"
+                    )
+                return facts, (
+                    f"omega only (lsr_is {h} {two} {less} n_is low, div-le_self ({h} {W64}) (2 ^ {less}), right_above {l} {h} {less} low,"
+                    f" ap (λ k. long {l} {h} / 2 ^ k) back, ap (λ m. m / 2 ^ {n}) held.0, floor_natural a {n} fit_a, end)"
+                )
+            return value
+
+        for op, modes in (("shl", (":strict", ":wrapping")), ("shr", (":strict", ":wrapping")), ("rotate_left", ("",)), ("rotate_right", ("",))):
+            for mode in modes:
+                name = f"(S.{op} {mode[1:]})" if mode else f"S.{op}"
+                theorem(op + mode, t, "CorrectLongShift", name, shift_final(op, mode), (), split)
     write_module("Longer", "Operations on 128 bits.", out, uses=["RattleLanguage.Syntax as S"])
     return ["Longer"]
 

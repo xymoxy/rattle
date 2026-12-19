@@ -123,7 +123,7 @@ def proof(ws,value,extra=(),decide=None,tail=leaves):
     final=value if callable(value) else (tuple(extra),value)
     return "    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in\n"+emit(ws,decide,final,tail=tail)
 
-HAND = "Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long Instructions".split()
+HAND = "Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long LongShift Instructions".split()
 
 
 def write_module(name, doc, bodies, pre="", uses=()):
@@ -151,10 +151,11 @@ def write_module(name, doc, bodies, pre="", uses=()):
 
 
 NAMES = {
-    "Prim.Native.Nat": "bit_and bit_or bit_xor ℕ ◌%◌ ◌*◌ ◌+◌ ◌-◌ ◌/◌ ◌<◌ ◌^◌",
+    "Prim.Native.Nat": "bit_and bit_or bit_xor ℕ ◌%◌ ◌*◌ ◌+◌ ◌-◌ ◌/◌ ◌<◌ ◌^◌ ◌≤◌",
     "Arm64Ops.Run": "jump put put_v set_flags skip x",
     "Arm64Ops.Spec": "Correct arrived by_cases encoded fetch_at step",
-    "Arm64Ops.Results": "CorrectBool CorrectFromBool CorrectLong CorrectLongShift CorrectLongTest CorrectLongUnary CorrectOverflowing CorrectUnary CorrectWidening carry fourth third",
+    "Arm64Ops.Results": "CorrectBool CorrectFromBool CorrectLong CorrectLongShift CorrectLongTest CorrectLongUnary CorrectOverflowing CorrectUnary CorrectWidening carry fourth long third",
+    "Arm64Ops.Bitwise": "shl_bits shr_bits",
     "Arm64Ops.Values": "encoded-strict encoded-wrapping encoded_some to_bits-from_bits to_bits-lt",
     "RattleArm64.Words": "add_with_carry al cc clz_op cond_holds cs eq ge gt hi le ls lt mi msub_op ne nv pl rbit_op rev16_op rev32_op rev64_op sbfm_op sdiv_op shift_asr shift_lsl shift_lsr shift_ror sign_extend smulh_op sub_with_borrow trunc ubfm_op udiv_op umulh_op vc vs",
     "RattleIntegers.Integer": "eqb_ℤ floor_div leb_ℤ ltb_ℤ magnitude modulo neg_ℤ negsuc pos ℤ ◌*ℤ◌ ◌+ℤ◌ ◌-ℤ◌ ◌/ℤ◌ ◌%ℤ◌",
@@ -168,6 +169,7 @@ NAMES = {
     "std.Option": "none some",
     "native.Bits": "bit_and-mod-two-pow bit_or-lt-two-pow bit_or-mod-two-pow bit_xor-mod-two-pow",
     "native.Bool": "eqb",
+    "native.Nat": "div-le_self",
     "std.Path": "ap ap₂ refl sym ◌∙◌ ◌≡◌",
 }
 
@@ -385,6 +387,6 @@ def write_operations(W, others):
     for g,bs in G.items():
         body=PRE.get(g,"")+"\n".join(bs)
         open(f"src/{g}.antt","w").write(f"-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- {DOC[g]}\n-- Written by `extract/extract.py` from the words that the emitter gave.\n\n{names_in(body)}\n{body}")
-    lib="Run Counts Bytes Instructions Spec Results Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long".split()+list(G)+others
+    lib="Run Counts Bytes Instructions Spec Results Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift".split()+list(G)+others
     open("src/Lib.antt","w").write("-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- The ARM64 backend's scalar operations, proved against the language's semantics.\n\n"+"".join(f"pub mod {m}\n" for m in lib))
 

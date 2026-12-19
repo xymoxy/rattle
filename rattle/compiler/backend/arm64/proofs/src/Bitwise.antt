@@ -222,7 +222,7 @@ pub lsr_word : (m k : ℕ) → m < 2 ^ 64 → k < 64 → shift_lsr 64 m k ≡ m 
 lsr_word m k small few = let e : k % 64 ≡ k = omega in rw (e, mod-eq_of_lt small) refl
 
 -- The quotient of a number counted down from `p * q`.
-div_from_top : (a p q : ℕ) → 0 < p → a < p * q → (p * q - suc a) / p ≡ q - suc (a / p)
+pub div_from_top : (a p q : ℕ) → 0 < p → a < p * q → (p * q - suc a) / p ≡ q - suc (a / p)
 div_from_top a p q p_pos small =
     let whole : p * (a / p) + a % p ≡ a = div-add-mod a p in
     let rest : a % p < p = mod-lt a p_pos in

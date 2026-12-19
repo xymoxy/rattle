@@ -1,0 +1,223 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Shifts and rotations of 128 bits, from shifts of their two words.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Bitwise use div_from_top, shl_bits, shr_bits
+from Arm64Ops.Order use compared
+from Arm64Ops.Results use HoldsAmount, long
+from Arm64Ops.Rotate use left_bits, right_bits, turned, turned_by_zero
+from Arm64Ops.Spec use encoded
+from Arm64Ops.TwoResults use sign_of
+from RattleArm64.Words use shift_asr, shift_lsl, shift_lsr
+from RattleIntegers.Integer use floor_div, leb_ℤ, modulo, negsuc, pos, ℤ
+from RattleLanguage.Syntax use IntTy, i128, i16, i32, i64, i8, u128, u16, u32, u64, u8
+from RattleLanguage.Value use fits, to_bits, width
+from native.Bits use bit_and-two-pow-sub-one, digit_laws, eq_of_test_bit-eq, mul-two-pow-bit_or, test_bit, two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb
+from native.Nat use div-lt_iff_lt-mul, pow-add
+from std.Bool use cond, false, true
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+joined : (l h : ℕ) → long l h ≡ bit_or (h % 2 ^ 64 * 2 ^ 64) (l % 2 ^ 64)
+joined l h = omega only (mul-two-pow-bit_or 64 (h % 2 ^ 64) (l % 2 ^ 64) omega)
+
+pub left_below : (l h k : ℕ) → 0 < k → k < 64
+    → long (l % 2 ^ 64 * 2 ^ k % 2 ^ 64) (bit_or (h % 2 ^ 64 * 2 ^ k % 2 ^ 64) (l % 2 ^ 64 / 2 ^ (64 - k)))
+      ≡ long l h * 2 ^ k % 2 ^ 128
+left_below l h k some_ few =
+    rw (joined l h, joined (l % 2 ^ 64 * 2 ^ k % 2 ^ 64) (bit_or (h % 2 ^ 64 * 2 ^ k % 2 ^ 64) (l % 2 ^ 64 / 2 ^ (64 - k))))
+      (eq_of_test_bit-eq _ _ λ place. simp digit_laws (grind_qf only (some_, few)))
+
+pub right_below : (l h k : ℕ) → 0 < k → k < 64
+    → long (bit_or (l % 2 ^ 64 / 2 ^ k) (h % 2 ^ 64 * 2 ^ (64 - k) % 2 ^ 64)) (h % 2 ^ 64 / 2 ^ k)
+      ≡ long l h / 2 ^ k
+right_below l h k some_ few =
+    rw (joined l h, joined (bit_or (l % 2 ^ 64 / 2 ^ k) (h % 2 ^ 64 * 2 ^ (64 - k) % 2 ^ 64)) (h % 2 ^ 64 / 2 ^ k))
+      (eq_of_test_bit-eq _ _ λ place. simp digit_laws (grind_qf only (some_, few)))
+
+pub left_above : (l h k : ℕ) → k < 64
+    → long 0 (l % 2 ^ 64 * 2 ^ k % 2 ^ 64) ≡ long l h * 2 ^ (k + 64) % 2 ^ 128
+left_above l h k few =
+    rw (joined l h, joined 0 (l % 2 ^ 64 * 2 ^ k % 2 ^ 64))
+      (eq_of_test_bit-eq _ _ λ place. simp digit_laws (grind_qf only few))
+
+pub right_above : (l h k : ℕ) → k < 64 → long (h % 2 ^ 64 / 2 ^ k) 0 ≡ long l h / 2 ^ (k + 64)
+right_above l h k few =
+    rw (joined l h, joined (h % 2 ^ 64 / 2 ^ k) 0)
+      (eq_of_test_bit-eq _ _ λ place. simp digit_laws (grind_qf only few))
+
+-- ---- Signed shifts to the right
+
+-- What a negative number adds above its bits.
+abbrev pub fill : (width k : ℕ) → ℕ
+fill width k = 2 ^ width - 2 ^ (width - k)
+
+pub floor_is : (a : ℤ) (k : ℕ) → fits i128 a ≡ true → k < 128
+    → to_bits i128 (floor_div a (2 ^ k)) ≡ to_bits i128 a / 2 ^ k + cond (leb_ℤ (pos 0) a) 0 (fill 128 k)
+floor_is (pos a) k fit few =
+    let small : a < 2 ^ 127 = grind_qf only fit in
+    let same : a % 2 ^ 128 ≡ a = omega only small in
+    let less : a / 2 ^ k ≤ a = native.Nat.div-le_self a (2 ^ k) in
+    rw same (grind only (small, less))
+floor_is (negsuc a) k fit few =
+    let small : a < 2 ^ 127 = grind_qf only fit in
+    let whole : 2 ^ k * 2 ^ (128 - k) ≡ 2 ^ 128 = sym (pow-add 2 k (128 - k)) ∙ ap (λ n. 2 ^ n) {y = 128} (omega only few) in
+    let bits : to_bits i128 (negsuc a) ≡ 2 ^ k * 2 ^ (128 - k) - suc a = omega only (small, whole) in
+    let top = div_from_top a (2 ^ k) (2 ^ (128 - k)) (two-pow-pos k) (omega only (small, whole)) in
+    let rest : a / 2 ^ k < 2 ^ (128 - k) = (div-lt_iff_lt-mul (two-pow-pos k)).1 (omega only (small, whole)) in
+    let wide : 2 ^ (128 - k) ≤ 2 ^ 128 = two-pow-le-two-pow (128 - k) 128 omega in
+    rw (bits, top) (grind only (rest, wide))
+
+-- `asr` on a word.
+pub signed_word : (h k : ℕ) → h < 2 ^ 64 → k < 64
+    → (h / 2 ^ k + cond (eqb (h / 2 ^ 63) 0) 0 (fill 64 k)) % 2 ^ 64 ≡ h / 2 ^ k + cond (eqb (h / 2 ^ 63) 0) 0 (fill 64 k)
+signed_word h k small few =
+    let whole : 2 ^ k * 2 ^ (64 - k) ≡ 2 ^ 64 = sym (pow-add 2 k (64 - k)) ∙ ap (λ n. 2 ^ n) {y = 64} (omega only few) in
+    let rest : h / 2 ^ k < 2 ^ (64 - k) = (div-lt_iff_lt-mul (two-pow-pos k)).1 (omega only (small, whole)) in
+    let wide : 2 ^ (64 - k) ≤ 2 ^ 64 = two-pow-le-two-pow (64 - k) 64 omega in
+    grind_qf only (rest, wide)
+
+negative_is : (l h : ℕ) (a : ℤ) → fits i128 a ≡ true → long l h ≡ to_bits i128 a
+    → eqb (h % 2 ^ 64 / 2 ^ 63) 0 ≡ leb_ℤ (pos 0) a
+negative_is l h (pos a) fit held = grind_qf
+negative_is l h (negsuc a) fit held = grind_qf
+
+pub signed_below : (l h k : ℕ) (a : ℤ) → fits i128 a ≡ true → long l h ≡ to_bits i128 a → 0 < k → k < 64
+    → long (bit_or (l % 2 ^ 64 / 2 ^ k) (h % 2 ^ 64 * 2 ^ (64 - k) % 2 ^ 64))
+        (h % 2 ^ 64 / 2 ^ k + cond (eqb (h % 2 ^ 64 / 2 ^ 63) 0) 0 (fill 64 k))
+      ≡ to_bits i128 (floor_div a (2 ^ k))
+signed_below l h k a fit held some_ few =
+    let plain = right_below l h k some_ few in
+    let word = signed_word (h % 2 ^ 64) k omega few in
+    let split : 2 ^ (128 - k) ≡ 2 ^ (64 - k) * 2 ^ 64 = ap (λ n. 2 ^ n) {y = 64 - k + 64} (omega only few) ∙ pow-add 2 (64 - k) 64 in
+    let wide : 2 ^ (64 - k) ≤ 2 ^ 64 = two-pow-le-two-pow (64 - k) 64 omega in
+    let small : h % 2 ^ 64 / 2 ^ k < 2 ^ 64 = omega only (native.Nat.div-le_self (h % 2 ^ 64) (2 ^ k)) in
+    sym (
+      floor_is a k fit (omega only few)
+      ∙ rw (sym held, sym (negative_is l h a fit held), sym plain)
+          (by_sign (eqb (h % 2 ^ 64 / 2 ^ 63) 0) word split wide small))
+  where
+    by_sign : (c : std.Bool.Bool)
+        → (h % 2 ^ 64 / 2 ^ k + cond c 0 (fill 64 k)) % 2 ^ 64 ≡ h % 2 ^ 64 / 2 ^ k + cond c 0 (fill 64 k)
+        → 2 ^ (128 - k) ≡ 2 ^ (64 - k) * 2 ^ 64
+        → 2 ^ (64 - k) ≤ 2 ^ 64
+        → h % 2 ^ 64 / 2 ^ k < 2 ^ 64
+        → long (bit_or (l % 2 ^ 64 / 2 ^ k) (h % 2 ^ 64 * 2 ^ (64 - k) % 2 ^ 64)) (h % 2 ^ 64 / 2 ^ k) + cond c 0 (fill 128 k)
+          ≡ long (bit_or (l % 2 ^ 64 / 2 ^ k) (h % 2 ^ 64 * 2 ^ (64 - k) % 2 ^ 64)) (h % 2 ^ 64 / 2 ^ k + cond c 0 (fill 64 k))
+    by_sign true word split wide small = grind_qf only (word, small)
+    by_sign false word split wide small = omega only (word, split, wide, small)
+
+pub signed_above : (l h k : ℕ) (a : ℤ) → fits i128 a ≡ true → long l h ≡ to_bits i128 a → k < 64
+    → long (h % 2 ^ 64 / 2 ^ k + cond (eqb (h % 2 ^ 64 / 2 ^ 63) 0) 0 (fill 64 k)) (sign_of (h % 2 ^ 64))
+      ≡ to_bits i128 (floor_div a (2 ^ (k + 64)))
+signed_above l h k a fit held few =
+    let plain = right_above l h k few in
+    let word = signed_word (h % 2 ^ 64) k omega few in
+    let same : 2 ^ (128 - (k + 64)) ≡ 2 ^ (64 - k) = ap (λ n. 2 ^ n) {y = 64 - k} (omega only few) in
+    let wide : 2 ^ (64 - k) ≤ 2 ^ 64 = two-pow-le-two-pow (64 - k) 64 omega in
+    let small : h % 2 ^ 64 / 2 ^ k < 2 ^ 64 = omega only (native.Nat.div-le_self (h % 2 ^ 64) (2 ^ k)) in
+    sym (
+      floor_is a (k + 64) fit (omega only few)
+      ∙ rw (sym held, sym (negative_is l h a fit held), sym plain)
+          (by_sign (eqb (h % 2 ^ 64 / 2 ^ 63) 0) word same wide small))
+  where
+    by_sign : (c : std.Bool.Bool)
+        → (h % 2 ^ 64 / 2 ^ k + cond c 0 (fill 64 k)) % 2 ^ 64 ≡ h % 2 ^ 64 / 2 ^ k + cond c 0 (fill 64 k)
+        → 2 ^ (128 - (k + 64)) ≡ 2 ^ (64 - k)
+        → 2 ^ (64 - k) ≤ 2 ^ 64
+        → h % 2 ^ 64 / 2 ^ k < 2 ^ 64
+        → long (h % 2 ^ 64 / 2 ^ k) 0 + cond c 0 (fill 128 (k + 64))
+          ≡ long (h % 2 ^ 64 / 2 ^ k + cond c 0 (fill 64 k)) (cond c 0 (2 ^ 64 - 1))
+    by_sign true word same wide small = grind_qf only (word, small)
+    by_sign false word same wide small = omega only (word, same, wide, small)
+
+-- ---- Rotations to the left by n, which are to the right by 128 - n
+
+spread : (w n k : ℕ) → n < 2 ^ w → k ≤ w → turned w n k ≡ bit_or (n % 2 ^ k * 2 ^ (w - k)) (n / 2 ^ k)
+spread w n k small less =
+    let whole : 2 ^ k * 2 ^ (w - k) ≡ 2 ^ w = sym (pow-add 2 k (w - k)) ∙ ap (λ n. 2 ^ n) {y = w} (omega only less) in
+    let rest : n / 2 ^ k < 2 ^ (w - k) = (div-lt_iff_lt-mul (two-pow-pos k)).1 (omega only (small, whole)) in
+    sym (mul-two-pow-bit_or (w - k) (n % 2 ^ k) (n / 2 ^ k) rest)
+
+pub turns_below : (l h n k : ℕ) → 0 < n → n < 64 → k ≡ 128 - n
+    → long (bit_or (l % 2 ^ 64 * 2 ^ n % 2 ^ 64) (h % 2 ^ 64 / 2 ^ (64 - n))) (bit_or (h % 2 ^ 64 * 2 ^ n % 2 ^ 64) (l % 2 ^ 64 / 2 ^ (64 - n)))
+      ≡ turned 128 (long l h) k
+turns_below l h n k some_ few is =
+    rw (spread 128 (long l h) k omega (omega only is), joined l h,
+        joined (bit_or (l % 2 ^ 64 * 2 ^ n % 2 ^ 64) (h % 2 ^ 64 / 2 ^ (64 - n))) (bit_or (h % 2 ^ 64 * 2 ^ n % 2 ^ 64) (l % 2 ^ 64 / 2 ^ (64 - n))))
+      (eq_of_test_bit-eq _ _ λ place. simp digit_laws (grind_qf only (some_, few, is)))
+
+pub turns_above : (l h n k : ℕ) → 0 < n → n < 64 → k ≡ 64 - n
+    → long (bit_or (h % 2 ^ 64 * 2 ^ n % 2 ^ 64) (l % 2 ^ 64 / 2 ^ (64 - n))) (bit_or (l % 2 ^ 64 * 2 ^ n % 2 ^ 64) (h % 2 ^ 64 / 2 ^ (64 - n)))
+      ≡ turned 128 (long l h) k
+turns_above l h n k some_ few is =
+    rw (spread 128 (long l h) k omega (omega only is), joined l h,
+        joined (bit_or (h % 2 ^ 64 * 2 ^ n % 2 ^ 64) (l % 2 ^ 64 / 2 ^ (64 - n))) (bit_or (l % 2 ^ 64 * 2 ^ n % 2 ^ 64) (h % 2 ^ 64 / 2 ^ (64 - n))))
+      (eq_of_test_bit-eq _ _ λ place. simp digit_laws (grind_qf only (some_, few, is)))
+
+pub turns_half : (l h k : ℕ) → k ≡ 64 → long h l ≡ turned 128 (long l h) k
+turns_half l h k is = rw is omega
+
+-- ---- The amount
+
+pub long_amount : (right : IntTy) (r : ℕ) (b : ℤ) → HoldsAmount right r b → bit_and (r % 2 ^ 64) 127 ≡ modulo b 128
+long_amount right r b held = bit_and-two-pow-sub-one 7 (r % 2 ^ 64) ∙ go right b held
+  where
+    go : (right : IntTy) (b : ℤ) → HoldsAmount right r b → r % 2 ^ 64 % 2 ^ 7 ≡ modulo b 128
+    go u8 (pos b) held = omega only held
+    go u8 (negsuc b) held = omega only held
+    go u16 (pos b) held = omega only held
+    go u16 (negsuc b) held = omega only held
+    go u32 (pos b) held = omega only held
+    go u32 (negsuc b) held = omega only held
+    go u64 (pos b) held = omega only held
+    go u64 (negsuc b) held = omega only held
+    go u128 (pos b) held = omega only held
+    go u128 (negsuc b) held = omega only held
+    go i8 (pos b) held = omega only held
+    go i8 (negsuc b) held = omega only held
+    go i16 (pos b) held = omega only held
+    go i16 (negsuc b) held = omega only held
+    go i32 (pos b) held = omega only held
+    go i32 (negsuc b) held = omega only held
+    go i64 (pos b) held = omega only held
+    go i64 (negsuc b) held = omega only held
+    go i128 (pos b) held = omega only held
+    go i128 (negsuc b) held = omega only held
+
+pub few_bits : (b : ℤ) → modulo b 128 < 128
+few_bits (pos b) = omega
+few_bits (negsuc b) = omega
+
+-- ---- What the processor's shifts by a register compute
+
+few_mod : (k : ℕ) → k < 64 → k % 64 ≡ k
+few_mod k few = omega
+
+pub lsl_is : (v n k : ℕ) → n ≡ k → k < 64 → shift_lsl 64 (v % 2 ^ 64) n ≡ v % 2 ^ 64 * 2 ^ k % 2 ^ 64
+lsl_is v n k is few =
+    let same : v % 2 ^ 64 % 2 ^ 64 ≡ v % 2 ^ 64 = omega in rw (is, few_mod k few, same) refl
+
+pub lsr_is : (v n k : ℕ) → n ≡ k → k < 64 → shift_lsr 64 (v % 2 ^ 64) n ≡ v % 2 ^ 64 / 2 ^ k
+lsr_is v n k is few =
+    let same : v % 2 ^ 64 % 2 ^ 64 ≡ v % 2 ^ 64 = omega in rw (is, few_mod k few, same) refl
+
+pub asr_is : (v n k : ℕ) → n ≡ k → k < 64
+    → shift_asr 64 (v % 2 ^ 64) n ≡ v % 2 ^ 64 / 2 ^ k + cond (eqb (v % 2 ^ 64 / 2 ^ 63) 0) 0 (fill 64 k)
+asr_is v n k is few =
+    let same : v % 2 ^ 64 % 2 ^ 64 ≡ v % 2 ^ 64 = omega in
+    let word = signed_word (v % 2 ^ 64) k omega few in
+    rw (is, few_mod k few, same) (grind_qf only word)
+
+pub floor_by_one : (ty : IntTy) (a : ℤ) → to_bits ty (floor_div a (2 ^ 0)) ≡ to_bits ty a
+floor_by_one ty (pos a) = ap (λ n. to_bits ty (pos n)) omega
+floor_by_one ty (negsuc a) = ap (λ n. to_bits ty (negsuc n)) omega
+
+pub floor_natural : (a : ℤ) (k : ℕ) → fits u128 a ≡ true → to_bits u128 (floor_div a (2 ^ k)) ≡ to_bits u128 a / 2 ^ k
+floor_natural (pos a) k fit =
+    let small : a < 2 ^ 128 = grind_qf only fit in
+    let same : a % 2 ^ 128 ≡ a = omega only small in
+    let less = native.Nat.div-le_self a (2 ^ k) in rw same (omega only (small, less))
+floor_natural (negsuc a) k fit = absurd (std.Bool.false≢true (grind_qf only fit))
