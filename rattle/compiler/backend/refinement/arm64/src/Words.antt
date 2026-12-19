@@ -1,0 +1,468 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Fixed-width AArch64 words, bitfields, condition flags, widening multiplies, divides, and bytes.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use difference, pos, ℤ
+from native.Bits use two-pow-pos
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from native.Nat use mod-lt, mod-mod, pow-add
+from std.Bool use Bool, beq, cond, false, not, true, xor, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Modular width arithmetic
+
+abbrev pub mask : (bits : ℕ) → ℕ
+mask bits = 2 ^ bits
+
+abbrev pub trunc : (bits value : ℕ) → ℕ
+trunc bits value = value % 2 ^ bits
+
+abbrev pub bit_not : (bits value : ℕ) → ℕ
+bit_not bits value = (2 ^ bits - 1) - trunc bits value
+
+abbrev pub sign_bit : (bits value : ℕ) → Bool
+sign_bit bits value = leb (2 ^ (bits - 1)) (trunc bits value)
+
+abbrev pub zero_extend : (from_bits to_bits value : ℕ) → ℕ
+zero_extend from_bits to_bits value = trunc to_bits (trunc from_bits value)
+
+abbrev pub sign_extend : (from_bits to_bits value : ℕ) → ℕ
+sign_extend from_bits to_bits value =
+    let low = trunc from_bits value in
+    cond (sign_bit from_bits low) (trunc to_bits (low + (2 ^ to_bits - 2 ^ from_bits))) low
+
+abbrev pub to_signed : (bits value : ℕ) → ℤ
+to_signed bits value =
+    let low = trunc bits value in cond (sign_bit bits low) (difference low (2 ^ bits)) (pos low)
+
+abbrev pub from_signed : (bits : ℕ) → ℤ → ℕ
+from_signed bits (pos n) = trunc bits n
+from_signed bits (RattleIntegers.Integer.negsuc n) = trunc bits (2 ^ bits - suc (n % 2 ^ bits))
+
+abbrev pub ones : (count : ℕ) → ℕ
+ones count = 2 ^ count - 1
+
+-- ## Little-endian byte packing
+
+abbrev pub read_le : (size : ℕ) → (ℕ → ℕ) → (address : ℕ) → ℕ
+read_le zero _ _ = 0
+read_le (suc size) bytes address = bytes address % 256 + 256 * read_le size bytes (suc address)
+
+abbrev pub unpack_le : (size value : ℕ) → List ℕ
+unpack_le zero _ = []
+unpack_le (suc size) value = value % 256 ∷ unpack_le size (value / 256)
+
+abbrev pub pack_le : List ℕ → ℕ
+pack_le [] = 0
+pack_le (b ∷ rest) = b % 256 + 256 * pack_le rest
+
+abbrev pub write_le : (size value address : ℕ) → (ℕ → ℕ) → ℕ → ℕ
+write_le zero _ _ bytes = bytes
+write_le (suc size) value address bytes =
+    let rest = write_le size (value / 256) (suc address) bytes in
+    λ a. cond (eqb a address) (value % 256) (rest a)
+
+pub unpack_le_length : (size value : ℕ) → length (unpack_le size value) ≡ size
+unpack_le_length zero _ = refl
+unpack_le_length (suc size) value = ap suc (unpack_le_length size (value / 256))
+
+mod_add_mul : (x m k : ℕ) → 0 < m → (x + m * k) % m ≡ x % m
+mod_add_mul x m zero hm = ap (λ t. t % m) (omega only hm)
+mod_add_mul x m (suc k) hm =
+    let step : (x + m * suc k) % m ≡ ((x + m * k) + m) % m = ap (λ t. t % m) omega in
+    step ∙ grind only hm ∙ mod_add_mul x m k hm
+
+mod_mul_eq : (a b c : ℕ) → 0 < b → 0 < c → a % b + b * (a / b % c) ≡ a % (b * c)
+mod_mul_eq a b c hb hc =
+    let r = a % b in
+    let q = a / b in
+    let s = q % c in
+    let k = q / c in
+    let r_lt : r < b = mod-lt a hb in
+    let s_lt : s < c = mod-lt q hc in
+    let d1 : a ≡ b * q + r = grind only hb in
+    let d2 : q ≡ c * k + s = grind only hc in
+    let sum_lt : r + b * s < b * c = grind only (r_lt, s_lt) in
+    let bc_pos : 0 < b * c = grind only (hb, hc) in
+    let eq_a : a ≡ (r + b * s) + (b * c) * k = grind only (d1, d2) in
+    let m1 = mod_add_mul (r + b * s) (b * c) k bc_pos in
+    let m2 : (r + b * s) % (b * c) ≡ r + b * s = grind only sum_lt in
+    sym (ap (λ t. t % (b * c)) eq_a ∙ m1 ∙ m2)
+
+pub pack_unpack_le : (size value : ℕ) → pack_le (unpack_le size value) ≡ trunc (8 * size) value
+pack_unpack_le zero value = let z : value % 1 ≡ 0 = omega in sym z
+pack_unpack_le (suc size) value =
+    let ih = pack_unpack_le size (value / 256) in
+    let low : value % 256 % 256 ≡ value % 256 = mod-mod value 256 in
+    let h : 8 * suc size ≡ 8 + 8 * size = omega in
+    let pow : 2 ^ (8 * suc size) ≡ 256 * 2 ^ (8 * size) = rw h (pow-add 2 8 (8 * size)) in
+    let dm = mod_mul_eq value 256 (2 ^ (8 * size)) omega (two-pow-pos (8 * size)) in
+    rw (low, ih, pow) dm
+
+pub unpack_pack_le : (bs : List ℕ)
+    → ((i : ℕ) → i < length bs → get_or bs i 0 < 256)
+    → unpack_le (length bs) (pack_le bs) ≡ bs
+unpack_pack_le [] _ = refl
+unpack_pack_le (b ∷ rest) bounded =
+    let b_lt : b < 256 = bounded 0 omega in
+    let b_mod : b % 256 ≡ b = omega only b_lt in
+    let ih = unpack_pack_le rest λ i lt. bounded (suc i) omega in
+    let div_eq : (b + 256 * pack_le rest) / 256 ≡ pack_le rest = omega only b_lt in
+    let mod_eq : (b + 256 * pack_le rest) % 256 ≡ b = omega only b_lt in
+    rw (b_mod, mod_eq, div_eq, ih) refl
+
+pub read_write_le_same : (size value address : ℕ) (bytes : ℕ → ℕ)
+    → read_le size (write_le size value address bytes) address ≡ trunc (8 * size) value
+read_write_le_same zero value _ _ = let z : value % 1 ≡ 0 = omega in sym z
+read_write_le_same (suc size) value address bytes =
+    let head_eq : write_le (suc size) value address bytes address ≡ value % 256 = grind_qf in
+    let tail_eq : (a : ℕ)
+        → suc address ≤ a
+        → write_le (suc size) value address bytes a
+          ≡ write_le size (value / 256) (suc address) bytes a =
+      λ a ge. grind_qf only ge in
+    let read_tail : read_le size (write_le (suc size) value address bytes) (suc address)
+        ≡ read_le size (write_le size (value / 256) (suc address) bytes) (suc address) =
+      read_congr size (suc address) _ _ λ i. tail_eq (suc address + i) omega in
+    let ih = read_write_le_same size (value / 256) (suc address) bytes in
+    let low : value % 256 % 256 ≡ value % 256 = mod-mod value 256 in
+    let h : 8 * suc size ≡ 8 + 8 * size = omega in
+    let pow : 2 ^ (8 * suc size) ≡ 256 * 2 ^ (8 * size) = rw h (pow-add 2 8 (8 * size)) in
+    let dm = mod_mul_eq value 256 (2 ^ (8 * size)) omega (two-pow-pos (8 * size)) in
+    rw (head_eq, low, read_tail, ih, pow) dm
+  where
+    read_congr :
+        (n a : ℕ) (f g : ℕ → ℕ) → ((i : ℕ) → f (a + i) ≡ g (a + i)) → read_le n f a ≡ read_le n g a
+    read_congr zero _ _ _ _ = refl
+    read_congr (suc n) a f g eq =
+        let h0 : f a ≡ g a = let a0 : a + 0 ≡ a = omega in subst (λ x. f x ≡ g x) a0 (eq 0) in
+        let ht =
+          read_congr n (suc a) f g
+            λ i. let ai : a + suc i ≡ suc a + i = omega in subst (λ x. f x ≡ g x) ai (eq (suc i)) in
+        rw (h0, ht) refl
+
+pub write_le_outside : (size value address a : ℕ) (bytes : ℕ → ℕ)
+    → (a < address) ⊎ (address + size ≤ a)
+    → write_le size value address bytes a ≡ bytes a
+write_le_outside zero _ _ _ _ _ = refl
+write_le_outside (suc size) value address a bytes out =
+    let ne : eqb a address ≡ false = grind_qf only out in
+    let rest_out : (a < suc address) ⊎ (suc address + size ≤ a) = omega only out in
+    let ih = write_le_outside size (value / 256) (suc address) a bytes rest_out in rw (ne, ih) refl
+
+pub write_le_lt_256 : (size value address a : ℕ) (bytes : ℕ → ℕ)
+    → bytes a < 256
+    → write_le size value address bytes a < 256
+write_le_lt_256 zero _ _ _ _ h = h
+write_le_lt_256 (suc size) value address a bytes h =
+    let ih = write_le_lt_256 size (value / 256) (suc address) a bytes h in
+    let by_pos : 0 < 256 = omega in grind_qf only (ih, mod-lt value by_pos)
+
+-- ## Shifts, bitfields, bitmasks, and bit manipulation
+
+pub data ShiftKind : Type 0 where
+  lsl lsr asr ror : ShiftKind
+
+abbrev pub shift_lsl : (bits value amount : ℕ) → ℕ
+shift_lsl bits value amount = trunc bits (trunc bits value * 2 ^ (amount % bits))
+
+abbrev pub shift_lsr : (bits value amount : ℕ) → ℕ
+shift_lsr bits value amount = trunc bits value / 2 ^ (amount % bits)
+
+abbrev pub shift_asr : (bits value amount : ℕ) → ℕ
+shift_asr bits value amount =
+    let k = amount % bits in
+    let v = trunc bits value in
+    cond (sign_bit bits v) (trunc bits (v / 2 ^ k + (2 ^ bits - 2 ^ (bits - k)))) (v / 2 ^ k)
+
+abbrev pub shift_ror : (bits value amount : ℕ) → ℕ
+shift_ror bits value amount =
+    let k = amount % bits in
+    let v = trunc bits value in
+    cond (eqb k 0) v (trunc bits (v / 2 ^ k + (v % 2 ^ k) * 2 ^ (bits - k)))
+
+abbrev pub shift_value : (bits : ℕ) → ShiftKind → (value amount : ℕ) → ℕ
+shift_value bits lsl = shift_lsl bits
+shift_value bits lsr = shift_lsr bits
+shift_value bits asr = shift_asr bits
+shift_value bits ror = shift_ror bits
+
+abbrev pub apply_shift : (bits : ℕ) → ShiftKind → (value amount : ℕ) → ℕ
+apply_shift bits kind value amount = shift_value bits kind value amount
+
+abbrev pub replicate_bits : (value elem_bits total_bits : ℕ) → ℕ
+replicate_bits value elem_bits total_bits = go (total_bits / elem_bits) value
+  where
+    go : (count : ℕ) → ℕ → ℕ
+    go zero _ = 0
+    go (suc count) v = trunc elem_bits v + 2 ^ elem_bits * go count v
+
+abbrev pub highest_set_bit : (fuel n : ℕ) → Option ℕ
+highest_set_bit zero _ = none
+highest_set_bit (suc fuel) n =
+    cond (eqb n 0) none (cond (leb (2 ^ fuel) n) (some fuel) (highest_set_bit fuel n))
+
+-- ARMv8-A DecodeBitMasks(M, N, imms, immr) for immediate logical instructions and bitfields.
+-- Returns (wmask, tmask) each masked to `bits` (32 or 64).
+abbrev pub decode_bit_masks : (bits n immr imms : ℕ) → Option (ℕ × ℕ)
+decode_bit_masks bits n immr imms =
+    let pattern = n * 64 + (63 - imms % 64) in
+    elim (highest_set_bit 7 pattern) [
+      | none ↦ none
+      | some len ↦
+          let levels = ones len in
+          let s = bit_and imms levels in
+          let r = bit_and immr levels in
+          let esize = 2 ^ len in
+          let welem = ones (suc s) in
+          let telem = ones (suc s) in
+          let wrot = shift_ror esize welem r in
+          cond (eqb s levels || ltb bits esize) none (
+            some (trunc bits (replicate_bits wrot esize bits),
+              trunc bits (replicate_bits telem esize bits)))
+    ]
+
+-- Helper for UBFM/SBFM/BFM using ARMv8-A bitfield masks.
+abbrev pub bitfield_masks : (bits immr imms : ℕ) → ℕ × ℕ × ℕ
+bitfield_masks bits immr imms =
+    let r = immr % bits in
+    let s = imms % bits in
+    let diff = (s + bits - r) % bits in
+    let mask_s = ones (suc s) in
+    let wmask =
+      cond (leb r s) (shift_ror bits mask_s r)
+        (trunc bits (ones (suc diff) * 2 ^ (bits - r) + ones (suc s))) in
+    let tmask = ones (suc diff) in (r, s, trunc bits (cond (leb r s) (ones (suc (s - r))) tmask))
+
+abbrev pub bfm_op : (bits dst src immr imms : ℕ) → ℕ
+bfm_op bits dst src immr imms =
+    let d = trunc bits dst in
+    let x = trunc bits src in
+    let r = immr % bits in
+    let s = imms % bits in
+    let w = shift_ror bits x r in
+    let top_mask = ones (suc s) in
+    let wmask = shift_ror bits top_mask r in
+    let tmask = cond (leb r s) (ones (suc (s - r)) * 2 ^ r) (ones (suc (s + bits - r))) in
+    let bot = bit_or (bit_and d (bit_not bits wmask)) (bit_and w wmask) in
+    trunc bits (bit_or (bit_and d (bit_not bits tmask)) (bit_and bot tmask))
+
+abbrev pub ubfm_op : (bits src immr imms : ℕ) → ℕ
+ubfm_op bits src immr imms =
+    let x = trunc bits src in
+    let r = immr % bits in
+    let s = imms % bits in
+    cond (leb r s) (trunc bits ((x / 2 ^ r) % 2 ^ suc (s - r)))
+      (trunc bits ((x % 2 ^ suc s) * 2 ^ (bits - r)))
+
+abbrev pub sbfm_op : (bits src immr imms : ℕ) → ℕ
+sbfm_op bits src immr imms =
+    let x = trunc bits src in
+    let r = immr % bits in
+    let s = imms % bits in
+    let top_bit = eqb ((x / 2 ^ s) % 2) 1 in
+    let base = ubfm_op bits x immr imms in
+    let width = cond (leb r s) (suc (s - r)) (suc (s + bits - r)) in
+    cond top_bit (trunc bits (bit_or base (bit_not bits (ones width)))) base
+
+abbrev pub extr_op : (bits hi lo lsb : ℕ) → ℕ
+extr_op bits hi lo lsb =
+    let k = lsb % bits in
+    cond (eqb k 0) (trunc bits lo)
+      (trunc bits (trunc bits lo / 2 ^ k + (trunc bits hi % 2 ^ k) * 2 ^ (bits - k)))
+
+abbrev pub clz_op : (bits value : ℕ) → ℕ
+clz_op bits value = go bits (trunc bits value)
+  where
+    go : (left v : ℕ) → ℕ
+    go zero _ = 0
+    go (suc left) v = cond (leb (2 ^ left) v) 0 (suc (go left v))
+
+abbrev pub rbit_op : (bits value : ℕ) → ℕ
+rbit_op bits value = go bits (trunc bits value) 0
+  where
+    go : (left v acc : ℕ) → ℕ
+    go zero _ acc = acc
+    go (suc left) v acc = go left (v / 2) (2 * acc + v % 2)
+
+abbrev pub rev16_op : (bits value : ℕ) → ℕ
+rev16_op bits value =
+    let swap16 = λ (h : ℕ). (h % 256) * 256 + h / 256 % 256 in
+    let swap32 = λ (v : ℕ). swap16 (v % 65536) + 65536 * swap16 (v / 65536) in
+    cond (eqb bits 32) (swap32 (trunc 32 value))
+      let v = trunc 64 value in swap32 (v % 2 ^ 32) + 2 ^ 32 * swap32 (v / 2 ^ 32)
+
+abbrev pub rev32_op : (value : ℕ) → ℕ
+rev32_op value =
+    let swap32 = λ (w : ℕ).
+      (w % 256) * 16777216
+      + (w / 256 % 256) * 65536
+      + (w / 65536 % 256) * 256
+      + (w / 16777216 % 256) in
+    let v = trunc 64 value in swap32 (v % 2 ^ 32) + 2 ^ 32 * swap32 (v / 2 ^ 32)
+
+abbrev pub rev64_op : (value : ℕ) → ℕ
+rev64_op value =
+    let v = trunc 64 value in let revw = rev32_op v in (revw / 2 ^ 32) + 2 ^ 32 * (revw % 2 ^ 32)
+
+-- ## Register extension modes (AddSubExt / LoadStoreReg)
+
+pub data ExtendKind : Type 0 where
+  uxtb uxth uxtw uxtx sxtb sxth sxtw sxtx : ExtendKind
+
+abbrev pub extend_decode : ℕ → ExtendKind
+extend_decode n = cond (eqb n 0) uxtb (
+    cond (eqb n 1) uxth (
+      cond (eqb n 2) uxtw (
+        cond (eqb n 3) uxtx
+          (cond (eqb n 4) sxtb (cond (eqb n 5) sxth (cond (eqb n 6) sxtw sxtx))))))
+
+abbrev pub extend_encode : ExtendKind → ℕ
+extend_encode uxtb = 0
+extend_encode uxth = 1
+extend_encode uxtw = 2
+extend_encode uxtx = 3
+extend_encode sxtb = 4
+extend_encode sxth = 5
+extend_encode sxtw = 6
+extend_encode sxtx = 7
+
+abbrev pub extend_reg : (bits : ℕ) → ExtendKind → (value shift : ℕ) → ℕ
+extend_reg bits kind value shift =
+    let base : ℕ = elim kind [
+      | uxtb ↦ zero_extend 8 bits value
+      | uxth ↦ zero_extend 16 bits value
+      | uxtw ↦ zero_extend 32 bits value
+      | uxtx ↦ trunc bits value
+      | sxtb ↦ sign_extend 8 bits value
+      | sxth ↦ sign_extend 16 bits value
+      | sxtw ↦ sign_extend 32 bits value
+      | sxtx ↦ trunc bits value
+    ] in
+    trunc bits (base * 2 ^ shift)
+
+-- ## Condition flags and all 16 A64 condition codes
+
+pub record Flags : Type 0 where
+  pub n : Bool
+  pub z : Bool
+  pub c : Bool
+  pub v : Bool
+
+abbrev pub empty_flags : Flags
+empty_flags = record { n = false; z = false; c = false; v = false }
+
+pub data Condition : Type 0 where
+  eq ne cs cc mi pl vs vc hi ls ge lt gt le al nv : Condition
+
+abbrev pub cond_decode : ℕ → Condition
+cond_decode n = cond (eqb n 0) eq (
+    cond (eqb n 1) ne (
+      cond (eqb n 2) cs (
+        cond (eqb n 3) cc (
+          cond (eqb n 4) mi (
+            cond (eqb n 5) pl (
+              cond (eqb n 6) vs (
+                cond (eqb n 7) vc (
+                  cond (eqb n 8) hi (
+                    cond (eqb n 9) ls (
+                      cond (eqb n 10) ge (
+                        cond (eqb n 11) lt (
+                          cond (eqb n 12) gt
+                            (cond (eqb n 13) le (cond (eqb n 14) al nv))))))))))))))
+
+abbrev pub cond_encode : Condition → ℕ
+cond_encode eq = 0
+cond_encode ne = 1
+cond_encode cs = 2
+cond_encode cc = 3
+cond_encode mi = 4
+cond_encode pl = 5
+cond_encode vs = 6
+cond_encode vc = 7
+cond_encode hi = 8
+cond_encode ls = 9
+cond_encode ge = 10
+cond_encode lt = 11
+cond_encode gt = 12
+cond_encode le = 13
+cond_encode al = 14
+cond_encode nv = 15
+
+abbrev pub cond_holds : Condition → Flags → Bool
+cond_holds eq f = f.z
+cond_holds ne f = not f.z
+cond_holds cs f = f.c
+cond_holds cc f = not f.c
+cond_holds mi f = f.n
+cond_holds pl f = not f.n
+cond_holds vs f = f.v
+cond_holds vc f = not f.v
+cond_holds hi f = f.c && not f.z
+cond_holds ls f = not f.c || f.z
+cond_holds ge f = beq f.n f.v
+cond_holds lt f = xor f.n f.v
+cond_holds gt f = not f.z && beq f.n f.v
+cond_holds le f = f.z || xor f.n f.v
+cond_holds al _ = true
+cond_holds nv _ = true
+
+abbrev pub add_with_carry : (bits a b : ℕ) (carry : Bool) → ℕ × Flags
+add_with_carry bits a b carry =
+    let ua = trunc bits a in
+    let ub = trunc bits b in
+    let cin = cond carry 1 0 in
+    let sum = ua + ub + cin in
+    let res = trunc bits sum in
+    let half = 2 ^ (bits - 1) in
+    let sa = ua / half % 2 in
+    let sb = ub / half % 2 in
+    let sr = res / half % 2 in
+    let flags : Flags = record {
+      n = eqb sr 1;
+      z = eqb res 0;
+      c = leb (2 ^ bits) sum;
+      v = eqb sa sb && not (eqb sa sr);
+    } in
+    (res, flags)
+
+abbrev pub sub_with_borrow : (bits a b : ℕ) (carry : Bool) → ℕ × Flags
+sub_with_borrow bits a b carry = add_with_carry bits a (bit_not bits b) carry
+
+-- ## Multiplication, widening high halves, and division
+
+abbrev pub madd_op : (bits a b acc : ℕ) → ℕ
+madd_op bits a b acc = trunc bits (trunc bits acc + trunc bits a * trunc bits b)
+
+abbrev pub msub_op : (bits a b acc : ℕ) → ℕ
+msub_op bits a b acc =
+    trunc bits (trunc bits acc + 2 ^ bits - (trunc bits a * trunc bits b) % 2 ^ bits)
+
+abbrev pub umulh_op : (a b : ℕ) → ℕ
+umulh_op a b = (trunc 64 a * trunc 64 b) / 2 ^ 64
+
+abbrev pub smulh_op : (a b : ℕ) → ℕ
+smulh_op a b =
+    let sa = to_signed 64 a in
+    let sb = to_signed 64 b in
+    let prod : ℤ = RattleIntegers.Integer.◌*ℤ◌ sa sb in
+    from_signed 64 (RattleIntegers.Integer.floor_div prod (2 ^ 64))
+
+abbrev pub udiv_op : (bits a b : ℕ) → ℕ
+udiv_op bits a b = let ub = trunc bits b in cond (eqb ub 0) 0 (trunc bits (trunc bits a / ub))
+
+abbrev pub sdiv_op : (bits a b : ℕ) → ℕ
+sdiv_op bits a b =
+    let ua = trunc bits a in
+    let ub = trunc bits b in
+    let min_val = 2 ^ (bits - 1) in
+    let neg_one = 2 ^ bits - 1 in
+    cond (eqb ub 0) 0 (
+      cond (eqb ua min_val && eqb ub neg_one) min_val
+        (from_signed bits (RattleIntegers.Integer.◌/ℤ◌ (to_signed bits ua) (to_signed bits ub))))

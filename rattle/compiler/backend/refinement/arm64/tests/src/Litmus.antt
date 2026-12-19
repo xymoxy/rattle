@@ -1,0 +1,263 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Multi-threaded ARMv8-A litmus and atomicity theorems on `RattleArm64.Memory` and `apple_arm64`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from RattleArm64.Memory use
+    acquire_load, dmb_ish, empty_arm64_memory, flush_unordered, load_exclusive, lse_cas, lse_rmw,
+    plain_load, plain_store, release_store, store_exclusive_fail, store_exclusive_ok
+from RattleArm64.Syntax use ldadd
+from RattleDenotation.Operations use
+    AtomicAnswer, AtomicOp, atomic, atomic_load, atomic_store, fence
+from RattleLanguage.Bytes use Bytes, number_bytes, read_number
+from RattleLanguage.MemoryOp use map_pages
+from RattleLanguage.Syntax use acquire_release, seq_cst
+from RattleLanguage.Target use apple_arm64, little_endian
+from RattleLanguage.Value use Pointer, no_provenance
+from RattleMachine.History use empty_history
+from RattleMachine.World use World, perform
+from RattleMemory.Memory use ThreadId, load_bytes, perform_memory
+from RattleMemory.Result use Result, assume, done, impossible, undefined, ◌>>=◌, ◌>>◌
+from native.Bool use eqb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+-- ## 1. Message Passing (`MP`): `STR [data], 42; flush; STLR [flag], 1` || `LDAR [flag]; LDR [data]`
+
+abbrev data_addr : ℕ
+data_addr = 0x10000
+
+abbrev flag_addr : ℕ
+flag_addr = 0x10004
+
+-- Producer stores payload (42), flushes it before `STLR`, then publishes flag (1).
+-- Consumer observes `LDAR [flag] == 1` and reads `LDR [data]`, which must equal 42.
+pub mp_release_acquire_ok :
+    let m0 = empty_arm64_memory λ _. 0 in
+    let m1 = plain_store m0 0 data_addr 4 42 in
+    elim (flush_unordered m1 0 0) [
+      | none ↦ ⊥
+      | some m2 ↦ elim (release_store m2 0 flag_addr 4 1) [
+        | none ↦ ⊥
+        | some m3 ↦ elim (acquire_load m3 1 flag_addr 4) [
+          | none ↦ ⊥
+          | some flag_val ↦ (flag_val ≡ 1) × (plain_load m3 1 data_addr 4 ≡ 42)
+        ]
+      ]
+    ]
+mp_release_acquire_ok = (refl, refl)
+
+-- Release store is blocked while an earlier plain store remains unflushed.
+pub mp_stlr_blocked_while_buffered :
+    let m0 = empty_arm64_memory λ _. 0 in
+    let m1 = plain_store m0 0 data_addr 4 42 in release_store m1 0 flag_addr 4 1 ≡ none
+mp_stlr_blocked_while_buffered = refl
+
+-- `LDAR` on a disjoint flag address succeeds WITHOUT draining thread 0's buffered `STR` to `data`.
+pub ldar_bypasses_disjoint_pending_store :
+    let m0 = empty_arm64_memory λ _. 0 in
+    let m1 = plain_store m0 0 data_addr 4 42 in
+    elim (acquire_load m1 0 flag_addr 4) [
+      | none ↦ ⊥
+      | some flag_val ↦ (flag_val ≡ 0) × (plain_load m1 0 data_addr 4 ≡ 42)
+    ]
+ldar_bypasses_disjoint_pending_store = (refl, refl)
+
+-- ## 2. Store Buffering (`SB`): weak without `DMB ISH`, strictly ordered with `DMB ISH`
+
+abbrev x_addr : ℕ
+x_addr = 0x20000
+
+abbrev y_addr : ℕ
+y_addr = 0x20004
+
+-- Without `DMB ISH`, both threads keep their plain stores buffered and both observe 0 (genuine weak memory).
+pub sb_without_barrier_allows_00 :
+    let m0 = empty_arm64_memory λ _. 0 in
+    let m1 = plain_store m0 0 x_addr 4 1 in
+    let m2 = plain_store m1 1 y_addr 4 1 in
+    (plain_load m2 0 y_addr 4 ≡ 0) × (plain_load m2 1 x_addr 4 ≡ 0)
+sb_without_barrier_allows_00 = (refl, refl)
+
+-- With `DMB ISH`, a thread cannot execute the barrier until its buffer drains to `ram`.
+pub sb_dmb_blocked_while_buffered :
+    let m0 = empty_arm64_memory λ _. 0 in
+    let m1 = plain_store m0 0 x_addr 4 1 in dmb_ish m1 0 ≡ none
+sb_dmb_blocked_while_buffered = refl
+
+-- Once both threads drain and pass `DMB ISH`, both read 1 (0, 0 is unreachable).
+pub sb_with_dmb_ish_reads_11 :
+    let m0 = empty_arm64_memory λ _. 0 in
+    let m1 = plain_store m0 0 x_addr 4 1 in
+    let m2 = plain_store m1 1 y_addr 4 1 in
+    elim (flush_unordered m2 0 0) [
+      | none ↦ ⊥
+      | some m3 ↦ elim (flush_unordered m3 1 0) [
+        | none ↦ ⊥
+        | some m4 ↦ elim (dmb_ish m4 0) [
+          | none ↦ ⊥
+          | some m5 ↦ elim (dmb_ish m5 1) [
+            | none ↦ ⊥
+            | some m6 ↦ (plain_load m6 0 y_addr 4 ≡ 1) × (plain_load m6 1 x_addr 4 ≡ 1)
+          ]
+        ]
+      ]
+    ]
+sb_with_dmb_ish_reads_11 = (refl, refl)
+
+-- ## 3. LL/SC (`ldaxr`/`stlxr`) exclusivity and spurious failure
+
+-- Intervening `stlr` by thread 1 clears thread 0's exclusive monitor, so thread 0's `stlxr` cannot commit.
+pub llsc_competing_write_clears_monitor :
+    let m0 = empty_arm64_memory λ _. 0 in
+    elim (load_exclusive m0 0 true x_addr 4) [
+      | none ↦ ⊥
+      | some (v0, m1) ↦ elim (release_store m1 1 x_addr 4 99) [
+        | none ↦ ⊥
+        | some m2 ↦
+            (v0 ≡ 0) × (m2.monitors 0 ≡ none) × (store_exclusive_ok m2 0 true x_addr 4 1 ≡ none)
+      ]
+    ]
+llsc_competing_write_clears_monitor = (refl, refl, refl)
+
+-- Spurious failure clears the monitor without mutating `ram`.
+pub llsc_spurious_fail_preserves_ram :
+    let m0 = empty_arm64_memory λ _. 0 in
+    elim (load_exclusive m0 0 true x_addr 4) [
+      | none ↦ ⊥
+      | some (_, m1) ↦
+          let m2 = store_exclusive_fail m1 0 in
+          (m2.monitors 0 ≡ none) × (plain_load m2 0 x_addr 4 ≡ 0)
+    ]
+llsc_spurious_fail_preserves_ram = (refl, refl)
+
+-- ## 4. LSE atomics (`ldaddal` & `casal`) serialize cleanly
+
+pub lse_ldaddal_two_threads :
+    let m0 = empty_arm64_memory λ _. 0 in
+    elim (lse_rmw m0 0 ldadd true true x_addr 4 5) [
+      | none ↦ ⊥
+      | some (old0, m1) ↦ elim (lse_rmw m1 1 ldadd true true x_addr 4 7) [
+        | none ↦ ⊥
+        | some (old1, m2) ↦ (old0 ≡ 0) × (old1 ≡ 5) × (plain_load m2 0 x_addr 4 ≡ 12)
+      ]
+    ]
+lse_ldaddal_two_threads = (refl, refl, refl)
+
+pub lse_casal_hit_and_miss :
+    let m0 = empty_arm64_memory λ _. 0 in
+    elim (lse_cas m0 0 true true x_addr 4 0 42) [
+      | none ↦ ⊥
+      | some (old0, m1) ↦ elim (lse_cas m1 1 true true x_addr 4 0 99) [
+        | none ↦ ⊥
+        | some (old1, m2) ↦ (old0 ≡ 0) × (old1 ≡ 42) × (plain_load m2 0 x_addr 4 ≡ 42)
+      ]
+    ]
+lse_casal_hit_and_miss = (refl, refl, refl)
+
+-- ## 5. Exhaustive `apple_arm64` MIR `World` litmus check (16 KiB page!)
+
+pub data Line : Type 0 where
+  weak strong : AtomicOp → (byte : ℕ) → Line
+  a_fence : Line
+
+abbrev gather : {A B : Type 0} → List A → (A → List B) → List B
+gather [] _ = []
+gather (first ∷ rest) f = f first ++ gather rest f
+
+abbrev below : ℕ → List ℕ
+below zero = []
+below (suc n) = below n ++ [ n ]
+
+abbrev number_in : Bytes → List ℕ
+number_in bytes = elim (read_number little_endian 1 bytes) [ some n ↦ [ n ] | none ↦ [] ]
+
+abbrev answered : (o : AtomicOp) → AtomicAnswer o → List ℕ
+answered (atomic_store _) _ = []
+answered _ old = number_in old
+
+abbrev run_line : Pointer → ThreadId → Line → (age : ℕ) → World → Result (List ℕ × World)
+run_line page me (weak o b) age world =
+    perform apple_arm64 me (atomic acquire_release o (record page { address = page.address + b }) 1)
+      age world
+    >>= λ it. done (answered o it.0, it.1)
+run_line page me (strong o b) age world =
+    perform apple_arm64 me (atomic seq_cst o (record page { address = page.address + b }) 1) age
+      world
+    >>= λ it. done (answered o it.0, it.1)
+run_line _ me a_fence age world =
+    assume (eqb age 0) >> (perform apple_arm64 me fence tt world >>= λ it. done ([], it.1))
+
+abbrev explore : Pointer → (left taken : ℕ) → List (List Line × List ℕ) → World → List (List ℕ)
+explore page zero _ threads world =
+    [ gather threads (λ it. it.1)
+        ++ gather (below 2) λ b.
+          elim (load_bytes world.memory (record page { address = page.address + b }) 1 1) [
+            | done bytes ↦ number_in bytes
+            | _ ↦ []
+          ] ]
+explore page (suc left) taken threads world = gather (below (length threads)) λ me.
+    elim (get_elem? threads me) [
+      | some (line ∷ rest, read) ↦ gather (below (taken + 1)) λ age.
+          elim (run_line page me line age world) [
+            | done it ↦ explore page left (taken + 1) (set threads me (rest, read ++ it.0)) it.1
+            | impossible ↦ []
+            | undefined ↦ [ [] ]
+          ]
+      | _ ↦ []
+    ]
+
+abbrev outcomes_16k : List (List Line) → List (List ℕ)
+outcomes_16k threads = elim (perform_memory apple_arm64 (map_pages 16384) (some 16384) []) [
+  | done (some page, memory) ↦
+      explore page (length (gather threads λ lines. lines)) 0
+        (map {B = List Line × List ℕ} (λ lines. (lines, [])) threads)
+        (record { memory = memory; history = empty_history; sleepers = []; trace = [] })
+  | _ ↦ []
+]
+
+abbrev contains : List ℕ → List (List ℕ) → Bool
+contains _ [] = false
+contains target (first ∷ rest) = same target first || contains target rest
+  where
+    same : List ℕ → List ℕ → Bool
+    same [] [] = true
+    same (a ∷ xs) (b ∷ ys) = eqb a b && same xs ys
+    same _ _ = false
+
+abbrev one : Bytes
+one = number_bytes little_endian 1 1 no_provenance
+
+-- Out-of-order `flush_unordered`: index 1 to disjoint `flag_addr` flushes before older store index 0 to `data_addr`.
+pub out_of_order_flush_disjoint_ok :
+    let m0 = empty_arm64_memory λ _. 0 in
+    let m1 = plain_store m0 0 data_addr 4 42 in
+    let m2 = plain_store m1 0 flag_addr 4 1 in
+    elim (flush_unordered m2 0 1) [
+      | none ↦ ⊥
+      | some m3 ↦
+          (plain_load m3 1 flag_addr 4 ≡ 1)
+          × (plain_load m3 1 data_addr 4 ≡ 0)
+          × (plain_load m3 0 data_addr 4 ≡ 42)
+    ]
+out_of_order_flush_disjoint_ok = (refl, refl, refl)
+
+-- Same-address shadowing blocks out-of-order flush of store index 1 past older store index 0.
+pub out_of_order_flush_same_addr_blocked :
+    let m0 = empty_arm64_memory λ _. 0 in
+    let m1 = plain_store m0 0 data_addr 4 42 in
+    let m2 = plain_store m1 0 data_addr 4 99 in flush_unordered m2 0 1 ≡ none
+out_of_order_flush_same_addr_blocked = refl
+
+-- On `apple_arm64` (16 KiB pages), `seq_cst` SB forbids `(0, 0)`.
+pub arm64_sb_seq_cst_forbids_00 :
+    let sb_sc = [
+      [ strong (atomic_store one) 0, strong atomic_load 1 ],
+      [ strong (atomic_store one) 1, strong atomic_load 0 ],
+    ] in
+    contains [ 0, 0, 1, 1 ] (outcomes_16k sb_sc) ≡ false
+arm64_sb_seq_cst_forbids_00 = refl

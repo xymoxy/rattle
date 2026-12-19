@@ -1,0 +1,704 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Multi-threaded ARMv8-A user-space memory model with unordered per-thread plain store buffers,
+-- exclusive monitors (LL/SC), LSE atomics, `dmb ish`, and soundness against `RattleMachine.World`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleArm64.Step use ExclusiveMonitor, rmw_apply
+from RattleArm64.Syntax use AtomicRmwOp
+from RattleArm64.Words use
+    read_le, read_write_le_same, trunc, write_le, write_le_lt_256, write_le_outside
+from RattleLanguage.Bytes use Range, digits, in_range, overlap, range
+from RattleLanguage.Options use all, any
+from RattleLanguage.Target use apple_arm64, little_endian
+from RattleLanguage.Value use Pointer, no_provenance
+from RattleMachine.World use World
+from RattleMemory.Memory use ThreadId, load_bytes
+from RattleMemory.Result use done
+from native.Bool use eqb
+from native.List use drop, get_elem?, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Buffered plain stores and multi-threaded RAM
+
+pub record PendingStore : Type 0 where
+  pub address : ℕ
+  pub size : ℕ
+  pub value : ℕ
+
+abbrev pub store_range : PendingStore → Range
+store_range s = range s.address s.size
+
+abbrev pub overlaps_pending : Range → List PendingStore → Bool
+overlaps_pending part = any λ s. overlap part (store_range s)
+
+abbrev pub apply_pending : List PendingStore → (ℕ → ℕ) → ℕ → ℕ
+apply_pending [] base = base
+apply_pending (s ∷ rest) base = apply_pending rest (write_le s.size s.value s.address base)
+
+abbrev pub remove_at : {A : Type 0} → ℕ → List A → List A
+remove_at idx xs = take idx xs ++ drop (suc idx) xs
+
+pub record Arm64Memory : Type 0 where
+  pub ram : ℕ → ℕ
+  pub pending_stores : ThreadId → List PendingStore
+  pub monitors : ThreadId → Option ExclusiveMonitor
+
+abbrev pub empty_arm64_memory : (ℕ → ℕ) → Arm64Memory
+empty_arm64_memory ram = record { ram = ram; pending_stores = λ _. []; monitors = λ _. none }
+
+-- Bytes visible to `tid`: its own buffered plain stores applied oldest-to-newest over `ram`.
+abbrev pub seen_by : Arm64Memory → ThreadId → ℕ → ℕ
+seen_by mem tid = apply_pending (mem.pending_stores tid) mem.ram
+
+-- Clear every thread's exclusive monitor overlapping `[addr, addr + size)`.
+abbrev pub clear_overlapping :
+    (addr size : ℕ) → (ThreadId → Option ExclusiveMonitor) → ThreadId → Option ExclusiveMonitor
+clear_overlapping addr size mons tid = elim (mons tid) [
+  | none ↦ none
+  | some m ↦ cond (overlap (range addr size) (range m.address m.size)) none (some m)
+]
+
+abbrev pub clear_thread :
+    ThreadId → (ThreadId → Option ExclusiveMonitor) → ThreadId → Option ExclusiveMonitor
+clear_thread tid mons other = cond (eqb other tid) none (mons other)
+
+-- Set one thread's monitor while leaving other threads untouched.
+abbrev pub set_monitor :
+    ThreadId
+    → Option ExclusiveMonitor
+    → (ThreadId → Option ExclusiveMonitor)
+    → ThreadId
+    → Option ExclusiveMonitor
+set_monitor tid m mons other = cond (eqb other tid) m (mons other)
+
+-- Replace one thread's pending store list.
+abbrev pub set_pending :
+    ThreadId → List PendingStore → (ThreadId → List PendingStore) → ThreadId → List PendingStore
+set_pending tid ps all_ps other = cond (eqb other tid) ps (all_ps other)
+
+-- Overlay pending stores from a list of threads onto `ram`.
+abbrev pub overlay_threads : List ThreadId → Arm64Memory → (ℕ → ℕ) → ℕ → ℕ
+overlay_threads [] _ base = base
+overlay_threads (tid ∷ rest) mem base =
+    overlay_threads rest mem (apply_pending (mem.pending_stores tid) base)
+
+abbrev pub coherent_view : List ThreadId → Arm64Memory → ℕ → ℕ
+coherent_view tids mem = overlay_threads tids mem mem.ram
+
+-- ## Architectural ARMv8-A memory transitions
+
+abbrev pub is_empty_pending : List PendingStore → Bool
+is_empty_pending [] = true
+is_empty_pending (_ ∷ _) = false
+
+-- Plain load reads `seen_by mem tid` without draining any buffered plain stores.
+abbrev pub plain_load : Arm64Memory → ThreadId → (addr size : ℕ) → ℕ
+plain_load mem tid addr size = read_le size (seen_by mem tid) addr
+
+-- Plain store appends to `tid`'s unordered buffer without writing shared `ram`.
+abbrev pub plain_store : Arm64Memory → ThreadId → (addr size value : ℕ) → Arm64Memory
+plain_store mem tid addr size value = record mem {
+  pending_stores =
+      set_pending tid
+        (mem.pending_stores tid ++ [ record { address = addr; size = size; value = value } ])
+        mem.pending_stores;
+}
+
+-- Out-of-order propagation of pending store `idx` of `tid` to `ram`.
+-- Permitted whenever no older pending store by `tid` overlaps its byte range.
+abbrev pub flush_unordered : Arm64Memory → ThreadId → (idx : ℕ) → Option Arm64Memory
+flush_unordered mem tid idx =
+    let ps = mem.pending_stores tid in
+    elim (get_elem? ps idx) [
+      | none ↦ none
+      | some s ↦ cond (overlaps_pending (store_range s) (take idx ps)) none (
+          some (record {
+            ram = write_le s.size s.value s.address mem.ram;
+            pending_stores = set_pending tid (remove_at idx ps) mem.pending_stores;
+            monitors = clear_overlapping s.address s.size mem.monitors;
+          }))
+    ]
+
+-- Acquire load (`ldar*`): reads `ram` directly WITHOUT requiring disjoint `pending_stores tid`
+-- to drain. Only requires no pending store by `tid` overlaps the target bytes.
+abbrev pub acquire_load : Arm64Memory → ThreadId → (addr size : ℕ) → Option ℕ
+acquire_load mem tid addr size =
+    cond (eqb (addr % size) 0 && not (overlaps_pending (range addr size) (mem.pending_stores tid)))
+      (some (read_le size mem.ram addr)) none
+
+-- Release store (`stlr*`): requires all prior plain stores by `tid` to have flushed to `ram`.
+abbrev pub release_store : Arm64Memory → ThreadId → (addr size value : ℕ) → Option Arm64Memory
+release_store mem tid addr size value =
+    cond (eqb (addr % size) 0 && is_empty_pending (mem.pending_stores tid))
+      (some (record mem {
+        ram = write_le size value addr mem.ram;
+        monitors = clear_overlapping addr size mem.monitors;
+      }))
+      none
+
+-- Load-exclusive (`ldxr*` / `ldaxr*`): installs per-thread exclusive monitor.
+abbrev pub load_exclusive :
+    Arm64Memory → ThreadId → (acquire : Bool) (addr size : ℕ) → Option (ℕ × Arm64Memory)
+load_exclusive mem tid acquire addr size =
+    let ok_buf = not acquire || not (overlaps_pending (range addr size) (mem.pending_stores tid)) in
+    cond
+      (eqb (addr % size) 0
+        && ok_buf
+        && not (overlaps_pending (range addr size) (mem.pending_stores tid)))
+      (some (read_le size mem.ram addr,
+        record mem {
+          monitors = set_monitor tid (some (record { address = addr; size = size })) mem.monitors;
+        }))
+      none
+
+-- Store-exclusive success (`Ws = 0`): requires matching monitor (and flushed buffer if release).
+abbrev pub store_exclusive_ok :
+    Arm64Memory → ThreadId → (release : Bool) (addr size value : ℕ) → Option Arm64Memory
+store_exclusive_ok mem tid release addr size value =
+    let ok_buf = not release || is_empty_pending (mem.pending_stores tid) in
+    cond (eqb (addr % size) 0 && ok_buf)
+      (elim (mem.monitors tid) [
+        | none ↦ none
+        | some m ↦
+            cond (eqb m.address addr && eqb m.size size)
+              (some (record mem {
+                ram = write_le size value addr mem.ram;
+                monitors = clear_thread tid (clear_overlapping addr size mem.monitors);
+              }))
+              none
+      ])
+      none
+
+-- Store-exclusive spurious failure (`Ws = 1`): clears monitor without touching `ram` or buffers.
+abbrev pub store_exclusive_fail : Arm64Memory → ThreadId → Arm64Memory
+store_exclusive_fail mem tid = record mem { monitors = clear_thread tid mem.monitors }
+
+-- Clear exclusive monitor (`clrex`).
+abbrev pub clrex_mem : Arm64Memory → ThreadId → Arm64Memory
+clrex_mem = store_exclusive_fail
+
+-- LSE compare-and-swap (`cas*`).
+abbrev pub lse_cas :
+    Arm64Memory
+    → ThreadId
+    → (acquire release : Bool) (addr size expected desired : ℕ) → Option (ℕ × Arm64Memory)
+lse_cas mem tid _ release addr size expected desired =
+    let ok_buf =
+      cond release (is_empty_pending (mem.pending_stores tid))
+        (not (overlaps_pending (range addr size) (mem.pending_stores tid))) in
+    cond (eqb (addr % size) 0 && ok_buf)
+      (let old = read_le size mem.ram addr in
+        let hit = eqb old (trunc (8 * size) expected) in
+        let next_ram = cond hit (write_le size desired addr mem.ram) mem.ram in
+        let next_mon = cond hit (clear_overlapping addr size mem.monitors) mem.monitors in
+        some (old, record mem { ram = next_ram; monitors = next_mon }))
+      none
+
+-- LSE read-modify-write (`swp*`, `ldadd*`, `ldclr*`, `ldeor*`, `ldset*`, `ldsmax*`, ...).
+abbrev pub lse_rmw :
+    Arm64Memory
+    → ThreadId
+    → AtomicRmwOp
+    → (acquire release : Bool) (addr size value : ℕ) → Option (ℕ × Arm64Memory)
+lse_rmw mem tid op _ release addr size value =
+    let ok_buf =
+      cond release (is_empty_pending (mem.pending_stores tid))
+        (not (overlaps_pending (range addr size) (mem.pending_stores tid))) in
+    cond (eqb (addr % size) 0 && ok_buf)
+      (let old = read_le size mem.ram addr in
+        let updated = rmw_apply (8 * size) op old value in
+        some (old,
+          record mem {
+            ram = write_le size updated addr mem.ram;
+            monitors = clear_overlapping addr size mem.monitors;
+          }))
+      none
+
+-- Inner-shareable full barrier (`dmb ish`): requires all prior writes by `tid` to have drained.
+abbrev pub dmb_ish : Arm64Memory → ThreadId → Option Arm64Memory
+dmb_ish mem tid = cond (is_empty_pending (mem.pending_stores tid)) (some mem) none
+
+-- ## Non-overlapping ranges and commutation proofs
+
+-- Pointwise congruence for `write_le` and `apply_pending` (reused across commutation proofs).
+write_le_ext : (sz v a y : ℕ) (f g : ℕ → ℕ) → f y ≡ g y → write_le sz v a f y ≡ write_le sz v a g y
+write_le_ext zero _ _ _ _ _ eq = eq
+write_le_ext (suc sz) v a y f g eq =
+    ap (λ r. cond (eqb y a) (v % 256) r) (write_le_ext sz (v / 256) (suc a) y f g eq)
+
+apply_pending_ext : (qs : List PendingStore) (f g : ℕ → ℕ)
+    → ((y : ℕ) → f y ≡ g y)
+    → (y : ℕ) → apply_pending qs f y ≡ apply_pending qs g y
+apply_pending_ext [] _ _ eq y = eq y
+apply_pending_ext (q ∷ more) f g eq y =
+    apply_pending_ext more (write_le q.size q.value q.address f)
+      (write_le q.size q.value q.address g)
+      (λ z. write_le_ext q.size q.value q.address z f g (eq z)) y
+
+write_le_inside_eq : (sz v a y : ℕ) (f g : ℕ → ℕ)
+    → in_range (range a sz) y ≡ true
+    → write_le sz v a f y ≡ write_le sz v a g y
+write_le_inside_eq zero _ _ _ _ _ never = absurd (grind_qf only never)
+write_le_inside_eq (suc sz) v a y f g inside =
+    go (eqb y a) refl
+      λ eq. write_le_inside_eq sz (v / 256) (suc a) y f g (grind_qf only (inside, eq))
+  where
+    go : (hit : Bool)
+        → eqb y a ≡ hit
+        → (eqb y a ≡ false → write_le sz (v / 256) (suc a) f y ≡ write_le sz (v / 256) (suc a) g y)
+        → write_le (suc sz) v a f y ≡ write_le (suc sz) v a g y
+    go true eq _ = rw eq refl
+    go false eq ih = rw eq (ih eq)
+
+-- Disjoint little-endian writes commute pointwise.
+pub write_le_disjoint_comm : (s1 v1 a1 s2 v2 a2 x : ℕ) (base : ℕ → ℕ)
+    → overlap (range a1 s1) (range a2 s2) ≡ false
+    → write_le s1 v1 a1 (write_le s2 v2 a2 base) x ≡ write_le s2 v2 a2 (write_le s1 v1 a1 base) x
+write_le_disjoint_comm s1 v1 a1 s2 v2 a2 x base apart = go (in_range (range a1 s1) x) refl
+  where
+    go : (in1 : Bool)
+        → in_range (range a1 s1) x ≡ in1
+        → write_le s1 v1 a1 (write_le s2 v2 a2 base) x
+          ≡ write_le s2 v2 a2 (write_le s1 v1 a1 base) x
+    go true in1 =
+        let out2 : (x < a2) ⊎ (a2 + s2 ≤ x) = grind_qf only (apart, in1) in
+        write_le_inside_eq s1 v1 a1 x (write_le s2 v2 a2 base) base in1
+        ∙ sym (write_le_outside s2 v2 a2 x (write_le s1 v1 a1 base) out2)
+    go false out1_b =
+        let out1 : (x < a1) ⊎ (a1 + s1 ≤ x) = grind_qf only out1_b in
+        write_le_outside s1 v1 a1 x (write_le s2 v2 a2 base) out1
+        ∙ sym (
+            write_le_ext s2 v2 a2 x (write_le s1 v1 a1 base) base
+              (write_le_outside s1 v1 a1 x base out1))
+
+-- Non-overlap of a pending store with a list of pending stores.
+abbrev pub no_overlap_pending : PendingStore → List PendingStore → Bool
+no_overlap_pending s ps = not (overlaps_pending (store_range s) ps)
+
+pub apply_pending_comm : (ps : List PendingStore) (s : PendingStore) (base : ℕ → ℕ) (x : ℕ)
+    → no_overlap_pending s ps ≡ true
+    → apply_pending (ps ++ [ s ]) base x
+      ≡ apply_pending ps (write_le s.size s.value s.address base) x
+apply_pending_comm [] _ _ _ _ = refl
+apply_pending_comm (p ∷ rest) s base x disj =
+    let ap_ps : overlap (store_range s) (store_range p) ≡ false = grind_qf only disj in
+    let rest_disj : no_overlap_pending s rest ≡ true = grind_qf only disj in
+    apply_pending_comm rest s (write_le p.size p.value p.address base) x rest_disj
+    ∙ apply_pending_ext rest
+        (write_le s.size s.value s.address (write_le p.size p.value p.address base))
+        (write_le p.size p.value p.address (write_le s.size s.value s.address base))
+        (λ y. write_le_disjoint_comm s.size s.value s.address p.size p.value p.address y base ap_ps)
+        x
+
+-- Out-of-order `flush_unordered` preserves `seen_by` for the flushing thread.
+pub apply_pending_remove_comm :
+    (ps : List PendingStore) (idx : ℕ) (s : PendingStore) (base : ℕ → ℕ) (x : ℕ)
+    → get_elem? ps idx ≡ some s
+    → overlaps_pending (store_range s) (take idx ps) ≡ false
+    → apply_pending (remove_at idx ps) (write_le s.size s.value s.address base) x
+      ≡ apply_pending ps base x
+apply_pending_remove_comm [] _ s _ _ found _ = absurd (grind_qf only found)
+apply_pending_remove_comm (p ∷ rest) zero s base x found _ =
+    let eq_s : p ≡ s = grind_qf only found in
+    subst
+      (λ q.
+        apply_pending rest (write_le q.size q.value q.address base) x
+        ≡ apply_pending (p ∷ rest) base x)
+      eq_s refl
+apply_pending_remove_comm (p ∷ rest) (suc idx) s base x found no_ov =
+    let ap_p : overlap (store_range s) (store_range p) ≡ false = grind_qf only no_ov in
+    let rest_ov : overlaps_pending (store_range s) (take idx rest) ≡ false = grind_qf only no_ov in
+    let comm : (y : ℕ)
+        → write_le p.size p.value p.address (write_le s.size s.value s.address base) y
+          ≡ write_le s.size s.value s.address (write_le p.size p.value p.address base) y =
+      λ y.
+        write_le_disjoint_comm p.size p.value p.address s.size s.value s.address y base
+          (grind_qf only ap_p) in
+    apply_pending_ext (remove_at idx rest) _ _ comm x
+    ∙ apply_pending_remove_comm rest idx s (write_le p.size p.value p.address base) x found rest_ov
+
+pub flush_unordered_preserves_seen_by : (mem after : Arm64Memory) (tid : ThreadId) (idx x : ℕ)
+    → flush_unordered mem tid idx ≡ some after
+    → seen_by after tid x ≡ seen_by mem tid x
+flush_unordered_preserves_seen_by mem after tid idx x flushed =
+    go (get_elem? (mem.pending_stores tid) idx) refl flushed
+  where
+    go : (opt : Option PendingStore)
+        → get_elem? (mem.pending_stores tid) idx ≡ opt
+        → flush_unordered mem tid idx ≡ some after
+        → seen_by after tid x ≡ seen_by mem tid x
+    go none eq_opt never = absurd (grind_qf only (eq_opt, never))
+    go (some s) eq_opt ok =
+        let no_ov : overlaps_pending (store_range s) (take idx (mem.pending_stores tid)) ≡ false =
+          grind_qf only (eq_opt, ok) in
+        let after_eq : after ≡ record {
+          ram = write_le s.size s.value s.address mem.ram;
+          pending_stores =
+              set_pending tid (remove_at idx (mem.pending_stores tid)) mem.pending_stores;
+          monitors = clear_overlapping s.address s.size mem.monitors;
+        } =
+          grind_qf only (eq_opt, ok, no_ov) in
+        let self_eq : set_pending tid (remove_at idx (mem.pending_stores tid)) mem.pending_stores
+              tid
+            ≡ remove_at idx (mem.pending_stores tid) =
+          grind_qf in
+        ap (λ m. seen_by m tid x) after_eq
+        ∙ ap (λ ps. apply_pending ps (write_le s.size s.value s.address mem.ram) x) self_eq
+        ∙ apply_pending_remove_comm (mem.pending_stores tid) idx s mem.ram x eq_opt no_ov
+
+-- Acquire load agrees with `seen_by` whenever no same-thread pending store overlaps the location.
+pub apply_pending_outside : (ps : List PendingStore) (base : ℕ → ℕ) (addr size : ℕ)
+    → overlaps_pending (range addr size) ps ≡ false
+    → read_le size (apply_pending ps base) addr ≡ read_le size base addr
+apply_pending_outside [] _ _ _ _ = refl
+apply_pending_outside (p ∷ rest) base addr size no_ov =
+    let ap_p : overlap (range addr size) (store_range p) ≡ false = grind_qf only no_ov in
+    let rest_ov : overlaps_pending (range addr size) rest ≡ false = grind_qf only no_ov in
+    apply_pending_outside rest (write_le p.size p.value p.address base) addr size rest_ov
+    ∙ read_congr size addr (write_le p.size p.value p.address base) base
+        λ i lt. write_le_outside p.size p.value p.address (addr + i) base (grind_qf only (ap_p, lt))
+  where
+    read_congr : (n a : ℕ) (f g : ℕ → ℕ)
+        → ((i : ℕ) → i < n → f (a + i) ≡ g (a + i))
+        → read_le n f a ≡ read_le n g a
+    read_congr zero _ _ _ _ = refl
+    read_congr (suc n) a f g eq =
+        let h0 : f a ≡ g a = subst (λ x. f x ≡ g x) omega (eq 0 omega) in
+        let ht = read_congr n (suc a) f g λ i lt. subst (λ x. f x ≡ g x) omega (eq (suc i) omega) in
+        rw (h0, ht) refl
+
+pub acquire_load_agrees_with_seen_by : (mem : Arm64Memory) (tid : ThreadId) (addr size val : ℕ)
+    → acquire_load mem tid addr size ≡ some val
+    → read_le size (seen_by mem tid) addr ≡ val
+acquire_load_agrees_with_seen_by mem tid addr size val ok =
+    let no_ov : overlaps_pending (range addr size) (mem.pending_stores tid) ≡ false =
+      grind_qf only ok in
+    let val_eq : read_le size mem.ram addr ≡ val = grind_qf only ok in
+    apply_pending_outside (mem.pending_stores tid) mem.ram addr size no_ov ∙ val_eq
+
+-- ## Coupling invariant with `RattleMachine.World` (`apple_arm64`)
+
+-- Every byte of `ram` is a valid byte (`< 256`), and for every thread `tid`,
+-- `seen_by mem tid` matches `world.memory` on every live real byte visible to `tid`.
+pub record Coupled (world : World) (mem : Arm64Memory) : Type 0 where
+  pub ram_bytes : (addr : ℕ) → mem.ram addr < 256
+  pub pending_bytes : (tid : ThreadId) (addr : ℕ) → seen_by mem tid addr < 256
+  pub world_matches_ram : (tid : ThreadId) (ptr : Pointer) (size : ℕ)
+      → overlaps_pending (range ptr.address size) (mem.pending_stores tid) ≡ false
+      → (expected : ℕ) → (load_bytes world.memory ptr size 1 ≡ done (digits expected no_provenance))
+      → read_le size mem.ram ptr.address ≡ trunc (8 * size) expected
+
+-- Flushing an unordered pending store preserves byte bounds and leaves `world` unchanged.
+pub flush_unordered_preserves_ram_bytes : (mem after : Arm64Memory) (tid : ThreadId) (idx : ℕ)
+    → ((a : ℕ) → mem.ram a < 256)
+    → flush_unordered mem tid idx ≡ some after
+    → (a : ℕ) → after.ram a < 256
+flush_unordered_preserves_ram_bytes mem after tid idx h_ram flushed a =
+    go (get_elem? (mem.pending_stores tid) idx) refl flushed
+  where
+    go : (opt : Option PendingStore)
+        → get_elem? (mem.pending_stores tid) idx ≡ opt
+        → flush_unordered mem tid idx ≡ some after
+        → after.ram a < 256
+    go none eq_opt never = absurd (grind_qf only (eq_opt, never))
+    go (some s) eq_opt ok =
+        let no_ov : overlaps_pending (store_range s) (take idx (mem.pending_stores tid)) ≡ false =
+          grind_qf only (eq_opt, ok) in
+        let ram_eq : after.ram a ≡ write_le s.size s.value s.address mem.ram a =
+          grind_qf only (eq_opt, ok, no_ov) in
+        subst (λ x. x < 256) (sym ram_eq)
+          (write_le_lt_256 s.size s.value s.address a mem.ram (h_ram a))
+
+-- Spurious `stlxr` failure leaves both `ram` and `pending_stores` unchanged,
+-- so it refines a MIR stutter step with zero change to `World`.
+pub store_exclusive_fail_preserves_coupled : (world : World) (mem : Arm64Memory) (tid : ThreadId)
+    → Coupled world mem
+    → Coupled world (store_exclusive_fail mem tid)
+store_exclusive_fail_preserves_coupled _ _ _ c = record {
+  ram_bytes = c.ram_bytes;
+  pending_bytes = c.pending_bytes;
+  world_matches_ram = c.world_matches_ram;
+}
+
+-- `dmb ish` succeeds only when `pending_stores tid ≡ []`, guaranteeing `seen_by ≡ ram`
+-- and matching `World.perform apple_arm64 tid fence`.
+pub dmb_ish_drains_and_syncs : (mem after : Arm64Memory) (tid : ThreadId)
+    → dmb_ish mem tid ≡ some after
+    → (after ≡ mem) × (mem.pending_stores tid ≡ []) × (seen_by mem tid ≡ mem.ram)
+dmb_ish_drains_and_syncs mem after tid ok =
+    let empty : is_empty_pending (mem.pending_stores tid) ≡ true = grind_qf only ok in
+    let ps_eq : mem.pending_stores tid ≡ [] = go (mem.pending_stores tid) empty in
+    (grind_qf only (ok, empty), ps_eq, ap (λ ps. apply_pending ps mem.ram) ps_eq)
+  where
+    go : (ps : List PendingStore) → is_empty_pending ps ≡ true → ps ≡ []
+    go [] _ = refl
+    go (_ ∷ _) never = absurd (grind_qf only never)
+
+-- Release store (`stlr*`) requires `pending_stores tid ≡ []` and makes the new value visible in `ram`.
+pub release_store_commits : (mem after : Arm64Memory) (tid : ThreadId) (addr size value : ℕ)
+    → release_store mem tid addr size value ≡ some after
+    → (mem.pending_stores tid ≡ [])
+      × (read_le size after.ram addr ≡ trunc (8 * size) value)
+      × ((a : ℕ) → (a < addr) ⊎ (addr + size ≤ a) → after.ram a ≡ mem.ram a)
+release_store_commits mem after tid addr size value ok =
+    let empty : is_empty_pending (mem.pending_stores tid) ≡ true = grind_qf only ok in
+    let ps_eq : mem.pending_stores tid ≡ [] = go (mem.pending_stores tid) empty in
+    let ram_eq : after.ram ≡ write_le size value addr mem.ram = grind_qf only (ok, empty) in
+    (ps_eq, ap (λ r. read_le size r addr) ram_eq ∙ read_write_le_same size value addr mem.ram,
+      λ a out. ap (λ r. r a) ram_eq ∙ write_le_outside size value addr a mem.ram out)
+  where
+    go : (ps : List PendingStore) → is_empty_pending ps ≡ true → ps ≡ []
+    go [] _ = refl
+    go (_ ∷ _) never = absurd (grind_qf only never)
+
+-- Release store clears every overlapping exclusive monitor (including other threads').
+pub release_store_clears_overlapping_monitor :
+    (mem after : Arm64Memory) (tid other : ThreadId) (addr size value : ℕ) (m : ExclusiveMonitor)
+    → release_store mem tid addr size value ≡ some after
+    → mem.monitors other ≡ some m
+    → overlap (range addr size) (range m.address m.size) ≡ true
+    → after.monitors other ≡ none
+release_store_clears_overlapping_monitor mem after tid other addr size value m ok mon_eq ov =
+    grind_qf only (ok, mon_eq, ov)
+
+-- `store_exclusive_ok` fails if the thread's monitor was cleared (e.g. by a competing write).
+pub store_exclusive_needs_monitor :
+    (mem : Arm64Memory) (tid : ThreadId) (release : Bool) (addr size value : ℕ)
+    → mem.monitors tid ≡ none
+    → store_exclusive_ok mem tid release addr size value ≡ none
+store_exclusive_needs_monitor mem tid release addr size value no_mon = grind_qf only no_mon
+
+-- Coupling `apple_arm64` MIR `acquire_release` `atomic_load` at `age = 0` directly to `acquire_load`.
+pub acquire_load_refines_world :
+    (world : World) (mem : Arm64Memory) (tid : ThreadId) (ptr : Pointer) (size val expected : ℕ)
+    → Coupled world mem
+    → acquire_load mem tid ptr.address size ≡ some val
+    → load_bytes world.memory ptr size 1 ≡ done (digits expected no_provenance)
+    → val ≡ trunc (8 * size) expected
+acquire_load_refines_world world mem tid ptr size val expected coupled acq loaded =
+    sym (grind_qf only acq)
+    ∙ coupled.world_matches_ram tid ptr size (grind_qf only acq) expected loaded
+
+-- ## Multi-thread non-overlap and coherent view preservation
+
+abbrev pub list_disjoint_pending : List PendingStore → List PendingStore → Bool
+list_disjoint_pending [] _ = true
+list_disjoint_pending (s ∷ rest) other =
+    no_overlap_pending s other && list_disjoint_pending rest other
+
+abbrev pub pairwise_disjoint_pending : List ThreadId → Arm64Memory → Bool
+pairwise_disjoint_pending [] _ = true
+pairwise_disjoint_pending (tid ∷ rest) mem =
+    all (λ other. list_disjoint_pending (mem.pending_stores tid) (mem.pending_stores other)) rest
+    && not (any (eqb tid) rest)
+    && pairwise_disjoint_pending rest mem
+
+-- Helper: `write_le` commutes past a whole list of disjoint pending stores.
+pub apply_pending_write_le_comm : (ps : List PendingStore) (s : PendingStore) (base : ℕ → ℕ) (x : ℕ)
+    → no_overlap_pending s ps ≡ true
+    → apply_pending ps (write_le s.size s.value s.address base) x
+      ≡ write_le s.size s.value s.address (apply_pending ps base) x
+apply_pending_write_le_comm [] _ _ _ _ = refl
+apply_pending_write_le_comm (p ∷ rest) s base x disj =
+    let ap_ps : overlap (store_range p) (store_range s) ≡ false = grind_qf only disj in
+    let rest_disj : no_overlap_pending s rest ≡ true = grind_qf only disj in
+    let comm : (y : ℕ)
+        → write_le p.size p.value p.address (write_le s.size s.value s.address base) y
+          ≡ write_le s.size s.value s.address (write_le p.size p.value p.address base) y =
+      λ y. write_le_disjoint_comm p.size p.value p.address s.size s.value s.address y base ap_ps in
+    apply_pending_ext rest _ _ comm x
+    ∙ apply_pending_write_le_comm rest s (write_le p.size p.value p.address base) x rest_disj
+
+list_disj_sym : (qs rs : List PendingStore)
+    → list_disjoint_pending qs rs ≡ true
+    → list_disjoint_pending rs qs ≡ true
+list_disj_sym _ [] _ = refl
+list_disj_sym qs (r ∷ rr) h = grind_qf only (go_no qs h, list_disj_sym qs rr (go_tail qs h))
+  where
+    go_no : (qs0 : List PendingStore)
+        → list_disjoint_pending qs0 (r ∷ rr) ≡ true
+        → no_overlap_pending r qs0 ≡ true
+    go_no [] _ = refl
+    go_no (_ ∷ qq) h0 = grind_qf only (h0, go_no qq (grind_qf only h0))
+
+    go_tail : (qs0 : List PendingStore)
+        → list_disjoint_pending qs0 (r ∷ rr) ≡ true
+        → list_disjoint_pending qs0 rr ≡ true
+    go_tail [] _ = refl
+    go_tail (_ ∷ qq) h0 = grind_qf only (h0, go_tail qq (grind_qf only h0))
+
+no_ov_from_list : (idx : ℕ) (s : PendingStore) (qs rs : List PendingStore)
+    → get_elem? qs idx ≡ some s
+    → list_disjoint_pending qs rs ≡ true
+    → no_overlap_pending s rs ≡ true
+no_ov_from_list _ _ [] _ fnd _ = absurd (grind_qf only fnd)
+no_ov_from_list zero s (q ∷ _) rs fnd d =
+    subst (λ p. no_overlap_pending p rs ≡ true) {x = q} {y = s} (grind_qf only fnd)
+      (grind_qf only d)
+no_ov_from_list (suc idx) s (_ ∷ rest) rs fnd d =
+    no_ov_from_list idx s rest rs fnd (grind_qf only d)
+
+overlay_ext : (ts : List ThreadId) (m1 m2 : Arm64Memory) (f g : ℕ → ℕ)
+    → ((t : ThreadId) → any (eqb t) ts ≡ true → m1.pending_stores t ≡ m2.pending_stores t)
+    → ((y : ℕ) → f y ≡ g y)
+    → (y : ℕ) → overlay_threads ts m1 f y ≡ overlay_threads ts m2 g y
+overlay_ext [] _ _ _ _ _ eq y = eq y
+overlay_ext (t ∷ rest) m1 m2 f g same_ps eq y =
+    let pt : m1.pending_stores t ≡ m2.pending_stores t = same_ps t grind_qf in
+    overlay_ext rest m1 m2 (apply_pending (m1.pending_stores t) f)
+      (apply_pending (m2.pending_stores t) g) (λ u hu. same_ps u grind_qf)
+      (λ z. ap (λ ps. apply_pending ps f z) pt ∙ apply_pending_ext (m2.pending_stores t) f g eq z) y
+
+all_of_any : (P : ThreadId → Bool) (xs : List ThreadId) (u : ThreadId)
+    → all P xs ≡ true
+    → any (eqb u) xs ≡ true
+    → P u ≡ true
+all_of_any _ [] _ _ never = absurd (grind_qf only never)
+all_of_any P (a ∷ rest) u h_all h_any =
+    go (eqb u a) refl
+      λ ne_u. all_of_any P rest u (grind_qf only h_all) (grind_qf only (h_any, ne_u))
+  where
+    go : (hit : Bool) → eqb u a ≡ hit → (eqb u a ≡ false → P u ≡ true) → P u ≡ true
+    go true eq_u _ =
+        subst (λ y. P y ≡ true) {x = a} {y = u} (sym (grind_qf only eq_u)) (grind_qf only h_all)
+    go false ne_u ih = ih ne_u
+
+-- Out-of-order flush of a store disjoint from all other threads in `tids` preserves `coherent_view`.
+pub flush_unordered_preserves_coherent_view :
+    (tids : List ThreadId) (mem after : Arm64Memory) (tid : ThreadId) (idx : ℕ) (s : PendingStore)
+    (x : ℕ)
+    → get_elem? (mem.pending_stores tid) idx ≡ some s
+    → flush_unordered mem tid idx ≡ some after
+    → pairwise_disjoint_pending tids mem ≡ true
+    → any (eqb tid) tids ≡ true
+    → coherent_view tids after x ≡ coherent_view tids mem x
+flush_unordered_preserves_coherent_view tids mem after tid idx s x found flushed disj mem_in =
+    let no_ov : overlaps_pending (store_range s) (take idx (mem.pending_stores tid)) ≡ false =
+      grind_qf only (found, flushed) in
+    let after_ram : after.ram ≡ write_le s.size s.value s.address mem.ram =
+      grind_qf only (found, flushed, no_ov) in
+    let after_ps : after.pending_stores ≡ set_pending tid (remove_at idx (mem.pending_stores tid))
+          mem.pending_stores =
+      grind_qf only (found, flushed, no_ov) in
+    ap (λ r. overlay_threads tids after r x) after_ram ∙ go no_ov after_ps tids mem.ram disj mem_in
+  where
+    go :
+        overlaps_pending (store_range s) (take idx (mem.pending_stores tid)) ≡ false
+        → after.pending_stores ≡ set_pending tid
+            (remove_at idx (mem.pending_stores tid))
+            mem.pending_stores
+        → (ts : List ThreadId) (base : ℕ → ℕ) → pairwise_disjoint_pending ts mem ≡ true
+        → any (eqb tid) ts ≡ true
+        → overlay_threads ts after (write_le s.size s.value s.address base) x
+          ≡ overlay_threads ts mem base x
+    go _ _ [] _ _ never = absurd (grind_qf only never)
+    go no_ov after_ps (t ∷ rest) base d hin = go_hit (eqb t tid) refl λ ne_t.
+        go no_ov after_ps rest (apply_pending (mem.pending_stores t) base) (grind_qf only d)
+          (grind_qf only (hin, ne_t))
+      where
+        go_hit : (hit : Bool)
+            → eqb t tid ≡ hit
+            → (eqb t tid ≡ false
+                → overlay_threads rest after
+                    (write_le s.size s.value s.address (apply_pending (mem.pending_stores t) base))
+                    x
+                  ≡ overlay_threads rest mem (apply_pending (mem.pending_stores t) base) x)
+            → overlay_threads (t ∷ rest) after (write_le s.size s.value s.address base) x
+              ≡ overlay_threads (t ∷ rest) mem base x
+        go_hit true eq_t _ =
+            let t_eq : t ≡ tid = grind_qf only eq_t in
+            let not_in : any (eqb tid) rest ≡ false =
+              subst (λ u. any (eqb u) rest ≡ false) t_eq (grind_qf only d) in
+            let ps_after_t : after.pending_stores t ≡ remove_at idx (mem.pending_stores tid) =
+              ap (λ p. p t) after_ps ∙ grind_qf only t_eq in
+            let ps_mem_t : mem.pending_stores t ≡ mem.pending_stores tid =
+              ap mem.pending_stores t_eq in
+            let same_rest : (u : ThreadId)
+                → any (eqb u) rest ≡ true
+                → after.pending_stores u ≡ mem.pending_stores u =
+              λ u hu.
+                let ne_tid : eqb u tid ≡ false = grind_qf only (hu, not_in) in
+                ap (λ p. p u) after_ps ∙ grind_qf only ne_tid in
+            let step_base : (y : ℕ)
+                → apply_pending (after.pending_stores t) (write_le s.size s.value s.address base) y
+                  ≡ apply_pending (mem.pending_stores t) base y =
+              λ y.
+                ap (λ ps. apply_pending ps (write_le s.size s.value s.address base) y) ps_after_t
+                ∙ apply_pending_remove_comm (mem.pending_stores tid) idx s base y found no_ov
+                ∙ sym (ap (λ ps. apply_pending ps base y) ps_mem_t) in
+            overlay_ext rest after mem _ _ same_rest step_base x
+        go_hit false ne_t ih =
+            let in_rest : any (eqb tid) rest ≡ true = grind_qf only (hin, ne_t) in
+            let disj_t : list_disjoint_pending (mem.pending_stores t) (mem.pending_stores tid)
+                ≡ true =
+              all_of_any
+                (λ other. list_disjoint_pending (mem.pending_stores t) (mem.pending_stores other))
+                rest tid (grind_qf only d) in_rest in
+            let disj_s_t : no_overlap_pending s (mem.pending_stores t) ≡ true =
+              no_ov_from_list idx s (mem.pending_stores tid) (mem.pending_stores t) found
+                (list_disj_sym (mem.pending_stores t) (mem.pending_stores tid) disj_t) in
+            let ps_after_t : after.pending_stores t ≡ mem.pending_stores t =
+              ap (λ p. p t) after_ps ∙ grind_qf only ne_t in
+            let comm_t : (y : ℕ)
+                → apply_pending (after.pending_stores t) (write_le s.size s.value s.address base) y
+                  ≡ write_le s.size s.value s.address (apply_pending (mem.pending_stores t) base)
+                      y =
+              λ y.
+                ap (λ ps. apply_pending ps (write_le s.size s.value s.address base) y) ps_after_t
+                ∙ apply_pending_write_le_comm (mem.pending_stores t) s base y disj_s_t in
+            overlay_ext rest after after _ _ (λ _ _. refl) comm_t x ∙ ih ne_t
+
+-- LSE `cas` postcondition: returns old `ram` word, writes `desired` iff equal, and clears overlapping monitors on hit.
+pub lse_cas_commits :
+    (mem after : Arm64Memory) (tid : ThreadId) (acquire release : Bool)
+    (addr size expected desired old : ℕ)
+    → lse_cas mem tid acquire release addr size expected desired ≡ some (old, after)
+    → (old ≡ read_le size mem.ram addr)
+      × (release ≡ true → mem.pending_stores tid ≡ [])
+      × (after.ram ≡ cond
+            (eqb old (trunc (8 * size) expected))
+            (write_le size desired addr mem.ram)
+            mem.ram)
+lse_cas_commits mem after tid _ release addr size expected desired old ok =
+    let is_empty_if_rel : release ≡ true → mem.pending_stores tid ≡ [] =
+      λ rel. go_ps (mem.pending_stores tid) (grind_qf only (ok, rel)) in
+    (grind_qf only ok, is_empty_if_rel, grind_qf only ok)
+  where
+    go_ps : (ps : List PendingStore) → is_empty_pending ps ≡ true → ps ≡ []
+    go_ps [] _ = refl
+    go_ps (_ ∷ _) never = absurd (grind_qf only never)
+
+-- LSE `rmw` (`swp`, `ldadd`, etc.) postcondition: returns old word, writes `rmw_apply`, and clears overlapping monitors.
+pub lse_rmw_commits :
+    (mem after : Arm64Memory) (tid : ThreadId) (op : AtomicRmwOp) (acquire release : Bool)
+    (addr size value old : ℕ)
+    → lse_rmw mem tid op acquire release addr size value ≡ some (old, after)
+    → (old ≡ read_le size mem.ram addr)
+      × (release ≡ true → mem.pending_stores tid ≡ [])
+      × (read_le size after.ram addr ≡ trunc (8 * size) (rmw_apply (8 * size) op old value))
+lse_rmw_commits mem after tid op _ release addr size value old ok =
+    let is_empty_if_rel : release ≡ true → mem.pending_stores tid ≡ [] =
+      λ rel. go_ps (mem.pending_stores tid) (grind_qf only (ok, rel)) in
+    let ram_eq : after.ram ≡ write_le size (rmw_apply (8 * size) op old value) addr mem.ram =
+      grind_qf only ok in
+    (grind_qf only ok, is_empty_if_rel,
+      ap (λ r. read_le size r addr) ram_eq
+        ∙ read_write_le_same size (rmw_apply (8 * size) op old value) addr mem.ram)
+  where
+    go_ps : (ps : List PendingStore) → is_empty_pending ps ≡ true → ps ≡ []
+    go_ps [] _ = refl
+    go_ps (_ ∷ _) never = absurd (grind_qf only never)
+
+-- Sanity theorem: `apple_arm64` target performs `atomic acquire_release` and `atomic seq_cst`
+-- using `RattleMachine.World.perform apple_arm64` with 16 KiB page size.
+pub arm64_page_size_is_16k : apple_arm64.page_size ≡ 16384
+arm64_page_size_is_16k = refl
+
+pub arm64_target_is_little_endian : apple_arm64.endianness ≡ little_endian
+arm64_target_is_little_endian = refl

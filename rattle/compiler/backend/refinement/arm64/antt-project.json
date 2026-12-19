@@ -1,0 +1,20 @@
+{
+  "name": "RattleArm64",
+  "mounts": {
+    "RattleDenotation": "../../../../logic/semantics/denotation",
+    "RattleFloats": "../../../../logic/floats",
+    "RattleFunction": "../function",
+    "RattleIeee": "../../../../logic/semantics/ieee",
+    "RattleIntegers": "../../../../logic/semantics/integers",
+    "RattleLanguage": "../../../../logic/semantics/language",
+    "RattleMachine": "../../../../logic/semantics/machine",
+    "RattleMemory": "../../../../logic/semantics/memory",
+    "native": "../../../../antt/lib/native",
+    "std": "../../../../antt/lib"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

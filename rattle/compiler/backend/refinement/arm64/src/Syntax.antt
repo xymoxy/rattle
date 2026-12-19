@@ -1,0 +1,166 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Typed AST for user-space ARMv8-A (A64) instructions, including FP, NEON, LL/SC, and LSE atomics.
+-- Supervisor calls (`svc`) have no constructor here and cannot be decoded.
+
+from Prim.Native.Nat use ℕ, ◌*◌
+from RattleArm64.Words use Condition, ExtendKind, ShiftKind
+from RattleIeee.Arithmetic use Rounding
+from RattleIeee.Float use Format
+from native.Bool use eqb
+from std.Bool use Bool, cond
+
+pub data MovWideKind : Type 0 where
+  movn movz movk : MovWideKind
+
+pub data LogicalOp : Type 0 where
+  op_and op_orr op_eor op_ands : LogicalOp
+
+pub data BitfieldKind : Type 0 where
+  sbfm bfm ubfm : BitfieldKind
+
+pub data BitOp1Kind : Type 0 where
+  rbit rev16 rev32 rev64 clz : BitOp1Kind
+
+pub data CondSelectKind : Type 0 where
+  csel csinc csinv csneg : CondSelectKind
+
+pub data BranchRegKind : Type 0 where
+  br blr ret : BranchRegKind
+
+pub data AddrMode : Type 0 where
+  unsigned_off : (imm12 : ℕ) → AddrMode
+  unscaled_off : (simm9 : ℕ) → AddrMode
+  pre_index : (simm9 : ℕ) → AddrMode
+  post_index : (simm9 : ℕ) → AddrMode
+  reg_off : (rm : ℕ) (ext : ExtendKind) (scaled : Bool) → AddrMode
+
+pub data PairMode : Type 0 where
+  pair_offset pair_pre pair_post : PairMode
+
+pub data MemKind : Type 0 where
+  load_u : MemKind
+  load_s64 : MemKind
+  load_s32 : MemKind
+  store_m : MemKind
+
+pub data AtomicSize : Type 0 where
+  a1 a2 a4 a8 : AtomicSize
+
+pub data AtomicRmwOp : Type 0 where
+  swp ldadd ldclr ldeor ldset ldsmax ldsmin ldumax ldumin : AtomicRmwOp
+
+pub data BarrierKind : Type 0 where
+  ishld ishst ish : BarrierKind
+
+pub data HintKind : Type 0 where
+  nop yield : HintKind
+
+pub data TrapKind : Type 0 where
+  brk udf : TrapKind
+
+pub data FpBinOp : Type 0 where
+  fadd fsub fmul fdiv fminnm fmaxnm : FpBinOp
+
+pub data FpMulAddOp : Type 0 where
+  fmadd fmsub fnmadd fnmsub : FpMulAddOp
+
+pub data FpUnOp : Type 0 where
+  fmov fneg fabs fsqrt : FpUnOp
+
+pub data VecIntBinOp : Type 0 where
+  vadd vsub vmul vcmeq vcmhi vcmhs vcmgt vcmge vzip1 vzip2 vuzp1 vuzp2 : VecIntBinOp
+
+pub data VecBitOp : Type 0 where
+  vand vbic vorr vorn veor vbsl : VecBitOp
+
+pub data VecShiftOp : Type 0 where
+  vshl vushr vsshr : VecShiftOp
+
+pub data VecFpBinOp : Type 0 where
+  vfadd vfsub vfmul vfdiv vfcmeq vfcmge vfcmgt : VecFpBinOp
+
+pub data Instr : Type 0 where
+  mov_wide : (sf : Bool) (op : MovWideKind) (hw imm16 rd : ℕ) → Instr
+  adr : (is_page : Bool) (simm21 rd : ℕ) → Instr
+  add_sub_imm : (sf sub set_flags shift imm12 rn rd : ℕ) → Instr
+  add_sub_shift : (sf sub set_flags : Bool) (shift : ShiftKind) (rm imm6 rn rd : ℕ) → Instr
+  add_sub_ext : (sf sub set_flags : Bool) (rm : ℕ) (ext : ExtendKind) (imm3 rn rd : ℕ) → Instr
+  add_sub_carry : (sf sub set_flags : Bool) (rm rn rd : ℕ) → Instr
+  logical_imm : (sf : Bool) (op : LogicalOp) (n immr imms rn rd : ℕ) → Instr
+  logical_shift :
+      (sf : Bool) (op : LogicalOp) (neg : Bool) (shift : ShiftKind) (rm imm6 rn rd : ℕ) → Instr
+  bitfield : (sf : Bool) (op : BitfieldKind) (immr imms rn rd : ℕ) → Instr
+  extr : (sf : Bool) (rm lsb rn rd : ℕ) → Instr
+  shift_var : (sf : Bool) (kind : ShiftKind) (rm rn rd : ℕ) → Instr
+  mul_add_sub : (sf sub : Bool) (rm ra rn rd : ℕ) → Instr
+  mul_high : (unsigned : Bool) (rm rn rd : ℕ) → Instr
+  div : (sf signed : Bool) (rm rn rd : ℕ) → Instr
+  bit_op1 : (sf : Bool) (op : BitOp1Kind) (rn rd : ℕ) → Instr
+  cond_select : (sf : Bool) (op : CondSelectKind) (rm : ℕ) (c : Condition) (rn rd : ℕ) → Instr
+  cond_compare : (sf sub is_imm : Bool) (rm_or_imm : ℕ) (c : Condition) (rn nzcv : ℕ) → Instr
+  branch_imm : (link : Bool) (simm26 : ℕ) → Instr
+  branch_cond : (simm19 : ℕ) (c : Condition) → Instr
+  compare_branch : (sf non_zero : Bool) (simm19 rt : ℕ) → Instr
+  test_branch : (non_zero : Bool) (bit_idx simm14 rt : ℕ) → Instr
+  branch_reg : (kind : BranchRegKind) (rn : ℕ) → Instr
+  load_store : (size : AtomicSize) (kind : MemKind) (mode : AddrMode) (rn rt : ℕ) → Instr
+  load_store_simd : (bytes : ℕ) (is_load : Bool) (mode : AddrMode) (rn vt : ℕ) → Instr
+  load_store_pair :
+      (is_simd is_load is_signed : Bool) (bytes : ℕ) (mode : PairMode) (simm7 rn rt rt2 : ℕ) → Instr
+  load_acquire : (size : AtomicSize) (rn rt : ℕ) → Instr
+  store_release : (size : AtomicSize) (rn rt : ℕ) → Instr
+  load_exclusive : (size : AtomicSize) (acquire : Bool) (rn rt : ℕ) → Instr
+  store_exclusive : (size : AtomicSize) (release : Bool) (rs rn rt : ℕ) → Instr
+  clrex : (crm : ℕ) → Instr
+  atomic_cas : (size : AtomicSize) (acquire release : Bool) (rs rn rt : ℕ) → Instr
+  atomic_rmw :
+      (size : AtomicSize) (op : AtomicRmwOp) (acquire release : Bool) (rs rn rt : ℕ) → Instr
+  dmb : (kind : BarrierKind) → Instr
+  isb : Instr
+  hint : (kind : HintKind) → Instr
+  mrs_tpidrro : (rt : ℕ) → Instr
+  trap : (kind : TrapKind) (imm16 : ℕ) → Instr
+  -- Scalar FP
+  fp_bin : (fmt : Format) (op : FpBinOp) (rm rn rd : ℕ) → Instr
+  fp_mul_add : (fmt : Format) (op : FpMulAddOp) (rm ra rn rd : ℕ) → Instr
+  fp_un : (fmt : Format) (op : FpUnOp) (rn rd : ℕ) → Instr
+  fp_rint : (fmt : Format) (mode : Rounding) (rn rd : ℕ) → Instr
+  fp_cmp : (fmt : Format) (zero_rhs : Bool) (rm rn : ℕ) → Instr
+  fp_cvt : (src dst : Format) (rn rd : ℕ) → Instr
+  fp_from_int : (int_sf signed : Bool) (fmt : Format) (rn rd : ℕ) → Instr
+  fp_to_int : (int_sf signed : Bool) (fmt : Format) (rn rd : ℕ) → Instr
+  fp_mov_gpr : (fmt : Format) (to_gpr : Bool) (rn rd : ℕ) → Instr
+  -- NEON 128-bit vector
+  vec_int_bin : (elem_bits : ℕ) (op : VecIntBinOp) (rm rn rd : ℕ) → Instr
+  vec_int_neg : (elem_bits rn rd : ℕ) → Instr
+  vec_bit : (op : VecBitOp) (rm rn rd : ℕ) → Instr
+  vec_mvn : (rn rd : ℕ) → Instr
+  vec_shift : (elem_bits : ℕ) (op : VecShiftOp) (amount rn rd : ℕ) → Instr
+  vec_dup_gpr : (elem_bits rn rd : ℕ) → Instr
+  vec_ins_gpr : (elem_bits lane rn rd : ℕ) → Instr
+  vec_mov_gpr : (elem_bits lane : ℕ) (signed : Bool) (rn rd : ℕ) → Instr
+  vec_ext : (imm4 rm rn rd : ℕ) → Instr
+  vec_tbl : (rm rn rd : ℕ) → Instr
+  vec_rev : (group_bits elem_bits rn rd : ℕ) → Instr
+  vec_fp_bin : (fmt : Format) (op : VecFpBinOp) (rm rn rd : ℕ) → Instr
+  vec_fp_sqrt : (fmt : Format) (rn rd : ℕ) → Instr
+
+abbrev pub atomic_size_bytes : AtomicSize → ℕ
+atomic_size_bytes a1 = 1
+atomic_size_bytes a2 = 2
+atomic_size_bytes a4 = 4
+atomic_size_bytes a8 = 8
+
+abbrev pub atomic_size_bits : AtomicSize → ℕ
+atomic_size_bits s = atomic_size_bytes s * 8
+
+abbrev pub atomic_size_code : AtomicSize → ℕ
+atomic_size_code a1 = 0
+atomic_size_code a2 = 1
+atomic_size_code a4 = 2
+atomic_size_code a8 = 3
+
+abbrev pub decode_atomic_size : ℕ → AtomicSize
+decode_atomic_size n = cond (eqb n 0) a1 (cond (eqb n 1) a2 (cond (eqb n 2) a4 a8))

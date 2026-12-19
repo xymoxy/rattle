@@ -1,0 +1,86 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- ARMv8-A (A64) instantiated as a `RattleFunction.Processor`.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleArm64.Step use MayRun, Registers, Step, fetch_word
+from RattleDenotation.Program use Program
+from RattleFunction.Cache use Cache
+from RattleFunction.Processor use Cpu, Encoding, Image, Processor, Rights, Routine, Setting
+from RattleLanguage.Bytes use in_range
+from RattleLanguage.Value use Value
+from std.Bool use Bool, cond
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use subst, sym, ◌≡◌
+
+pub record Abi : Type 1 where
+  pub Tables : Type 0
+  pub Passes :
+      Setting
+      → Tables
+      → Encoding
+      → (is_private : ℕ → Bool) → Routine
+      → List Value
+      → Cpu Registers
+      → Type 0
+  pub Returns :
+      Setting → Encoding → Routine → List Value → Cpu Registers → Value → Cpu Registers → Type 0
+  pub frame_top : Setting → Routine → List Value → Cpu Registers → ℕ
+  pub is_lent : Setting → Routine → List Value → Cpu Registers → ℕ → Bool
+  pub cache : Program → Image → Cache Tables
+
+abbrev pub arm64 : Abi → Processor
+arm64 abi = record {
+  Registers = Registers;
+  program_counter = λ r. r.pc;
+  MayRun = MayRun;
+  Step = Step;
+  Passes = abi.Passes;
+  Returns = abi.Returns;
+  frame_top = abi.frame_top;
+  is_lent = abi.is_lent;
+  Tables = abi.Tables;
+  cache = abi.cache;
+}
+
+abbrev pub code_bytes : Image → ℕ → Option ℕ
+code_bytes image address = cond (in_range image.code address) (image.bytes address) none
+
+pub fetch_same_code : (old new : Image) (address : ℕ)
+    → code_bytes new ≡ code_bytes old
+    → fetch_word new address ≡ fetch_word old address
+fetch_same_code old new address same =
+    let at : (i : ℕ)
+        → cond (in_range new.code (address + i)) (new.bytes (address + i)) none
+          ≡ cond (in_range old.code (address + i)) (old.bytes (address + i)) none =
+      λ i j. same j (address + i) in
+    grind_qf only (at 0, at 1, at 2, at 3)
+
+pub may_run_same_code : (old new : Image) (rights : Rights) (cpu : Cpu Registers)
+    → code_bytes new ≡ code_bytes old
+    → MayRun new rights cpu
+    → MayRun old rights cpu
+may_run_same_code old new _ cpu same run = record {
+  word = run.word;
+  instr = run.instr;
+  fetched =
+      subst (λ res. res ≡ some run.word) (fetch_same_code old new cpu.registers.pc same)
+        run.fetched;
+  decoded = run.decoded;
+  runs = run.runs;
+}
+
+pub step_same_code : (old new : Image) (rights : Rights) (before after : Cpu Registers)
+    → code_bytes new ≡ code_bytes old
+    → Step old rights before after
+    → Step new rights before after
+step_same_code old new _ before _ same (Step.retires w it fetched decoded ok) =
+    Step.retires w it
+      (subst (λ res. res ≡ some w) (fetch_same_code new old before.registers.pc (sym same)) fetched)
+      decoded ok
+step_same_code old new _ before _ same (Step.stxr_fails w it fetched decoded ok failed) =
+    Step.stxr_fails w it
+      (subst (λ res. res ≡ some w) (fetch_same_code new old before.registers.pc (sym same)) fetched)
+      decoded ok failed

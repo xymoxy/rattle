@@ -1,0 +1,12 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- User-space ARMv8-A (A64) processor model with IEEE-754 scalar FP and 128-bit NEON.
+
+pub mod Words
+pub mod Simd
+pub mod Syntax
+pub mod Decode
+pub mod Step
+pub mod Processor
+pub mod Memory

@@ -1,0 +1,975 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Tests and non-vacuity proofs for `RattleArm64`.
+
+pub mod Litmus
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleArm64.Decode use decode, encode, svc_not_decoded
+from RattleArm64.Processor use Abi, arm64
+use RattleArm64.Simd as Sm
+from RattleArm64.Step use MayRun, Registers, Step, exec_instr, fetch_word, is_stxr_fail
+from RattleArm64.Syntax use
+    Instr, a1, a2, a4, a8, add_sub_ext, add_sub_imm, add_sub_shift, adr, atomic_cas, atomic_rmw,
+    bit_op1, bitfield, blr, br, branch_cond, branch_imm, branch_reg, clrex, clz, compare_branch,
+    cond_select, csel, csinc, div, dmb, extr, fadd, fmadd, fmul, fp_bin, fp_cmp, fp_cvt,
+    fp_from_int, fp_mov_gpr, fp_mul_add, fp_rint, fp_to_int, fp_un, fsqrt, hint, ish, ldadd,
+    load_acquire, load_exclusive, load_s32, load_s64, load_store, load_store_pair, load_u,
+    logical_imm, logical_shift, mov_wide, movk, movn, movz, mrs_tpidrro, mul_add_sub, mul_high, nop,
+    op_and, op_orr, pair_post, pair_pre, post_index, pre_index, rbit, reg_off, ret, rev64, sbfm,
+    store_exclusive, store_m, store_release, swp, test_branch, ubfm, unscaled_off, unsigned_off,
+    vadd, vand, vbsl, vcmeq, vec_bit, vec_dup_gpr, vec_fp_bin, vec_fp_sqrt, vec_ins_gpr,
+    vec_int_bin, vec_mov_gpr, vec_shift, vec_tbl, veor, vfadd, vfmul, vmul, vshl, vsshr, vushr,
+    vzip1
+from RattleArm64.Words use empty_flags, eq, lsl, ne, smulh_op, trunc, umulh_op, uxtw
+from RattleDenotation.Operations use for_frame, on_memory, reserve
+from RattleFunction.Agreement use Agree, Encodes, MayBecome, has_byte
+from RattleFunction.Cache use no_updates
+from RattleFunction.Frames use call_frame
+from RattleFunction.Function use BothMoved, CallSite, CallsThen, Implements, IsEntry, IsExit
+from RattleFunction.Operations use IsShared, is_readable, is_writable, resumed, touched_after
+from RattleFunction.Processor use Cpu, Encoding, Image, Rights, Setting, plain
+from RattleFunction.Proofs.Blocks use any_at, load_is_possible, store_is_possible, store_writes
+from RattleFunction.Proofs.Frame use InFrame, Start, frame_at_exit, frame_at_start, no_slots
+from RattleFunction.Proofs.Moves use
+    frame_after_store, has_reached_bytes, loaded_from, mapped_done, may_follow_shared,
+    public_is_shared
+from RattleFunction.Simulation use
+    Reaches, State, after_instruction, after_step, arrives, assumes, by_instruction, by_memory,
+    by_step, faults, plain_rights
+from RattleFunctionTests.Entry use memory_with, to_lock, to_value, zeros
+from RattleFunctionTests.Goes use reserving
+from RattleFunctionTests.Toy use PointsToCode, no_cache
+from RattleFunctionTests.Trees use if_some, load_byte, setting_for, store_byte, takes_two, unit_type
+from RattleIeee.Arithmetic use Rounding
+from RattleIeee.Float use binary32, binary64
+from RattleInstances.Thread use reserves
+from RattleLanguage.Bytes use Bytes, byte_number, digits, in_range, range, read_digits
+from RattleLanguage.MemoryOp use load, store
+from RattleLanguage.Options use any, bind
+from RattleLanguage.Target use apple_arm64
+from RattleLanguage.Value use
+    Byte, Pointer, Provenance, Value, byte, no_provenance, ptr, uninit, unit
+from RattleMachine.Thread use Computation, at_node
+from RattleMachine.World use access_at
+from RattleMemory.Memory use Block, load_bytes, new_block, pages, store_bytes
+from RattleMemory.Result use done
+from RattleTrees.Node use fault, op, ret as node_ret
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use node, pure
+from native.Bool use eqb, leb
+from native.List use get_elem?, get_or
+from std.Bool use cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## Encoder / decoder round-trips
+
+abbrev round_trip : Instr → Type 0
+round_trip it = elim (encode it) [ some w ↦ decode w ≡ some it | none ↦ ⊥ ]
+
+pub rt_add_sub_imm : round_trip (add_sub_imm 1 0 0 0 42 31 31)
+rt_add_sub_imm = refl
+
+pub rt_add_sub_shift : round_trip (add_sub_shift true false true lsl 2 3 1 0)
+rt_add_sub_shift = refl
+
+pub rt_add_sub_ext : round_trip (add_sub_ext true true false 2 uxtw 0 31 31)
+rt_add_sub_ext = refl
+
+pub rt_movz : round_trip (mov_wide true movz 0 0x1234 5)
+rt_movz = refl
+
+pub rt_movn : round_trip (mov_wide false movn 1 0x00ff 6)
+rt_movn = refl
+
+pub rt_movk : round_trip (mov_wide true movk 2 0xbeef 7)
+rt_movk = refl
+
+pub rt_logical_imm : round_trip (logical_imm true op_and 0 0 7 1 0)
+rt_logical_imm = refl
+
+pub rt_logical_shift : round_trip (logical_shift true op_orr false lsl 2 0 1 0)
+rt_logical_shift = refl
+
+pub rt_sbfm : round_trip (bitfield true sbfm 0 7 1 0)
+rt_sbfm = refl
+
+pub rt_ubfm : round_trip (bitfield false ubfm 0 15 1 0)
+rt_ubfm = refl
+
+pub rt_extr : round_trip (extr true 2 8 1 0)
+rt_extr = refl
+
+pub rt_csel : round_trip (cond_select true csel 2 eq 1 0)
+rt_csel = refl
+
+pub rt_csinc : round_trip (cond_select false csinc 31 ne 31 0)
+rt_csinc = refl
+
+pub rt_madd : round_trip (mul_add_sub true false 2 3 1 0)
+rt_madd = refl
+
+pub rt_umulh : round_trip (mul_high true 2 1 0)
+rt_umulh = refl
+
+pub rt_smulh : round_trip (mul_high false 2 1 0)
+rt_smulh = refl
+
+pub rt_udiv : round_trip (div true false 2 1 0)
+rt_udiv = refl
+
+pub rt_sdiv : round_trip (div false true 2 1 0)
+rt_sdiv = refl
+
+pub rt_clz : round_trip (bit_op1 true clz 1 0)
+rt_clz = refl
+
+pub rt_rbit : round_trip (bit_op1 false rbit 1 0)
+rt_rbit = refl
+
+pub rt_rev64 : round_trip (bit_op1 true rev64 1 0)
+rt_rev64 = refl
+
+pub rt_adr : round_trip (adr false 16 0)
+rt_adr = refl
+
+pub rt_adrp : round_trip (adr true 4 16)
+rt_adrp = refl
+
+pub rt_b : round_trip (branch_imm false 12)
+rt_b = refl
+
+pub rt_bl : round_trip (branch_imm true 32)
+rt_bl = refl
+
+pub rt_b_cond : round_trip (branch_cond 8 eq)
+rt_b_cond = refl
+
+pub rt_cbz : round_trip (compare_branch true false 4 0)
+rt_cbz = refl
+
+pub rt_tbz : round_trip (test_branch true 33 6 1)
+rt_tbz = refl
+
+pub rt_br : round_trip (branch_reg br 16)
+rt_br = refl
+
+pub rt_blr : round_trip (branch_reg blr 16)
+rt_blr = refl
+
+pub rt_ret : round_trip (branch_reg ret 30)
+rt_ret = refl
+
+pub rt_ldrb : round_trip (load_store a1 load_u (unsigned_off 0) 0 2)
+rt_ldrb = refl
+
+pub rt_ldrsb_x : round_trip (load_store a1 load_s64 (unscaled_off 4) 0 2)
+rt_ldrsb_x = refl
+
+pub rt_ldrh_post : round_trip (load_store a2 load_u (post_index 2) 0 2)
+rt_ldrh_post = refl
+
+pub rt_ldrsh_w : round_trip (load_store a2 load_s32 (unsigned_off 1) 0 2)
+rt_ldrsh_w = refl
+
+pub rt_ldrsw : round_trip (load_store a4 load_s64 (pre_index 4) 0 2)
+rt_ldrsw = refl
+
+pub rt_ldr_reg : round_trip (load_store a8 load_u (reg_off 1 uxtw true) 0 2)
+rt_ldr_reg = refl
+
+pub rt_strb : round_trip (load_store a1 store_m (unsigned_off 0) 1 2)
+rt_strb = refl
+
+pub rt_stp_pre : round_trip (load_store_pair false false false 8 pair_pre (2 ^ 64 - 2) 31 29 30)
+rt_stp_pre = refl
+
+pub rt_ldp_post : round_trip (load_store_pair false true false 8 pair_post 2 31 29 30)
+rt_ldp_post = refl
+
+pub rt_ldar : round_trip (load_acquire a4 0 1)
+rt_ldar = refl
+
+pub rt_stlr : round_trip (store_release a8 0 1)
+rt_stlr = refl
+
+pub rt_ldaxr : round_trip (load_exclusive a4 true 0 1)
+rt_ldaxr = refl
+
+pub rt_stlxr : round_trip (store_exclusive a8 true 2 0 1)
+rt_stlxr = refl
+
+pub rt_clrex : round_trip (clrex 15)
+rt_clrex = refl
+
+pub rt_casal : round_trip (atomic_cas a8 true true 1 0 2)
+rt_casal = refl
+
+pub rt_swpal : round_trip (atomic_rmw a4 swp true true 1 0 2)
+rt_swpal = refl
+
+pub rt_ldaddal : round_trip (atomic_rmw a8 ldadd true true 1 0 2)
+rt_ldaddal = refl
+
+pub rt_dmb_ish : round_trip (dmb ish)
+rt_dmb_ish = refl
+
+pub rt_mrs_tpidrro : round_trip (mrs_tpidrro 0)
+rt_mrs_tpidrro = refl
+
+pub rt_nop : round_trip (hint nop)
+rt_nop = refl
+
+pub rt_fadd_d : round_trip (fp_bin binary64 fadd 1 0 2)
+rt_fadd_d = refl
+
+pub rt_fmul_s : round_trip (fp_bin binary32 fmul 1 0 2)
+rt_fmul_s = refl
+
+pub rt_fmadd_d : round_trip (fp_mul_add binary64 fmadd 1 2 0 3)
+rt_fmadd_d = refl
+
+pub rt_fsqrt_d : round_trip (fp_un binary64 fsqrt 0 1)
+rt_fsqrt_d = refl
+
+pub rt_frintn_s : round_trip (fp_rint binary32 Rounding.ties_even 0 1)
+rt_frintn_s = refl
+
+pub rt_fcmp_d : round_trip (fp_cmp binary64 false 1 0)
+rt_fcmp_d = refl
+
+pub rt_fcvt_sd : round_trip (fp_cvt binary32 binary64 0 1)
+rt_fcvt_sd = refl
+
+pub rt_scvtf_xd : round_trip (fp_from_int true true binary64 0 1)
+rt_scvtf_xd = refl
+
+pub rt_fcvtzs_dx : round_trip (fp_to_int true true binary64 0 1)
+rt_fcvtzs_dx = refl
+
+pub rt_fmov_gx : round_trip (fp_mov_gpr binary64 false 0 1)
+rt_fmov_gx = refl
+
+pub rt_vand : round_trip (vec_bit vand 1 0 2)
+rt_vand = refl
+
+pub rt_veor : round_trip (vec_bit veor 1 0 2)
+rt_veor = refl
+
+pub rt_vbsl : round_trip (vec_bit vbsl 1 0 2)
+rt_vbsl = refl
+
+pub rt_vtbl : round_trip (vec_tbl 1 0 2)
+rt_vtbl = refl
+
+pub rt_vdup : round_trip (vec_dup_gpr 32 0 1)
+rt_vdup = refl
+
+pub rt_vins : round_trip (vec_ins_gpr 32 2 0 1)
+rt_vins = refl
+
+pub rt_umov : round_trip (vec_mov_gpr 32 1 false 0 1)
+rt_umov = refl
+
+pub rt_vshl : round_trip (vec_shift 32 vshl 4 0 1)
+rt_vshl = refl
+
+pub rt_vushr : round_trip (vec_shift 32 vushr 4 0 1)
+rt_vushr = refl
+
+pub rt_vsshr : round_trip (vec_shift 32 vsshr 4 0 1)
+rt_vsshr = refl
+
+pub rt_vzip1 : round_trip (vec_int_bin 32 vzip1 1 0 2)
+rt_vzip1 = refl
+
+pub rt_vadd : round_trip (vec_int_bin 32 vadd 1 0 2)
+rt_vadd = refl
+
+pub rt_vmul : round_trip (vec_int_bin 32 vmul 1 0 2)
+rt_vmul = refl
+
+pub rt_vcmeq : round_trip (vec_int_bin 32 vcmeq 1 0 2)
+rt_vcmeq = refl
+
+pub rt_vfadd : round_trip (vec_fp_bin binary32 vfadd 1 0 2)
+rt_vfadd = refl
+
+pub rt_vfmul : round_trip (vec_fp_bin binary32 vfmul 1 0 2)
+rt_vfmul = refl
+
+pub rt_vfsqrt : round_trip (vec_fp_sqrt binary32 0 1)
+rt_vfsqrt = refl
+
+-- ## Safety rejections
+
+pub svc_0x80_rejected : decode 0xd4001001 ≡ none
+svc_0x80_rejected = svc_not_decoded 0x80 omega
+
+abbrev base_regs : Registers
+base_regs = record {
+  pc = 4096;
+  x = λ _. 0;
+  sp = 69632;
+  nzcv = empty_flags;
+  v = λ _. 0;
+  fpcr = 0;
+  fpsr = 0;
+  tpidrro = 0;
+  exclusive = none;
+}
+
+abbrev test_cpu : Registers → (ℕ → ℕ) → Cpu Registers
+test_cpu r bytes = record { registers = r; bytes = bytes }
+
+abbrev all_rw : Rights
+all_rw = plain (λ _. true) λ _. true
+
+pub unaligned_sp_load_faults :
+    exec_instr all_rw
+      (load_store a8 load_u (unsigned_off 0) 31 0)
+      (test_cpu (record base_regs { sp = 69640 }) λ _. 0)
+    ≡ none
+unaligned_sp_load_faults = refl
+
+pub unaligned_sp_nonsp_base_ok :
+    elim (exec_instr all_rw
+      (load_store a8 load_u (unsigned_off 0) 0 1)
+      (test_cpu (record base_regs { sp = 69640; x = λ i. cond (eqb i 0) 8192 0 }) λ _. 0)) [
+        | some _ ↦ Unit {0}
+        | none ↦ ⊥
+      ]
+unaligned_sp_nonsp_base_ok = tt
+
+-- ## Concrete execution semantics
+
+pub umulh_max_max : umulh_op (2 ^ 64 - 1) (2 ^ 64 - 1) ≡ 2 ^ 64 - 2
+umulh_max_max = refl
+
+pub smulh_neg1_neg1 : smulh_op (2 ^ 64 - 1) (2 ^ 64 - 1) ≡ 0
+smulh_neg1_neg1 = refl
+
+pub smulh_min_neg1 : smulh_op (2 ^ 63) (2 ^ 64 - 1) ≡ 0
+smulh_min_neg1 = refl
+
+pub ldrsb_x_sign_extends :
+    elim (exec_instr all_rw (load_store a1 load_s64 (unsigned_off 0) 0 2) (
+      test_cpu
+        (record base_regs { x = λ i. cond (eqb i 0) 8192 0 })
+        λ a. cond (eqb a 8192) 0xfe 0)) [ some after ↦ after.registers.x 2 ≡ 2 ^ 64 - 2 | none ↦ ⊥ ]
+ldrsb_x_sign_extends = refl
+
+pub ldrsb_w_zero_extends_hi32 :
+    elim (exec_instr all_rw (load_store a1 load_s32 (unsigned_off 0) 0 2) (
+      test_cpu
+        (record base_regs { x = λ i. cond (eqb i 0) 8192 0 })
+        λ a. cond (eqb a 8192) 0xfe 0)) [ some after ↦ after.registers.x 2 ≡ 2 ^ 32 - 2 | none ↦ ⊥ ]
+ldrsb_w_zero_extends_hi32 = refl
+
+pub frame_record_round_trip :
+    let start =
+      test_cpu
+        (record base_regs { x = λ i. cond (eqb i 29) 0x1111 (cond (eqb i 30) 0x2222 0) })
+        λ _. 0 in
+    elim (exec_instr all_rw
+      (load_store_pair false false false 8 pair_pre (2 ^ 64 - 2) 31 29 30)
+      start) [
+        | none ↦ ⊥
+        | some mid ↦
+            let cleared = record mid { registers = record mid.registers { x = λ _. 0 } } in
+            elim (exec_instr all_rw
+              (load_store_pair false true false 8 pair_post 2 31 29 30)
+              cleared) [
+                | none ↦ ⊥
+                | some finished ↦
+                    (finished.registers.sp ≡ 69632)
+                    × (finished.registers.x 29 ≡ 0x1111)
+                    × (finished.registers.x 30 ≡ 0x2222)
+              ]
+      ]
+frame_record_round_trip = (refl, refl, refl)
+
+-- IEEE-754: 1.5f + 2.25f = 3.75f, converted to f64
+pub fp_add_cvt_concrete :
+    let one_half : ℕ = 0x3fc00000 in
+    let two_quarter : ℕ = 0x40100000 in
+    let three_three_quarter : ℕ = 0x40700000 in
+    let sum : ℕ = Sm.fp_add binary32 one_half two_quarter in
+    (sum ≡ three_three_quarter) × (Sm.fp_cvt binary32 binary64 sum ≡ 0x400e000000000000)
+fp_add_cvt_concrete = (refl, refl)
+
+-- NEON 4xu32 lane add and 4xf32 lane add
+pub neon_vadd_4xu32 :
+    let a = Sm.set_lane 32 (Sm.set_lane 32 (Sm.set_lane 32 (Sm.set_lane 32 0 0 1) 1 2) 2 3) 3 4 in
+    let b =
+      Sm.set_lane 32 (Sm.set_lane 32 (Sm.set_lane 32 (Sm.set_lane 32 0 0 10) 1 20) 2 30) 3 40 in
+    let c = Sm.zip_lanes 32 4 (λ x y. trunc 32 (x + y)) a b in
+    (Sm.get_lane 32 c 0 ≡ 11)
+    × (Sm.get_lane 32 c 1 ≡ 22)
+    × (Sm.get_lane 32 c 2 ≡ 33)
+    × (Sm.get_lane 32 c 3 ≡ 44)
+neon_vadd_4xu32 = (refl, refl, refl, refl)
+
+pub neon_vfadd_4xf32 :
+    let f1 : ℕ = 0x3f800000 in
+    let f2 : ℕ = 0x40000000 in
+    let f3 : ℕ = 0x40400000 in
+    let a : ℕ = Sm.vec_dup 32 4 f1 in
+    let b : ℕ = Sm.vec_dup 32 4 f2 in
+    let c : ℕ = Sm.vec_fp_zip binary32 4 (Sm.fp_add binary32) a b in
+    (Sm.get_lane 32 c 0 ≡ f3) × (Sm.get_lane 32 c 3 ≡ f3)
+neon_vfadd_4xf32 = (refl, refl)
+
+-- ## Non-vacuous `RattleFunction.Implements (arm64 test_abi) setting 0`
+
+-- Leaf function: ldrb w2, [x0]; strb w2, [x1]; ret
+abbrev pub copy_code : List ℕ
+copy_code = [
+  0x02, 0x00, 0x40, 0x39,  -- ldrb w2, [x0]
+  0x22, 0x00, 0x00, 0x39,  -- strb w2, [x1]
+  0xc0, 0x03, 0x5f, 0xd6,  -- ret
+]
+
+abbrev pub copy_body : List Value → Computation
+copy_body = takes_two λ from to. elim from [
+  | ptr p_from ↦ elim to [
+    | ptr p_to ↦ load_byte p_from λ b. store_byte p_to b (pure unit)
+    | _ ↦ node fault
+  ]
+  | _ ↦ node fault
+]
+
+abbrev pub test_setting : Setting
+test_setting = record (setting_for [ (4096, copy_body) ]) {
+  program.declarations.target = apple_arm64;
+  image.bytes = λ a. cond (in_range (range 4096 12) a) (some (get_or copy_code (a - 4096) 0)) none;
+  image.code = range 4096 12;
+}
+
+pub record PassesTwoPtrs (encoding : Encoding) (arguments : List Value) (cpu : Cpu Registers)
+    : Type 0 where
+  pub from : Pointer
+  pub to : Pointer
+  pub are_two : arguments ≡ [ ptr from, ptr to ]
+  pub in_x0 : (cpu.registers.x 0 ≡ from.address) × encoding (byte 0 from.provenance) 0
+  pub in_x1 : (cpu.registers.x 1 ≡ to.address) × encoding (byte 0 to.provenance) 0
+  pub sp_aligned : cpu.registers.sp % 16 ≡ 0
+  pub lr_mapped : cpu.registers.x 30 < 2 ^ 47
+
+abbrev pub test_abi : Abi
+test_abi = record {
+  Tables = Unit {0};
+  cache = λ _. no_cache;
+  Passes = λ _ _ encoding _ _ arguments cpu. PassesTwoPtrs encoding arguments cpu;
+  Returns = λ _ _ _ _ start _ cpu.
+      (cpu.registers.pc ≡ start.registers.x 30) × (cpu.registers.sp ≡ start.registers.sp);
+  frame_top = λ _ _ _ cpu. cpu.registers.sp;
+  is_lent = λ _ _ _ _ _. false;
+}
+
+fetch_0 : fetch_word test_setting.image 4096 ≡ some 0x39400002
+fetch_0 = refl
+
+fetch_1 : fetch_word test_setting.image 4100 ≡ some 0x39000022
+fetch_1 = refl
+
+fetch_2 : fetch_word test_setting.image 4104 ≡ some 0xd65f03c0
+fetch_2 = refl
+
+decode_0 : decode 0x39400002 ≡ some (load_store a1 load_u (unsigned_off 0) 0 2)
+decode_0 = refl
+
+decode_1 : decode 0x39000022 ≡ some (load_store a1 store_m (unsigned_off 0) 1 2)
+decode_1 = refl
+
+decode_2 : decode 0xd65f03c0 ≡ some (branch_reg ret 30)
+decode_2 = refl
+
+step_non_stxr :
+    (image : Image) (rights : Rights) (before after expected : Cpu Registers) (w : ℕ) (it : Instr)
+    → fetch_word image before.registers.pc ≡ some w
+    → decode w ≡ some it
+    → (is_stxr_fail it before after → ⊥)
+    → exec_instr rights it before ≡ some expected
+    → Step image rights before after
+    → after ≡ expected
+step_non_stxr _ _ _ _ expected _ _ fetched decoded _ runs
+      (Step.retires _ _ fetched' decoded' runs') =
+    let eq_w = some-injective _ _ (sym fetched' ∙ fetched) in
+    let eq_it = some-injective _ _ (sym decoded' ∙ ap decode eq_w ∙ decoded) in
+    some-injective _ _ (sym runs' ∙ ap (λ i. exec_instr _ i _) eq_it ∙ runs)
+step_non_stxr _ _ _ _ _ _ _ fetched decoded not_stxr _
+      (Step.stxr_fails _ _ fetched' decoded' _ fail) =
+    let eq_w = some-injective _ _ (sym fetched' ∙ fetched) in
+    let eq_it = some-injective _ _ (sym decoded' ∙ ap decode eq_w ∙ decoded) in
+    absurd (not_stxr (subst (λ i. is_stxr_fail i _ _) eq_it fail))
+
+read_digits_one_is_byte :
+    (bytes : Bytes) (b : ℕ) → read_digits 1 bytes ≡ some b → (p : Provenance) × (bytes 0 ≡ byte b p)
+read_digits_one_is_byte bytes b same = go (bytes 0) refl same
+  where
+    go : (b0 : Byte)
+        → bytes 0 ≡ b0
+        → read_digits 1 bytes ≡ some b
+        → (p : Provenance) × (bytes 0 ≡ byte b p)
+    go (byte n p) eq0 same0 =
+        let eq_r : some (n + 0) ≡ some b =
+          sym (ap (λ x. bind (byte_number x) λ low. some (low + 0)) eq0) ∙ same0 in
+        let eq_n : n ≡ b = omega only (some-injective (n + 0) b eq_r) in
+        (p, eq0 ∙ ap (λ x. byte x p) eq_n)
+    go uninit eq0 same0 =
+        absurd
+          (none-ne-some b (sym (ap (λ x. bind (byte_number x) λ low. some (low + 0)) eq0) ∙ same0))
+
+pub copy_implemented : Implements (arm64 test_abi) test_setting 0
+copy_implemented site start has_id entered =
+    let P = arm64 test_abi in
+    let it = entered.is_call.passes in
+    let from = it.from in
+    let to = it.to in
+    let Goal = λ (next : State P).
+      IsExit P test_setting site start next
+      ⊎ (BothMoved P test_setting start next
+          × ((start ≡ next) ⊎ CallsThen P test_setting (λ other. start ≡ other) next)) in
+    record {
+      Invariant = λ now. start ≡ now;
+      at_start = refl;
+      is_kept = λ now same.
+          subst
+            (λ s.
+              Reaches P test_setting
+                (λ next.
+                  IsExit P test_setting site start next
+                  ⊎ (BothMoved P test_setting s next
+                      × ((start ≡ next) ⊎ CallsThen P test_setting (λ other. start ≡ other) next)))
+                s)
+            same
+            (assumes λ is_valid.
+              let after_res =
+                resumed (load_byte from λ b. store_byte to b (pure unit)) site.callers in
+              let begins : start.thread ≡ at_node
+                    (op (inl (reserve for_frame))
+                      λ _. load_byte from λ b. store_byte to b (pure unit))
+                    site.callers =
+                entered.has_entered
+                ∙ ap
+                    (λ id.
+                      resumed
+                        (reserving for_frame
+                          (elim (get_elem? {A = ℕ × (List Value → Computation)}
+                            [ (4096, copy_body) ] id) [
+                              | some found ↦ found.1 site.arguments
+                              | none ↦ node fault
+                            ]))
+                        site.callers)
+                    has_id
+                ∙ ap (λ args. resumed (reserving for_frame (copy_body args)) site.callers)
+                    it.are_two
+                ∙ ap (λ top. at_node top site.callers) (root-node _) in
+              let is_at : start.cpu.registers.pc ≡ 4096 =
+                grind_qf only (entered.is_call.is_at, has_id) in
+              let from_shared =
+                public_is_shared (PointsToCode test_setting.image) start.memory from it.in_x0.1.1 in
+              let to_shared =
+                public_is_shared (PointsToCode test_setting.image) start.memory to it.in_x1.1.1 in
+              subst⁻¹ (λ th. Reaches P test_setting Goal (record start { thread = th })) begins
+                (by_step
+                  (reserves for_frame (λ _. load_byte from λ b. store_byte to b (pure unit))
+                    site.callers)
+                  let s0 =
+                      after_step P test_setting
+                        (record start {
+                          thread =
+                              at_node
+                                (op (inl (reserve for_frame))
+                                  λ _. load_byte from λ b. store_byte to b (pure unit))
+                                site.callers;
+                        })
+                        after_res start.memory in
+                    let s0_eq : s0.thread ≡ at_node
+                          (op (inl (on_memory (load from 1 1))) λ loaded.
+                            if_some (read_digits 1 loaded) λ b. store_byte to b (pure unit))
+                          site.callers =
+                      ap (λ top. at_node top site.callers) (root-node _) in
+                    subst⁻¹ (λ th. Reaches P test_setting Goal (record s0 { thread = th })) s0_eq
+                      (by_memory refl tt (may_follow_shared test_setting s0.memory from from_shared)
+                        (λ _. load_is_possible s0.memory from 1 1)
+                        λ _ loaded mem1 did_load.
+                          let (l, did_load_bytes, pair_eq) =
+                            mapped_done (load_bytes start.memory from 1 1) (λ x. (x, start.memory))
+                              (loaded, mem1) did_load in
+                          let loaded_eq : l ≡ loaded = λ i. (pair_eq i).0 in
+                          let did_lb : load_bytes start.memory from 1 1 ≡ done loaded =
+                            subst (λ x. load_bytes start.memory from 1 1 ≡ done x) loaded_eq
+                              did_load_bytes in
+                          let mem1_eq : mem1 ≡ start.memory = sym λ i. (pair_eq i).1 in
+                          let to_shared1 : IsShared mem1 to =
+                            subst (λ m. IsShared m to) (sym mem1_eq) to_shared in
+                          let s1 =
+                            record (after_step P test_setting
+                              (record s0 {
+                                thread =
+                                    at_node
+                                      (op (inl (on_memory (load from 1 1))) λ loaded.
+                                        if_some (read_digits 1 loaded)
+                                          λ b. store_byte to b (pure unit))
+                                      site.callers;
+                              })
+                              (resumed
+                                (if_some (read_digits 1 loaded) λ b. store_byte to b (pure unit))
+                                site.callers)
+                              mem1) {
+                                touched = touched_after (access_at from 1 false false) s0.touched;
+                              } in
+                          let after_read : (opt : Option ℕ)
+                              → read_digits 1 loaded ≡ opt
+                              → Reaches P test_setting Goal (record s1 {
+                                thread =
+                                    resumed (if_some opt λ b. store_byte to b (pure unit))
+                                      site.callers;
+                              }) =
+                            elim [
+                              | none ↦ λ _.
+                                  subst⁻¹
+                                    (λ th. Reaches P test_setting Goal (record s1 { thread = th }))
+                                    (ap (λ top. at_node top site.callers) (root-node _)) (faults tt)
+                              | some b ↦ λ eq_opt.
+                                  let (_, l0) = read_digits_one_is_byte loaded b eq_opt in
+                                  let (id_f, blk_f, has_f, found_f, has_byte_f, eq_f) =
+                                    loaded_from start.memory from 1 1 loaded from_shared did_lb 0
+                                      omega in
+                                  let from_val : start.cpu.bytes from.address ≡ b =
+                                    let enc =
+                                      entered.is_call.in_sync id_f blk_f (from.address + 0) found_f
+                                        has_byte_f in
+                                    let enc' =
+                                      subst
+                                        (λ x.
+                                          Encodes (PointsToCode test_setting.image) start.memory x
+                                            (start.cpu.bytes (from.address + 0)))
+                                        (eq_f ∙ l0) enc in
+                                    ap (λ a. start.cpu.bytes a) omega ∙ enc'.0 in
+                                  let b_lt : b < 256 =
+                                    subst (λ x. x < 256) from_val
+                                      (is_valid.0.has_bytes from.address) in
+                                  let (has_f1, from_lt) : (any (has_byte from.address) mem1 ≡ true)
+                                      × (from.address < 2 ^ 64) =
+                                    let found_f1 =
+                                      subst (λ m. get_elem? m id_f ≡ some blk_f) (sym mem1_eq)
+                                        found_f in
+                                    let has_byte_f0 : has_byte from.address blk_f ≡ true =
+                                      subst (λ a. has_byte a blk_f ≡ true) omega has_byte_f in
+                                    let h1 =
+                                      any_at (has_byte from.address) mem1 id_f blk_f found_f1
+                                        has_byte_f0 in
+                                    let h0 =
+                                      any_at (has_byte from.address) start.memory id_f blk_f found_f
+                                        has_byte_f0 in
+                                    (h1,
+                                      omega only
+                                        (is_valid.0.is_mapped from.address (grind_qf only h0))) in
+                                  let rd_ok : is_readable test_setting mem1 s1.touched from.address
+                                      ≡ true =
+                                    let is_in_f : in_range (range from.address 1) from.address
+                                        ≡ true =
+                                      grind_qf in
+                                    grind_qf only (has_f, has_f1, is_in_f) in
+                                  let rights1 = plain_rights P test_setting s1 in
+                                  let exp1 : Cpu Registers = record start.cpu {
+                                    registers = record start.cpu.registers {
+                                      pc = 4100;
+                                      x = λ i. cond (eqb i 2) b (start.cpu.registers.x i);
+                                    };
+                                  } in
+                                  let exec0 : exec_instr rights1
+                                        (load_store a1 load_u (unsigned_off 0) 0 2) s1.cpu
+                                      ≡ some exp1 =
+                                    grind_qf only
+                                      (is_at, it.in_x0.0, rd_ok, from_val, b_lt, from_lt) in
+                                  let mr0 : MayRun test_setting.image rights1 s1.cpu = record {
+                                    word = 0x39400002;
+                                    instr = load_store a1 load_u (unsigned_off 0) 0 2;
+                                    fetched =
+                                        ap (λ pc. fetch_word test_setting.image pc) is_at ∙ fetch_0;
+                                    decoded = decode_0;
+                                    runs = ap (λ o. elim o [ some _ ↦ true | none ↦ false ]) exec0;
+                                  } in
+                                  let s1_st : (record s1 {
+                                    thread = resumed (store_byte to b (pure unit)) site.callers;
+                                  }).thread
+                                      ≡ at_node
+                                          (op
+                                            (inl (on_memory
+                                                (store to 1 1 (digits b no_provenance))))
+                                            λ _. pure unit)
+                                          site.callers =
+                                    ap (λ top. at_node top site.callers) (root-node _) in
+                                  subst⁻¹
+                                    (λ th. Reaches P test_setting Goal (record s1 { thread = th }))
+                                    s1_st
+                                    (by_instruction mr0 λ cpu1 st1.
+                                      let cpu1_eq : cpu1 ≡ exp1 =
+                                        step_non_stxr test_setting.image rights1 s1.cpu cpu1 exp1
+                                          0x39400002 (load_store a1 load_u (unsigned_off 0) 0 2)
+                                          mr0.fetched decode_0 (λ f. f) exec0 st1 in
+                                      let s1b =
+                                        after_instruction P test_setting
+                                          (record s1 {
+                                            thread =
+                                                at_node
+                                                  (op
+                                                    (inl (on_memory
+                                                        (store to 1 1 (digits b no_provenance))))
+                                                    λ _. pure unit)
+                                                  site.callers;
+                                          })
+                                          cpu1 in
+                                      by_memory refl tt
+                                        (may_follow_shared test_setting mem1 to to_shared1)
+                                        (λ _.
+                                          store_is_possible mem1 to 1 1 (digits b no_provenance))
+                                        λ _ ans mem2 did_store.
+                                          let (_, did_sb, pair2) =
+                                            mapped_done
+                                              (store_bytes mem1 to 1 1 (digits b no_provenance))
+                                              (λ after. (tt, after)) (ans, mem2) did_store in
+                                          let s2 =
+                                            record (after_step P test_setting s1b
+                                              (at_node (node_ret unit) site.callers) mem2) {
+                                                touched =
+                                                    touched_after (access_at to 1 true false)
+                                                      s1b.touched;
+                                              } in
+                                          let fr_start : Start test_setting = record {
+                                            top = start.cpu.registers.sp;
+                                            is_lent = λ _. false;
+                                            memory = start.memory;
+                                            bytes = start.cpu.bytes;
+                                            stack_is_free = entered.is_call.stack_is_free;
+                                          } in
+                                          let in_frame0 : InFrame fr_start
+                                              (PointsToCode test_setting.image) no_slots
+                                              start.memory start.cpu.bytes =
+                                            frame_at_start entered.is_call.in_sync in
+                                          let did_sb_orig : store_bytes start.memory to 1 1
+                                                (digits b no_provenance)
+                                              ≡ done mem2 =
+                                            subst
+                                              (λ m.
+                                                store_bytes m to 1 1 (digits b no_provenance)
+                                                ≡ done mem2)
+                                              mem1_eq
+                                              (subst
+                                                (λ after.
+                                                  store_bytes mem1 to 1 1 (digits b no_provenance)
+                                                  ≡ done after)
+                                                (λ i. (pair2 i).1) did_sb) in
+                                          let (in_frame2, _, has_to2) =
+                                            frame_after_store in_frame0 is_valid.0 to 1 1
+                                              (digits b no_provenance) mem2
+                                              (λ a. cond (eqb a to.address) b (start.cpu.bytes a))
+                                              to_shared omega did_sb_orig
+                                              (λ a in_r.
+                                                let eq_a : a ≡ to.address = grind_qf only in_r in
+                                                let eq_sub : a - to.address ≡ 0 = omega only eq_a in
+                                                let eq_b : eqb a to.address ≡ true =
+                                                  grind_qf only eq_a in
+                                                subst⁻¹
+                                                  (λ d.
+                                                    Encodes (PointsToCode test_setting.image)
+                                                      start.memory (digits b no_provenance d)
+                                                      (cond (eqb a to.address) b
+                                                        (start.cpu.bytes a)))
+                                                  eq_sub
+                                                  (ap (λ t. cond t b (start.cpu.bytes a)) eq_b
+                                                      ∙ omega only b_lt,
+                                                    tt))
+                                              λ _ out_r. grind_qf only out_r in
+                                          let (id_t, blk_t, pts_t, _) =
+                                            store_writes start.memory to 1 1
+                                              (digits b no_provenance) mem2 omega did_sb_orig in
+                                          let (_, hb_t) =
+                                            has_reached_bytes start.memory to 1 id_t blk_t to_shared
+                                              pts_t in
+                                          let ht0 =
+                                            any_at (has_byte to.address) start.memory id_t blk_t
+                                              pts_t.1 (hb_t to.address grind_qf) in
+                                          let to_lt : to.address < 2 ^ 64 =
+                                            omega only (
+                                              is_valid.0.is_mapped to.address
+                                                (grind_qf only ht0)) in
+                                          let wr_ok : is_writable test_setting mem2 s2.touched
+                                                to.address
+                                              ≡ true =
+                                            let is_in_t : in_range (range to.address 1) to.address
+                                                ≡ true =
+                                              grind_qf in
+                                            let has_t0 : any (has_byte to.address) mem2 ≡ true =
+                                              subst (λ a. any (has_byte a) mem2 ≡ true) omega
+                                                (has_to2 0 omega) in
+                                            grind_qf only (pts_t.0, has_t0, is_in_t) in
+                                          let rights2 = plain_rights P test_setting s2 in
+                                          let exp2 : Cpu Registers = record exp1 {
+                                            registers = record exp1.registers { pc = 4104 };
+                                            bytes =
+                                                λ a. cond (eqb a to.address) b (start.cpu.bytes a);
+                                          } in
+                                          let exec1 : exec_instr rights2
+                                                (load_store a1 store_m (unsigned_off 0) 1 2) exp1
+                                              ≡ some exp2 =
+                                            grind_qf only (it.in_x1.0, wr_ok, b_lt, to_lt) in
+                                          let mr1 : MayRun test_setting.image rights2 s2.cpu =
+                                            subst⁻¹ (MayRun test_setting.image rights2) cpu1_eq
+                                              (record {
+                                                word = 0x39000022;
+                                                instr = load_store a1 store_m (unsigned_off 0) 1 2;
+                                                fetched = fetch_1;
+                                                decoded = decode_1;
+                                                runs =
+                                                    ap
+                                                      (λ o. elim o [ some _ ↦ true | none ↦ false ])
+                                                      exec1;
+                                              }) in
+                                          subst⁻¹
+                                            (λ th.
+                                              Reaches P test_setting Goal
+                                                (record s2 { thread = th }))
+                                            (ap (λ top. at_node top site.callers) (root-node _))
+                                            (by_instruction mr1 λ cpu2 st2.
+                                              let cpu2_eq : cpu2 ≡ exp2 =
+                                                step_non_stxr test_setting.image rights2 exp1 cpu2
+                                                  exp2 0x39000022
+                                                  (load_store a1 store_m (unsigned_off 0) 1 2)
+                                                  fetch_1 decode_1 (λ f. f) exec1
+                                                  (subst
+                                                    (λ c. Step test_setting.image rights2 c cpu2)
+                                                    cpu1_eq st2) in
+                                              let s4 = after_instruction P test_setting s2 cpu2 in
+                                              let exp3 : Cpu Registers = record exp2 {
+                                                registers = record exp2.registers {
+                                                  pc = start.cpu.registers.x 30;
+                                                };
+                                              } in
+                                              let rights4 = plain_rights P test_setting s4 in
+                                              let exec2 : exec_instr rights4 (branch_reg ret 30)
+                                                    exp2
+                                                  ≡ some exp3 =
+                                                grind_qf only it.lr_mapped in
+                                              let mr2 : MayRun test_setting.image rights4 s4.cpu =
+                                                subst⁻¹ (MayRun test_setting.image rights4) cpu2_eq
+                                                  (record {
+                                                    word = 0xd65f03c0;
+                                                    instr = branch_reg ret 30;
+                                                    fetched = fetch_2;
+                                                    decoded = decode_2;
+                                                    runs = refl;
+                                                  }) in
+                                              by_instruction mr2 λ cpu3 st3.
+                                                let cpu3_eq : cpu3 ≡ exp3 =
+                                                  step_non_stxr test_setting.image rights4 exp2 cpu3
+                                                    exp3 0xd65f03c0 (branch_reg ret 30) fetch_2
+                                                    decode_2 (λ f. f) exec2
+                                                    (subst
+                                                      (λ c. Step test_setting.image rights4 c cpu3)
+                                                      cpu2_eq st3) in
+                                                arrives (inl (record {
+                                                  result = unit;
+                                                  is_returning = refl;
+                                                  is_return = record {
+                                                    in_sync =
+                                                        subst⁻¹
+                                                          (λ c.
+                                                            Agree (PointsToCode test_setting.image)
+                                                            mem2 c.bytes)
+                                                          cpu3_eq in_frame2.agree;
+                                                    returns = (ap (λ c. c.registers.pc) cpu3_eq,
+                                                        ap (λ c. c.registers.sp) cpu3_eq);
+                                                    memory =
+                                                        subst⁻¹
+                                                          (λ c.
+                                                            MayBecome test_setting
+                                                            (λ address.
+                                                            leb start.cpu.registers.sp address
+                                                            && not false)
+                                                            start.memory start.cpu.bytes mem2
+                                                            c.bytes)
+                                                          cpu3_eq
+                                                          (frame_at_exit in_frame2 λ _. refl);
+                                                    tables = no_updates;
+                                                  };
+                                                  same_frames = refl;
+                                                }))))
+                            ] in
+                          after_read (read_digits 1 loaded) refl)));
+    }
+
+-- Concrete entry state proving `copy_implemented` is non-vacuous.
+abbrev entry_cpu : Cpu Registers
+entry_cpu = record {
+  registers = record base_regs {
+    pc = 4096;
+    x = λ i. cond (eqb i 0) 8192 (cond (eqb i 1) 8196 (cond (eqb i 30) 4108 0));
+    sp = 69632;
+  };
+  bytes = λ a. cond (in_range (range 4096 12) a) (get_or copy_code (a - 4096) 0) 0;
+}
+
+abbrev entry_site : CallSite
+entry_site = record {
+  callee = record { id = 0; generic_args = [] };
+  arguments = [ ptr to_value, ptr to_lock ];
+  result_type = unit_type;
+  way = 0;
+  callers = [ pure ];
+}
+
+abbrev entry_state : State (arm64 test_abi)
+entry_state = record {
+  thread = resumed (reserving for_frame (copy_body entry_site.arguments)) [ pure ];
+  memory = memory_with zeros;
+  frames = [ call_frame ];
+  touched = [];
+  steps = 0;
+  cpu = entry_cpu;
+  tables = tt;
+  instructions = 0;
+}
+
+pub entry_is_entry : IsEntry (arm64 test_abi) test_setting entry_site entry_state
+entry_is_entry = record {
+  has_entered = refl;
+  is_call = record {
+    is_at = refl;
+    in_sync = elim [
+      | zero ↦ λ block address found has.
+          let blk_eq : new_block pages (range 8192 8) zeros ≡ block =
+            some-injective (new_block pages (range 8192 8) zeros) block found in
+          let has0 : has_byte address (new_block pages (range 8192 8) zeros) ≡ true =
+            subst (λ own. has_byte address own ≡ true) (sym blk_eq) has in
+          let out : in_range (range 4096 12) address ≡ false = grind_qf only has0 in
+          subst
+            (λ (own : Block).
+              Encodes (PointsToCode test_setting.image) (memory_with zeros) (own.contents address)
+                (entry_cpu.bytes address))
+            blk_eq (ap (λ t. cond t (get_or copy_code (address - 4096) 0) 0) out, tt)
+      | suc _ ↦ λ block _ never _. absurd (none-ne-some block never)
+    ];
+    passes = record {
+      from = to_value;
+      to = to_lock;
+      are_two = refl;
+      in_x0 = (refl, (refl, refl));
+      in_x1 = (refl, (refl, refl));
+      sp_aligned = refl;
+      lr_mapped = omega;
+    };
+    stack_is_free = elim [
+      | zero ↦ λ block never. absurd (none-ne-some block never)
+      | suc _ ↦ λ block never. absurd (none-ne-some block never)
+    ];
+  };
+  has_frame = refl;
+}

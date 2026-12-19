@@ -1,0 +1,310 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- 128-bit NEON vector lanes and scalar/vector IEEE-754 operations backed by RattleIeee.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleArm64.Words use Flags, bit_not, ones, sign_bit, to_signed, trunc
+from RattleIeee.Arithmetic use
+    Rounding, add, closest, div, mul, mul_add, ratio_ceil, ratio_floor, ratio_round_half_up,
+    round_with, sqrt, sub
+from RattleIeee.Bits use of_bits, to_bits
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use
+    Float, Format, binary32, binary64, canonical_nan, fin, inf, is_nan, nan, neg
+from RattleIeee.Round use round
+from RattleIntegers.Integer use pos
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, take
+from std.Bool use cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- ## 128-bit lane packing and unpacking
+
+abbrev pub lane_bits_of : (count : ℕ) → ℕ
+lane_bits_of count = 128 / count
+
+abbrev pub get_lane : (bits vec index : ℕ) → ℕ
+get_lane bits vec index = trunc bits (trunc 128 vec / 2 ^ (bits * index))
+
+abbrev pub set_lane : (bits vec index value : ℕ) → ℕ
+set_lane bits vec index value =
+    let base = 2 ^ (bits * index) in
+    let cleared = bit_and (trunc 128 vec) (bit_not 128 (ones bits * base)) in
+    trunc 128 (bit_or cleared (trunc bits value * base))
+
+abbrev pub unpack_lanes : (bits count vec : ℕ) → List ℕ
+unpack_lanes _ zero _ = []
+unpack_lanes bits (suc count) vec = trunc bits vec ∷ unpack_lanes bits count (vec / 2 ^ bits)
+
+abbrev pub pack_lanes : (bits : ℕ) → List ℕ → ℕ
+pack_lanes _ [] = 0
+pack_lanes bits (x ∷ rest) = trunc bits x + 2 ^ bits * pack_lanes bits rest
+
+abbrev pub map_lanes : (bits count : ℕ) → (ℕ → ℕ) → ℕ → ℕ
+map_lanes bits count f vec = pack_lanes bits (go (unpack_lanes bits count vec))
+  where
+    go : List ℕ → List ℕ
+    go [] = []
+    go (x ∷ rest) = f x ∷ go rest
+
+abbrev pub zip_lanes : (bits count : ℕ) → (ℕ → ℕ → ℕ) → ℕ → ℕ → ℕ
+zip_lanes bits count f a b =
+    pack_lanes bits (go (unpack_lanes bits count a) (unpack_lanes bits count b))
+  where
+    go : List ℕ → List ℕ → List ℕ
+    go (x ∷ xs) (y ∷ ys) = f x y ∷ go xs ys
+    go _ _ = []
+
+-- ## Scalar IEEE-754 operations (f32 / f64)
+
+abbrev pub fp_bits : Format → ℕ
+fp_bits binary32 = 32
+fp_bits binary64 = 64
+
+abbrev pub fp_load : Format → ℕ → Float
+fp_load fmt value = of_bits fmt (trunc (fp_bits fmt) value)
+
+abbrev pub fp_store : Format → Float → ℕ
+fp_store fmt f = trunc (fp_bits fmt) (to_bits fmt f)
+
+abbrev pub fp_store_scalar : Format → Float → ℕ
+fp_store_scalar = fp_store
+
+abbrev pub fp_add : Format → ℕ → ℕ → ℕ
+fp_add fmt a b = fp_store fmt (add fmt (fp_load fmt a) (fp_load fmt b))
+
+abbrev pub fp_sub : Format → ℕ → ℕ → ℕ
+fp_sub fmt a b = fp_store fmt (sub fmt (fp_load fmt a) (fp_load fmt b))
+
+abbrev pub fp_mul : Format → ℕ → ℕ → ℕ
+fp_mul fmt a b = fp_store fmt (mul fmt (fp_load fmt a) (fp_load fmt b))
+
+abbrev pub fp_div : Format → ℕ → ℕ → ℕ
+fp_div fmt a b = fp_store fmt (div fmt (fp_load fmt a) (fp_load fmt b))
+
+abbrev pub fp_sqrt : Format → ℕ → ℕ
+fp_sqrt fmt a = fp_store fmt (sqrt fmt (fp_load fmt a))
+
+abbrev pub fp_madd : Format → ℕ → ℕ → ℕ → ℕ
+fp_madd fmt a b c = fp_store fmt (mul_add fmt (fp_load fmt a) (fp_load fmt b) (fp_load fmt c))
+
+abbrev pub fp_msub : Format → ℕ → ℕ → ℕ → ℕ
+fp_msub fmt a b c = fp_store fmt (mul_add fmt (neg (fp_load fmt a)) (fp_load fmt b) (fp_load fmt c))
+
+abbrev pub fp_nmadd : Format → ℕ → ℕ → ℕ → ℕ
+fp_nmadd fmt a b c =
+    fp_store fmt (mul_add fmt (neg (fp_load fmt a)) (fp_load fmt b) (neg (fp_load fmt c)))
+
+abbrev pub fp_nmsub : Format → ℕ → ℕ → ℕ → ℕ
+fp_nmsub fmt a b c =
+    fp_store fmt (mul_add fmt (fp_load fmt a) (fp_load fmt b) (neg (fp_load fmt c)))
+
+abbrev pub fp_neg : Format → ℕ → ℕ
+fp_neg fmt a = let bits = fp_bits fmt in bit_xor (trunc bits a) (2 ^ (bits - 1))
+
+abbrev pub fp_abs : Format → ℕ → ℕ
+fp_abs fmt a = let bits = fp_bits fmt in bit_and (trunc bits a) (ones (bits - 1))
+
+abbrev pub fp_minnm : Format → ℕ → ℕ → ℕ
+fp_minnm fmt a b =
+    let fa = fp_load fmt a in
+    let fb = fp_load fmt b in
+    cond (is_nan fa && is_nan fb) (fp_store fmt canonical_nan) (
+      cond (is_nan fa) (trunc (fp_bits fmt) b) (
+        cond (is_nan fb) (trunc (fp_bits fmt) a)
+          (cond (lt fa fb) (trunc (fp_bits fmt) a) (trunc (fp_bits fmt) b))))
+
+abbrev pub fp_maxnm : Format → ℕ → ℕ → ℕ
+fp_maxnm fmt a b =
+    let fa = fp_load fmt a in
+    let fb = fp_load fmt b in
+    cond (is_nan fa && is_nan fb) (fp_store fmt canonical_nan) (
+      cond (is_nan fa) (trunc (fp_bits fmt) b) (
+        cond (is_nan fb) (trunc (fp_bits fmt) a)
+          (cond (lt fb fa) (trunc (fp_bits fmt) a) (trunc (fp_bits fmt) b))))
+
+abbrev pub fp_rint : Rounding → Format → ℕ → ℕ
+fp_rint Rounding.toward_zero fmt a =
+    fp_store fmt (round_with (λ n d. n / d) (λ n d. n / d) fmt (fp_load fmt a))
+fp_rint Rounding.toward_negative fmt a =
+    fp_store fmt (round_with ratio_floor ratio_ceil fmt (fp_load fmt a))
+fp_rint Rounding.toward_positive fmt a =
+    fp_store fmt (round_with ratio_ceil ratio_floor fmt (fp_load fmt a))
+fp_rint Rounding.ties_away fmt a =
+    fp_store fmt (round_with ratio_round_half_up ratio_round_half_up fmt (fp_load fmt a))
+fp_rint Rounding.ties_even fmt a = fp_store fmt (round_with closest closest fmt (fp_load fmt a))
+
+abbrev pub fp_cmp : Format → ℕ → ℕ → Flags
+fp_cmp fmt a b =
+    let fa = fp_load fmt a in
+    let fb = fp_load fmt b in
+    cond (is_nan fa || is_nan fb) (record { n = false; z = false; c = true; v = true })
+      (cond (eq fa fb) (record { n = false; z = true; c = true; v = false })
+        (cond (lt fa fb) (record { n = true; z = false; c = false; v = false })
+          (record { n = false; z = false; c = true; v = false })))
+
+abbrev pub fp_cvt : (src dst : Format) → ℕ → ℕ
+fp_cvt src dst a = fp_store dst (RattleIeee.Convert.rounded dst (fp_load src a))
+
+abbrev pub scvtf : (int_bits : ℕ) → Format → ℕ → ℕ
+scvtf int_bits fmt a = fp_store fmt (RattleIeee.Convert.of_int fmt (to_signed int_bits a))
+
+abbrev pub ucvtf : (int_bits : ℕ) → Format → ℕ → ℕ
+ucvtf int_bits fmt a = fp_store fmt (round fmt false (trunc int_bits a) 1)
+
+abbrev pub fcvtzs : Format → (int_bits : ℕ) → ℕ → ℕ
+fcvtzs fmt int_bits a =
+    RattleArm64.Words.from_signed int_bits
+      (RattleIeee.Convert.to_signed (int_bits - 1) (fp_load fmt a))
+
+abbrev pub fcvtzu : Format → (int_bits : ℕ) → ℕ → ℕ
+fcvtzu fmt int_bits a = elim (fp_load fmt a) [
+  | nan _ _ _ ↦ 0
+  | inf true ↦ 0
+  | inf false ↦ ones int_bits
+  | fin true _ _ ↦ 0
+  | fin false m e ↦ min (m * RattleIeee.Float.up e / RattleIeee.Float.down e) (ones int_bits)
+]
+
+-- ## NEON 128-bit vector operations
+
+abbrev pub vec_add : (bits count : ℕ) → ℕ → ℕ → ℕ
+vec_add bits count = zip_lanes bits count λ x y. trunc bits (x + y)
+
+abbrev pub vec_sub : (bits count : ℕ) → ℕ → ℕ → ℕ
+vec_sub bits count = zip_lanes bits count λ x y. trunc bits (x + 2 ^ bits - y)
+
+abbrev pub vec_mul : (bits count : ℕ) → ℕ → ℕ → ℕ
+vec_mul bits count = zip_lanes bits count λ x y. trunc bits (x * y)
+
+abbrev pub vec_neg : (bits count : ℕ) → ℕ → ℕ
+vec_neg bits count = map_lanes bits count λ x. trunc bits (2 ^ bits - x)
+
+abbrev pub vec_and : ℕ → ℕ → ℕ
+vec_and a b = bit_and (trunc 128 a) (trunc 128 b)
+
+abbrev pub vec_bic : ℕ → ℕ → ℕ
+vec_bic a b = bit_and (trunc 128 a) (bit_not 128 b)
+
+abbrev pub vec_orr : ℕ → ℕ → ℕ
+vec_orr a b = bit_or (trunc 128 a) (trunc 128 b)
+
+abbrev pub vec_orn : ℕ → ℕ → ℕ
+vec_orn a b = bit_or (trunc 128 a) (bit_not 128 b)
+
+abbrev pub vec_eor : ℕ → ℕ → ℕ
+vec_eor a b = bit_xor (trunc 128 a) (trunc 128 b)
+
+abbrev pub vec_mvn : ℕ → ℕ
+vec_mvn a = bit_not 128 a
+
+abbrev pub vec_bsl : (mask_v a b : ℕ) → ℕ
+vec_bsl mask_v a b =
+    bit_or (bit_and (trunc 128 mask_v) (trunc 128 a)) (bit_and (bit_not 128 mask_v) (trunc 128 b))
+
+abbrev pub vec_shl : (bits count shift : ℕ) → ℕ → ℕ
+vec_shl bits count shift = map_lanes bits count λ x. trunc bits (x * 2 ^ shift)
+
+abbrev pub vec_ushr : (bits count shift : ℕ) → ℕ → ℕ
+vec_ushr bits count shift = map_lanes bits count λ x. x / 2 ^ shift
+
+abbrev pub vec_sshr : (bits count shift : ℕ) → ℕ → ℕ
+vec_sshr bits count shift = map_lanes bits count λ x.
+    cond (sign_bit bits x) (trunc bits (x / 2 ^ shift + (2 ^ bits - 2 ^ (bits - min shift bits))))
+      (x / 2 ^ shift)
+
+abbrev pub vec_cmeq : (bits count : ℕ) → ℕ → ℕ → ℕ
+vec_cmeq bits count = zip_lanes bits count λ x y. cond (eqb x y) (ones bits) 0
+
+abbrev pub vec_cmhi : (bits count : ℕ) → ℕ → ℕ → ℕ
+vec_cmhi bits count = zip_lanes bits count λ x y. cond (ltb y x) (ones bits) 0
+
+abbrev pub vec_cmhs : (bits count : ℕ) → ℕ → ℕ → ℕ
+vec_cmhs bits count = zip_lanes bits count λ x y. cond (leb y x) (ones bits) 0
+
+abbrev pub vec_cmgt : (bits count : ℕ) → ℕ → ℕ → ℕ
+vec_cmgt bits count =
+    zip_lanes bits count
+      λ x y. cond (RattleIntegers.Integer.ltb_ℤ (to_signed bits y) (to_signed bits x)) (ones bits) 0
+
+abbrev pub vec_cmge : (bits count : ℕ) → ℕ → ℕ → ℕ
+vec_cmge bits count =
+    zip_lanes bits count
+      λ x y. cond (RattleIntegers.Integer.leb_ℤ (to_signed bits y) (to_signed bits x)) (ones bits) 0
+
+abbrev pub vec_dup : (bits count value : ℕ) → ℕ
+vec_dup bits count value = pack_lanes bits (go count (trunc bits value))
+  where
+    go : ℕ → ℕ → List ℕ
+    go zero _ = []
+    go (suc n) v = v ∷ go n v
+
+abbrev pub vec_ext : (a b imm4 : ℕ) → ℕ
+vec_ext a b imm4 =
+    let bs = unpack_lanes 8 16 a ++ unpack_lanes 8 16 b in
+    pack_lanes 8 (take 16 (drop (imm4 % 16) bs))
+
+abbrev pub vec_tbl : (table indices : ℕ) → ℕ
+vec_tbl table indices =
+    let src = unpack_lanes 8 16 table in pack_lanes 8 (go (unpack_lanes 8 16 indices) src)
+  where
+    go : List ℕ → List ℕ → List ℕ
+    go [] _ = []
+    go (idx ∷ rest) src = cond (ltb idx 16) (get_or src idx 0) 0 ∷ go rest src
+
+abbrev pub vec_zip1 : (bits count : ℕ) → ℕ → ℕ → ℕ
+vec_zip1 bits count a b =
+    pack_lanes bits (go (count / 2) (unpack_lanes bits count a) (unpack_lanes bits count b))
+  where
+    go : ℕ → List ℕ → List ℕ → List ℕ
+    go zero _ _ = []
+    go (suc n) (x ∷ xs) (y ∷ ys) = x ∷ y ∷ go n xs ys
+    go _ _ _ = []
+
+abbrev pub vec_zip2 : (bits count : ℕ) → ℕ → ℕ → ℕ
+vec_zip2 bits count a b =
+    let half = count / 2 in
+    pack_lanes bits
+      (go half (drop half (unpack_lanes bits count a)) (drop half (unpack_lanes bits count b)))
+  where
+    go : ℕ → List ℕ → List ℕ → List ℕ
+    go zero _ _ = []
+    go (suc n) (x ∷ xs) (y ∷ ys) = x ∷ y ∷ go n xs ys
+    go _ _ _ = []
+
+abbrev take_even : List ℕ → List ℕ
+take_even (x ∷ _ ∷ rest) = x ∷ take_even rest
+take_even [ x ] = [ x ]
+take_even [] = []
+
+abbrev take_odd : List ℕ → List ℕ
+take_odd (_ ∷ y ∷ rest) = y ∷ take_odd rest
+take_odd _ = []
+
+abbrev rev_list : List ℕ → List ℕ
+rev_list [] = []
+rev_list (x ∷ rest) = rev_list rest ++ [ x ]
+
+abbrev rev_groups : (fuel per : ℕ) → List ℕ → List ℕ
+rev_groups zero _ _ = []
+rev_groups (suc f) per xs = rev_list (take per xs) ++ rev_groups f per (drop per xs)
+
+abbrev pub vec_uzp1 : (bits count : ℕ) → ℕ → ℕ → ℕ
+vec_uzp1 bits count a b =
+    pack_lanes bits (take_even (unpack_lanes bits count a) ++ take_even (unpack_lanes bits count b))
+
+abbrev pub vec_uzp2 : (bits count : ℕ) → ℕ → ℕ → ℕ
+vec_uzp2 bits count a b =
+    pack_lanes bits (take_odd (unpack_lanes bits count a) ++ take_odd (unpack_lanes bits count b))
+
+abbrev pub vec_rev : (group_bits elem_bits count vec : ℕ) → ℕ
+vec_rev group_bits elem_bits count vec =
+    let per = group_bits / elem_bits in
+    pack_lanes elem_bits (rev_groups (count / per) per (unpack_lanes elem_bits count vec))
+
+abbrev pub vec_fp_zip : Format → (count : ℕ) → (ℕ → ℕ → ℕ) → ℕ → ℕ → ℕ
+vec_fp_zip fmt count f = zip_lanes (fp_bits fmt) count f
+
+abbrev pub vec_fp_map : Format → (count : ℕ) → (ℕ → ℕ) → ℕ → ℕ
+vec_fp_map fmt count f = map_lanes (fp_bits fmt) count f
