@@ -1,0 +1,69 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Parts of a list of words that may be left in more than one place. Each is proved for whatever comes
+-- next, wherever in the list that is.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.Results use Done
+from Arm64Ops.Run use x
+from RattleArm64.Step use Registers
+from RattleArm64.Words use trunc
+from RattleFunction.Processor use Cpu
+from std.Bool use Bool, false
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- What a part leaves as it was.
+pub record Keeps (is_free : ℕ → Bool) (vectors : ℕ) (before after : Cpu Registers) : Type 0 where
+  pub untouched : (i : ℕ) → is_free i ≡ false → x after i ≡ x before i
+  pub untouched_v : (i : ℕ) → vectors ≤ i → after.registers.v i ≡ before.registers.v i
+  pub same_memory : after.bytes ≡ before.bytes
+  pub same_sp : after.registers.sp ≡ before.registers.sp
+  pub same_fpcr : after.registers.fpcr ≡ before.registers.fpcr
+  pub same_fpsr : after.registers.fpsr ≡ before.registers.fpsr
+  pub same_tpidrro : after.registers.tpidrro ≡ before.registers.tpidrro
+  pub same_exclusive : after.registers.exclusive ≡ before.registers.exclusive
+
+pub keeps_all : {is_free : ℕ → Bool} {vectors : ℕ} (cpu : Cpu Registers) → Keeps is_free vectors cpu cpu
+keeps_all cpu = record {
+  untouched = λ i other. refl;
+  untouched_v = λ i above. refl;
+  same_memory = refl;
+  same_sp = refl;
+  same_fpcr = refl;
+  same_fpsr = refl;
+  same_tpidrro = refl;
+  same_exclusive = refl;
+}
+
+pub keeps_both : {is_free : ℕ → Bool} {vectors : ℕ} {one two three : Cpu Registers}
+    → Keeps is_free vectors one two → Keeps is_free vectors two three → Keeps is_free vectors one three
+keeps_both a b = record {
+  untouched = λ i other. b.untouched i other ∙ a.untouched i other;
+  untouched_v = λ i above. b.untouched_v i above ∙ a.untouched_v i above;
+  same_memory = b.same_memory ∙ a.same_memory;
+  same_sp = b.same_sp ∙ a.same_sp;
+  same_fpcr = b.same_fpcr ∙ a.same_fpcr;
+  same_fpsr = b.same_fpsr ∙ a.same_fpsr;
+  same_tpidrro = b.same_tpidrro ∙ a.same_tpidrro;
+  same_exclusive = b.same_exclusive ∙ a.same_exclusive;
+}
+
+-- At the end of the words, what was kept on the way there is what `Done` asks for.
+pub done_at : {count : ℕ} {is_free : ℕ → Bool} {vectors : ℕ} {Result : Cpu Registers → Type 0} {before after : Cpu Registers}
+    → Keeps is_free vectors before after
+    → after.registers.pc ≡ trunc 64 (before.registers.pc + 4 * count)
+    → Result after
+    → Done count is_free vectors Result before after
+done_at keeps there is = record {
+  result = is;
+  untouched = keeps.untouched;
+  untouched_v = keeps.untouched_v;
+  next = there;
+  same_memory = keeps.same_memory;
+  same_sp = keeps.same_sp;
+  same_fpcr = keeps.same_fpcr;
+  same_fpsr = keeps.same_fpsr;
+  same_tpidrro = keeps.same_tpidrro;
+  same_exclusive = keeps.same_exclusive;
+}

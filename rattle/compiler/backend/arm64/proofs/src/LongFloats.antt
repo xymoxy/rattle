@@ -1,0 +1,192 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The numbers in the long division of floats. X1 has the divisor, X2 what is left and X3 the divisor
+-- times a power of two. Each step is exact.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.FloatValues use InFormat, in_format
+from Arm64Ops.Grid use by_order
+from Arm64Ops.Patterns use IsPattern, IsResult, half_pattern, infinity_pattern, sign_pattern
+from Arm64Ops.Remainders use is_infinity, same_units
+from Arm64Ops.RoundTrip use twice
+from Arm64Ops.Units use
+    HasUnits, Measures, doubles_if_finite, doubles_in_range, halves_exactly, infinity, is_below_overflow, is_remainder,
+    limits, measures_same, pattern_measures, shifted_is_short, subtracts, units_are_short, units_grow,
+    units_keep_order, units_of
+from RattleArm64.Simd use fp_add, fp_bits, fp_load, fp_mul, fp_store, fp_sub
+use RattleIeee.Arithmetic
+from RattleIeee.Bits use of_bits, to_bits
+from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize, inf, low
+use RattleSep.Proofs.Ieee.Fits
+from native.Bits use two-pow-pos
+from native.Nat use mod-eq_of_lt, mul-pos
+from std.Bool use false
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What the instructions read and write
+
+pattern_small : (f : Format) (word : ℕ) → word < infinity f → word % 2 ^ fp_bits f ≡ word
+pattern_small binary32 word small = omega only small
+pattern_small binary64 word small = omega only small
+
+up_to_infinity : (f : Format) (word : ℕ) → word ≤ infinity f → word % 2 ^ fp_bits f ≡ word
+up_to_infinity binary32 word small = omega only small
+up_to_infinity binary64 word small = omega only small
+
+loads : (f : Format) (m s : ℕ) → m ≤ infinity f → s % 2 ^ fp_bits f ≡ m % 2 ^ fp_bits f → fp_load f s ≡ of_bits f m
+loads f m s small same = ap (of_bits f) (same ∙ up_to_infinity f m small)
+
+stores : (f : Format) (w : ℕ) (z : Float) → InFormat f z → w ≡ fp_store f z → IsResult f w z
+stores f w z it is =
+    let same : w ≡ to_bits f z = is ∙ mod-eq_of_lt it.small in
+    record {
+      is_small = pattern_of_size f w (subst (λ n. n < 2 ^ fp_bits f) (sym same) it.small);
+      is = ap canonicalize (ap (of_bits f) same ∙ it.read_back);
+    }
+  where
+    pattern_of_size : (f : Format) (w : ℕ) → w < 2 ^ fp_bits f → IsPattern f w
+    pattern_of_size binary32 w small = omega only small
+    pattern_of_size binary64 w small = omega only small
+
+added : (f : Format) (a w s : ℕ) → a ≤ infinity f → s % 2 ^ fp_bits f ≡ a % 2 ^ fp_bits f → w ≡ fp_add f s s
+    → IsResult f w (Arithmetic.add f (of_bits f a) (of_bits f a))
+added f a w s small one is =
+    stores f w _ (in_format f _ (Fits.add-fits f (of_bits f a) (of_bits f a)))
+      (is ∙ ap (λ y. fp_store f (Arithmetic.add f y y)) (loads f a s small one))
+
+subtracted : (f : Format) (a b w s t : ℕ) → a ≤ infinity f → b ≤ infinity f
+    → s % 2 ^ fp_bits f ≡ a % 2 ^ fp_bits f → t % 2 ^ fp_bits f ≡ b % 2 ^ fp_bits f → w ≡ fp_sub f s t
+    → IsResult f w (Arithmetic.sub f (of_bits f a) (of_bits f b))
+subtracted f a b w s t small_a small_b one two is =
+    stores f w _ (in_format f _ (Fits.sub-fits f (of_bits f a) (of_bits f b)))
+      (is ∙ ap₂ (λ y z. fp_store f (Arithmetic.sub f y z)) (loads f a s small_a one) (loads f b t small_b two))
+
+multiplied : (f : Format) (a b w s t : ℕ) → a ≤ infinity f → b ≤ infinity f
+    → s % 2 ^ fp_bits f ≡ a % 2 ^ fp_bits f → t % 2 ^ fp_bits f ≡ b % 2 ^ fp_bits f → w ≡ fp_mul f s t
+    → IsResult f w (Arithmetic.mul f (of_bits f a) (of_bits f b))
+multiplied f a b w s t small_a small_b one two is =
+    stores f w _ (in_format f _ (Fits.mul-fits f (of_bits f a) (of_bits f b)))
+      (is ∙ ap₂ (λ y z. fp_store f (Arithmetic.mul f y z)) (loads f a s small_a one) (loads f b t small_b two))
+
+-- ---- Doubling, until the multiple is past the dividend
+
+pub doubled : (f : Format) (m w s n left a : ℕ) → HasUnits f m n → HasUnits f left a
+    → s % 2 ^ fp_bits f ≡ m % 2 ^ fp_bits f → w ≡ fp_add f s s → w ≤ left
+    → HasUnits f w (n * 2 ^ 1) × (n * 2 ^ 1 ≤ a)
+doubled f m w s n left a has_m has_left one is at_most =
+    let it =
+      doubles_if_finite f m w n has_m (added f m w s (omega only has_m.is_finite) one is)
+        (omega only (at_most, has_left.is_finite)) in
+    (it, omega only (it.is, has_left.is, units_keep_order f w left at_most))
+
+pub passed : (f : Format) (m w s n left a : ℕ) → HasUnits f m n → HasUnits f left a
+    → s % 2 ^ fp_bits f ≡ m % 2 ^ fp_bits f → w ≡ fp_add f s s → left < w
+    → a < 2 * n
+passed f m w s n left a has_m has_left one is larger =
+    by_order (2 * n) a
+      (λ at_most.
+        let it =
+          doubles_in_range f m w n has_m (added f m w s (omega only has_m.is_finite) one is)
+            (omega only (at_most, is_below_overflow f has_left)) in
+        omega only (it.is, has_left.is, units_grow f left w larger))
+      λ is_less. is_less
+
+-- ---- Halving, with a subtraction wherever the multiple fits. `d` is the divisor and `a` the dividend.
+
+pub record Dividing (f : Format) (d a k limit left multiple : ℕ) : Type 0 where
+  pub count : ℕ
+  pub rest : ℕ
+  pub has_multiple : HasUnits f multiple (d * 2 ^ k)
+  pub has_left : HasUnits f left rest
+  pub adds_up : a ≡ rest + count * d
+  pub less : rest < limit
+
+pub starts : (f : Format) (d a k left multiple : ℕ) → HasUnits f multiple (d * 2 ^ k) → HasUnits f left a
+    → a < 2 * (d * 2 ^ k) → Dividing f d a k (2 * (d * 2 ^ k)) left multiple
+starts f d a k left multiple has_multiple has_left less = record {
+  count = 0;
+  rest = a;
+  has_multiple = has_multiple;
+  has_left = has_left;
+  adds_up = omega;
+  less = less;
+}
+
+pub leaves_it : (f : Format) (d a k left multiple : ℕ) → Dividing f d a k (2 * (d * 2 ^ k)) left multiple
+    → left < multiple → Dividing f d a k (d * 2 ^ k) left multiple
+leaves_it f d a k left multiple it under = record {
+  count = it.count;
+  rest = it.rest;
+  has_multiple = it.has_multiple;
+  has_left = it.has_left;
+  adds_up = it.adds_up;
+  less = omega only (it.has_left.is, it.has_multiple.is, units_grow f left multiple under);
+}
+
+pub takes_it : (f : Format) (d a k left multiple w s t : ℕ) → Dividing f d a k (2 * (d * 2 ^ k)) left multiple
+    → multiple ≤ left
+    → s % 2 ^ fp_bits f ≡ left % 2 ^ fp_bits f → t % 2 ^ fp_bits f ≡ multiple % 2 ^ fp_bits f → w ≡ fp_sub f s t
+    → Dividing f d a k (d * 2 ^ k) w multiple
+takes_it f d a k left multiple w s t it enough one two is =
+    let n = d * 2 ^ k in
+    let splits : it.rest ≡ it.rest - n + n =
+      omega only (it.has_left.is, it.has_multiple.is, units_keep_order f multiple left enough) in
+    record {
+      count = it.count + 2 ^ k;
+      rest = it.rest - n;
+      has_multiple = it.has_multiple;
+      has_left =
+          subtracts f left multiple w (it.rest - n) n (subst (HasUnits f left) splits it.has_left) it.has_multiple
+            (omega only it.less)
+            (subtracted f left multiple w s t (omega only it.has_left.is_finite) (omega only it.has_multiple.is_finite) one two is);
+      adds_up = omega only (it.adds_up, splits);
+      less = omega only (it.less, splits);
+    }
+
+half_small : (f : Format) → half_pattern f ≤ infinity f
+half_small f = omega only (limits f).is_unsigned
+
+pub halved : (f : Format) (b a k left multiple w s t : ℕ)
+    → Dividing f (units_of f b) a (suc k) (units_of f b * 2 ^ suc k) left multiple
+    → s % 2 ^ fp_bits f ≡ multiple % 2 ^ fp_bits f → t % 2 ^ fp_bits f ≡ half_pattern f % 2 ^ fp_bits f → w ≡ fp_mul f s t
+    → Dividing f (units_of f b) a k (2 * (units_of f b * 2 ^ k)) left w
+halved f b a k left multiple w s t it one two is =
+    let d = units_of f b in
+    record {
+      count = it.count;
+      rest = it.rest;
+      has_multiple =
+          halves_exactly f multiple w (d * 2 ^ k) (subst (HasUnits f multiple) (twice d k) it.has_multiple)
+            (shifted_is_short k (units_are_short f b))
+            (multiplied f multiple (half_pattern f) w s t (omega only it.has_multiple.is_finite) (half_small f) one two is);
+      has_left = it.has_left;
+      adds_up = it.adds_up;
+      less = subst (λ limit. it.rest < limit) (twice d k) it.less;
+    }
+
+-- The multiple is the divisor again only after as many halvings as there were doublings.
+pub at_last : (f : Format) (b a left multiple limit : ℕ) → Dividing f (units_of f b) a 0 limit left multiple → multiple ≡ b
+at_last f b a left multiple limit it = same_units f multiple b (omega only it.has_multiple.is)
+
+pub divided : (f : Format) (b a k left multiple : ℕ)
+    → Dividing f (units_of f b) a k (units_of f b * 2 ^ k) left multiple
+    → multiple ≡ b
+    → HasUnits f left (a % units_of f b)
+divided f b a k left multiple it same =
+    subst (HasUnits f left)
+      (sym (is_remainder a (units_of f b) it.count it.rest it.adds_up
+        (omega only (it.less, it.has_multiple.is, ap (units_of f) same))))
+      it.has_left
+
+-- Twice an infinity is past any dividend.
+pub infinity_passes : (f : Format) (w s left : ℕ) → s % 2 ^ fp_bits f ≡ infinity_pattern f % 2 ^ fp_bits f → w ≡ fp_add f s s
+    → left < infinity f → left < w
+infinity_passes f w s left one is small =
+    by_order w left
+      (λ at_most.
+        absurd (measures_same (2 ^ low f) (units_of f w) (of_bits f w) (inf false)
+          ((added f (infinity_pattern f) w s omega one is).is
+            ∙ ap (λ y. canonicalize (Arithmetic.add f y y)) (is_infinity f))
+          (pattern_measures f w (omega only (at_most, small)))))
+      λ is_less. is_less
