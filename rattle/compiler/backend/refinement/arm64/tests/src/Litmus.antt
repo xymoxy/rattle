@@ -13,7 +13,8 @@ from RattleDenotation.Operations use
 from RattleLanguage.Bytes use Bytes, number_bytes, read_number
 from RattleLanguage.MemoryOp use map_pages
 from RattleLanguage.Syntax use acquire_release, seq_cst
-from RattleLanguage.Target use apple_arm64, little_endian
+from RattleArm64.Memory use apple_arm64
+from RattleLanguage.Target use little_endian
 from RattleLanguage.Value use Pointer, no_provenance
 from RattleMachine.History use empty_history
 from RattleMachine.World use World, perform

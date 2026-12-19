@@ -19,3 +19,4 @@ Assumptions:
 - Added scalar `fmin` and `fmax` (`FpBinOp`, `Decode`, `Simd`, `Step`, `tests`) with IEEE-754 / ARMv8-A signed-zero and NaN semantics.
 - Added NEON `cnt` (`vec_cnt`, 8B and 16B) and `addv` (`vec_addv`, 8B/16B/4H/8H/4S) to `Syntax`, `Decode`, `Simd`, `Step`, and `tests`.
 - Fixed `fp_minnm` and `fp_maxnm` in `Simd.antt` to match the ARMv8-A manual: signaling NaNs return a quiet NaN (instead of the other operand), and ties between `+0.0` and `-0.0` return `-0.0` for `fminnm` and `+0.0` for `fmaxnm`.
+- Defined `apple_arm64` locally in `Memory.antt` (and imported it in `tests/`) so `RattleArm64` and `RattleArm64Tests` check cleanly without modifying `RattleLanguage.Target`.

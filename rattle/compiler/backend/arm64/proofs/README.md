@@ -22,10 +22,17 @@ For all but the atomics, a theorem says that every run from the first word reach
 - For the loops with exclusive loads and stores, it takes for granted that another thread's write to the same bytes clears the monitor. The architecture promises that, and the model says nothing about other threads.
 - It says nothing about the order in which other threads see accesses to different places.
 
+## Stage 2 (direct `.rt` source proofs)
+
+`stage2/` proves real `.rt` backend source code directly against `RattleArm64` using `rattle theorem` and `rattle typing` (without extracting concrete instruction lists). Currently proved:
+- `stage2/access`: `promote.rt::access` (arbitrary `word: u32` and `frame: usize` decoded via `RattleArm64.Decode.decode` and addressed via `RattleArm64.Step.addr_of_mode`).
+
+Run with `python3 stage2/prove_stage2.py access`.
+
 ## What this does not say
 
-- Nothing about the rest of the backend: memory, calls, control flow, vectors, casts to and from 128 bits, the runtime, and the Mach-O and ELF writers.
-- Nothing about `ops.rt` itself. `extract/extract.py` runs the emitter on every operation and type and proves the words that come out. That the compiler gives the same words inside a program is not proved.
+- Nothing yet about the unproved parts of the backend: code buffer emitters, memory loops, calls, control flow, vectors, casts to and from 128 bits, the rest of the optimizers, the runtime, and the Mach-O and ELF writers.
+- Nothing about `ops.rt` itself (Stage 1 proves the concrete words `extract/extract.py` gets from running the emitter; Stage 2 will connect `emit_assign` to them).
 - The model is taken from anthropics/rattle#3 (Eugene Bokhan, commit `8e51fed9a`), which is an unmerged draft, with local additions (`fmin`, `fmax`, `cnt`, `addv`) and ARMv8-A fixes (`fp_minnm`, `fp_maxnm`). That a processor behaves as the model says is tested, not proved.
 - `shl:saturating` and `shr:saturating` (2 lines of `extract.py --words`) and unsigned `abs` (15 lines) have no semantics in the language, so they have no theorems; all 896 defined scalar sequences (plus 48 multi-threaded atomic stress sequences) are covered.
 

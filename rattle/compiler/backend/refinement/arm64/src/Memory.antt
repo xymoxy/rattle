@@ -11,7 +11,7 @@ from RattleArm64.Words use
     read_le, read_write_le_same, trunc, write_le, write_le_lt_256, write_le_outside
 from RattleLanguage.Bytes use Range, digits, in_range, overlap, range
 from RattleLanguage.Options use all, any
-from RattleLanguage.Target use apple_arm64, little_endian
+from RattleLanguage.Target use Target, bits64, little_endian
 from RattleLanguage.Value use Pointer, no_provenance
 from RattleMachine.World use World
 from RattleMemory.Memory use ThreadId, load_bytes
@@ -694,6 +694,24 @@ lse_rmw_commits mem after tid op _ release addr size value old ok =
     go_ps : (ps : List PendingStore) → is_empty_pending ps ≡ true → ps ≡ []
     go_ps [] _ = refl
     go_ps (_ ∷ _) never = absurd (grind_qf only never)
+
+-- Local Apple Silicon target descriptor (matching anthropics/rattle#3, since RattleLanguage.Target
+-- on this branch does not yet declare `apple_arm64`).
+abbrev pub apple_arm64 : Target
+apple_arm64 = record {
+  pointer_size = bits64;
+  pointer_align = 8;
+  int_max_align = 16;
+  are_powers = (3, 4, refl, refl);
+  endianness = little_endian;
+  max_atomic_size = 8;
+  has_fetch = λ _ _. false;
+  page_size = 16384;
+  has_system_calls = false;
+  has_mapping = true;
+  has_threads = true;
+  has_thread_locals = true;
+}
 
 -- Sanity theorem: `apple_arm64` target performs `atomic acquire_release` and `atomic seq_cst`
 -- using `RattleMachine.World.perform apple_arm64` with 16 KiB page size.

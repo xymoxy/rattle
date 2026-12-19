@@ -1,0 +1,197 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Proof that verbatim `promote.rt::access` satisfies `DecodesAsFrameAccess` against `RattleArm64`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_access.crate.needs use access-returns-goal
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleArm64.Decode use decode
+from RattleArm64.Step use Registers, addr_of_mode
+from RattleArm64.Syntax use
+    AddrMode, atomic_size_bytes, decode_atomic_size, load_store, load_u, store_m, unscaled_off,
+    unsigned_off
+from RattleArm64.Words use sign_extend, trunc
+from native.Bits use
+    bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-two-pow, bit_and-two-pow-sub-one,
+    test_bit_def, two-pow-pos
+from native.Bool use eqb
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, not, true
+from std.Logic use inl, inr
+from std.Option use none as std_none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Extract a masked slice from `bit_and w mask ≡ val`.
+slice_from_mask : (w mask val shift bits : ℕ)
+    → bit_and w mask ≡ val
+    → mask / 2 ^ shift % 2 ^ bits ≡ 2 ^ bits - 1
+    → w / 2 ^ shift % 2 ^ bits ≡ val / 2 ^ shift % 2 ^ bits
+slice_from_mask w mask val shift bits eq_m all_ones =
+    let s1 : bit_and (w / 2 ^ shift) (mask / 2 ^ shift) ≡ val / 2 ^ shift =
+      sym (bit_and-div-two-pow shift w mask) ∙ ap (λ n. n / 2 ^ shift) eq_m in
+    let s2 : bit_and (w / 2 ^ shift % 2 ^ bits) (mask / 2 ^ shift % 2 ^ bits) ≡ val / 2 ^ shift % 2 ^ bits =
+      sym (bit_and-mod-two-pow bits (w / 2 ^ shift) (mask / 2 ^ shift)) ∙ ap (λ n. n % 2 ^ bits) s1 in
+    let s3 : bit_and (w / 2 ^ shift % 2 ^ bits) (2 ^ bits - 1) ≡ w / 2 ^ shift % 2 ^ bits % 2 ^ bits =
+      bit_and-two-pow-sub-one bits (w / 2 ^ shift % 2 ^ bits) in
+    let s4 : w / 2 ^ shift % 2 ^ bits % 2 ^ bits ≡ val / 2 ^ shift % 2 ^ bits =
+      sym s3 ∙ ap (bit_and (w / 2 ^ shift % 2 ^ bits)) (sym all_ones) ∙ s2 in
+    sym (mod-eq_of_lt (mod-lt (w / 2 ^ shift) (two-pow-pos bits))) ∙ s4
+
+-- Extract `is_load` from bit 22.
+bit22_eq : (w : ℕ) → not (eqb (bit_and w 4194304) 0) ≡ eqb (w / 2 ^ 22 % 2) 1
+bit22_eq w =
+    let h = bit_and-two-pow 22 w in
+    let t = test_bit_def w 22 in
+    grind_qf only (h, t)
+
+-- `bit_and (w / 2 ^ k) (2 ^ m - 1) ≡ w / 2 ^ k % 2 ^ m`.
+mask_low : (n m : ℕ) → bit_and n (2 ^ m - 1) ≡ n % 2 ^ m
+mask_low n m = bit_and-two-pow-sub-one m n
+
+-- Decode helper for `0x38` unscaled FP load/store (`rn = 29`, `raw = field w 12 9`, `opc ∈ {0, 1}`).
+decode_fp_unscaled : (w : ℕ) (is_load : Bool)
+    → w < 2 ^ 32
+    → w / 2 ^ 24 % 64 ≡ 0x38
+    → w / 2 ^ 23 % 2 ≡ 0
+    → w / 2 ^ 22 % 2 ≡ cond is_load 1 0
+    → w / 2 ^ 21 % 2 ≡ 0
+    → w / 2 ^ 10 % 4 ≡ 0
+    → w / 2 ^ 5 % 32 ≡ 29
+    → decode w
+      ≡ some (load_store (decode_atomic_size (w / 2 ^ 30)) (cond is_load load_u store_m)
+          (unscaled_off (sign_extend 9 64 (w / 2 ^ 12 % 512))) 29 (w % 32))
+decode_fp_unscaled w is_load bw h24 h23 h22 h21 h10 h5 =
+    go (w / 2 ^ 30) is_load refl h22
+  where
+    go : (sz : ℕ) (ld : Bool) → w / 2 ^ 30 ≡ sz → w / 2 ^ 22 % 2 ≡ cond ld 1 0
+        → decode w
+          ≡ some (load_store (decode_atomic_size (w / 2 ^ 30)) (cond ld load_u store_m)
+              (unscaled_off (sign_extend 9 64 (w / 2 ^ 12 % 512))) 29 (w % 32))
+    go zero true hsz hld = let top : w / 2 ^ 21 ≡ 0x38 * 8 + 2 = omega only (bw, h24, h23, hld, h21, hsz) in grind_qf only (bw, top, h10, h5)
+    go zero false hsz hld = let top : w / 2 ^ 21 ≡ 0x38 * 8 = omega only (bw, h24, h23, hld, h21, hsz) in grind_qf only (bw, top, h10, h5)
+    go (suc zero) true hsz hld = let top : w / 2 ^ 21 ≡ 0x78 * 8 + 2 = omega only (bw, h24, h23, hld, h21, hsz) in grind_qf only (bw, top, h10, h5)
+    go (suc zero) false hsz hld = let top : w / 2 ^ 21 ≡ 0x78 * 8 = omega only (bw, h24, h23, hld, h21, hsz) in grind_qf only (bw, top, h10, h5)
+    go (suc (suc zero)) true hsz hld = let top : w / 2 ^ 21 ≡ 0xb8 * 8 + 2 = omega only (bw, h24, h23, hld, h21, hsz) in grind_qf only (bw, top, h10, h5)
+    go (suc (suc zero)) false hsz hld = let top : w / 2 ^ 21 ≡ 0xb8 * 8 = omega only (bw, h24, h23, hld, h21, hsz) in grind_qf only (bw, top, h10, h5)
+    go (suc (suc (suc zero))) true hsz hld = let top : w / 2 ^ 21 ≡ 0xf8 * 8 + 2 = omega only (bw, h24, h23, hld, h21, hsz) in grind_qf only (bw, top, h10, h5)
+    go (suc (suc (suc zero))) false hsz hld = let top : w / 2 ^ 21 ≡ 0xf8 * 8 = omega only (bw, h24, h23, hld, h21, hsz) in grind_qf only (bw, top, h10, h5) steps 8000000
+    go (suc (suc (suc (suc _)))) _ hsz _ = absurd (omega only (bw, hsz))
+
+-- Decode helper for `0x39` unsigned-offset SP load/store (`rn = 31`, `imm12 = field w 10 12`).
+decode_sp_unsigned : (w : ℕ) (is_load : Bool)
+    → w < 2 ^ 32
+    → w / 2 ^ 24 % 64 ≡ 0x39
+    → w / 2 ^ 23 % 2 ≡ 0
+    → w / 2 ^ 22 % 2 ≡ cond is_load 1 0
+    → w / 2 ^ 5 % 32 ≡ 31
+    → decode w
+      ≡ some (load_store (decode_atomic_size (w / 2 ^ 30)) (cond is_load load_u store_m)
+          (unsigned_off (w / 2 ^ 10 % 4096)) 31 (w % 32))
+decode_sp_unsigned w is_load bw h24 h23 h22 h5 =
+    go (w / 2 ^ 30) is_load refl h22
+  where
+    go : (sz : ℕ) (ld : Bool) → w / 2 ^ 30 ≡ sz → w / 2 ^ 22 % 2 ≡ cond ld 1 0
+        → decode w
+          ≡ some (load_store (decode_atomic_size (w / 2 ^ 30)) (cond ld load_u store_m)
+              (unsigned_off (w / 2 ^ 10 % 4096)) 31 (w % 32))
+    go zero true hsz hld = let top : w / 2 ^ 22 ≡ 0x39 * 4 + 1 = omega only (bw, h24, h23, hld, hsz) in grind_qf only (bw, top, h5) steps 8000000
+    go zero false hsz hld = let top : w / 2 ^ 22 ≡ 0x39 * 4 = omega only (bw, h24, h23, hld, hsz) in grind_qf only (bw, top, h5) steps 8000000
+    go (suc zero) true hsz hld = let top : w / 2 ^ 22 ≡ 0x79 * 4 + 1 = omega only (bw, h24, h23, hld, hsz) in grind_qf only (bw, top, h5) steps 8000000
+    go (suc zero) false hsz hld = let top : w / 2 ^ 22 ≡ 0x79 * 4 = omega only (bw, h24, h23, hld, hsz) in grind_qf only (bw, top, h5) steps 8000000
+    go (suc (suc zero)) true hsz hld = let top : w / 2 ^ 22 ≡ 0xb9 * 4 + 1 = omega only (bw, h24, h23, hld, hsz) in grind_qf only (bw, top, h5) steps 8000000
+    go (suc (suc zero)) false hsz hld = let top : w / 2 ^ 22 ≡ 0xb9 * 4 = omega only (bw, h24, h23, hld, hsz) in grind_qf only (bw, top, h5) steps 8000000
+    go (suc (suc (suc zero))) true hsz hld = let top : w / 2 ^ 22 ≡ 0xf9 * 4 + 1 = omega only (bw, h24, h23, hld, hsz) in grind_qf only (bw, top, h5) steps 8000000
+    go (suc (suc (suc zero))) false hsz hld = let top : w / 2 ^ 22 ≡ 0xf9 * 4 = omega only (bw, h24, h23, hld, hsz) in grind_qf only (bw, top, h5) steps 8000000
+    go (suc (suc (suc (suc _)))) _ hsz _ = absurd (omega only (bw, hsz))
+
+size_bytes_pow : (sz : ℕ) → sz < 4 → atomic_size_bytes (decode_atomic_size sz) ≡ 2 ^ sz
+size_bytes_pow zero _ = refl
+size_bytes_pow (suc zero) _ = refl
+size_bytes_pow (suc (suc zero)) _ = refl
+size_bytes_pow (suc (suc (suc zero))) _ = refl
+size_bytes_pow (suc (suc (suc (suc _)))) bad = absurd (omega only bad)
+
+scaled_imm12_lt : (imm sz : ℕ) → imm < 4096 → sz < 4 → imm * 2 ^ sz < 2 ^ 64
+scaled_imm12_lt imm zero hi _ = omega only hi
+scaled_imm12_lt imm (suc zero) hi _ = omega only hi
+scaled_imm12_lt imm (suc (suc zero)) hi _ = omega only hi
+scaled_imm12_lt imm (suc (suc (suc zero))) hi _ = omega only hi
+scaled_imm12_lt _ (suc (suc (suc (suc _)))) _ bad = absurd (omega only bad)
+
+pub access-returns {𝓁} : access-returns-goal {𝓁}
+access-returns known =
+    let w = known.args.word in
+    let frame = known.args.frame in
+    let bw : w < 2 ^ 32 = known.ranges.word in
+    let bframe : frame < 2 ^ 64 = known.ranges.frame in
+    let wid : known.width.result ≡ w / 2 ^ 30 = known.width.is in
+    let wlt : known.width.result < 4 = omega only (bw, wid) in
+    let is_load = not (eqb (bit_and w 4194304) 0) in
+    let h22 : w / 2 ^ 22 % 2 ≡ cond is_load 1 0 = grind_qf only (bit22_eq w) in
+    let hbase : known.base.result ≡ w / 2 ^ 5 % 32 =
+      known.base.is ∙ mask_low (w / 2 ^ 5) 5 in
+    elim known.after-if-base-eq29.branch [
+      | inl way ↦
+          let h5 : w / 2 ^ 5 % 32 ≡ 29 = sym hbase ∙ way.if-base-eq29.is in
+          let hm = way.if-word-eq939524096.is in
+          let h24 = slice_from_mask w 1067453440 939524096 24 6 hm refl in
+          let h23 = slice_from_mask w 1067453440 939524096 23 1 hm refl in
+          let h21 = slice_from_mask w 1067453440 939524096 21 1 hm refl in
+          let h10 = slice_from_mask w 1067453440 939524096 10 2 hm refl in
+          let raw_eq : way.raw.result ≡ w / 2 ^ 12 % 512 =
+            way.raw.is ∙ mask_low (w / 2 ^ 12) 9 in
+          let raw_lo : 256 ≤ w / 2 ^ 12 % 512 = omega only (raw_eq, way.if-raw-lt256.is) in
+          let d_eq : known.after-if-base-eq29.depth ≡ 512 - w / 2 ^ 12 % 512 =
+            omega only (way.depth-is, way.wrapping_sub-depth.ensures.exact (omega only raw_eq), raw_eq) in
+          let dec : decode w
+                ≡ some (load_store (decode_atomic_size known.width.result) (cond is_load load_u store_m)
+                    (unscaled_off (sign_extend 9 64 (w / 2 ^ 12 % 512))) 29 (w % 32)) =
+            decode_fp_unscaled w is_load bw h24 h23 h22 h21 h10 h5
+            ∙ ap (λ sz. some (load_store (decode_atomic_size sz) (cond is_load load_u store_m)
+                  (unscaled_off (sign_extend 9 64 (w / 2 ^ 12 % 512))) 29 (w % 32))) (sym wid) in
+          (wlt, (unscaled_off (sign_extend 9 64 (w / 2 ^ 12 % 512)), 29, dec,
+            λ r _.
+              let ea : trunc 64 (r.x 29 % 2 ^ 64 + sign_extend 9 64 (w / 2 ^ 12 % 512))
+                    ≡ trunc 64 (r.x 29 % 2 ^ 64 + (2 ^ 64 - known.after-if-base-eq29.depth)) =
+                grind_qf only (raw_lo, d_eq) in
+              ap (λ a. (a, std_none)) ea))
+      | inr way ↦
+          let h5 : w / 2 ^ 5 % 32 ≡ 31 = sym hbase ∙ way.if-base-eq31.is in
+          let hm = way.if-word-eq956301312.is in
+          let h24 = slice_from_mask w 1065353216 956301312 24 6 hm refl in
+          let h23 = slice_from_mask w 1065353216 956301312 23 1 hm refl in
+          let imm_eq : bit_and (w / 2 ^ 10) 4095 ≡ w / 2 ^ 10 % 4096 = mask_low (w / 2 ^ 10) 12 in
+          let sz_eq : atomic_size_bytes (decode_atomic_size known.width.result) ≡ 2 ^ known.width.result =
+            size_bytes_pow known.width.result wlt in
+          let off_small : w / 2 ^ 10 % 4096 * 2 ^ known.width.result < 2 ^ 64 =
+            scaled_imm12_lt (w / 2 ^ 10 % 4096) known.width.result omega wlt in
+          let prod_eq : bit_and (w / 2 ^ 10) 4095 * 2 ^ known.width.result
+                ≡ w / 2 ^ 10 % 4096 * 2 ^ known.width.result =
+            ap (λ n. n * 2 ^ known.width.result) imm_eq in
+          let d_eq : known.after-if-base-eq29.depth
+                ≡ (frame + 2 ^ 64 - w / 2 ^ 10 % 4096 * 2 ^ known.width.result) % 2 ^ 64 =
+            let v = way.wrapping_sub-depth-then-word-eq956301312.ensures.value in
+            way.depth-is
+            ∙ omega only (v, prod_eq, off_small) in
+          let dec : decode w
+                ≡ some (load_store (decode_atomic_size known.width.result) (cond is_load load_u store_m)
+                    (unsigned_off (w / 2 ^ 10 % 4096)) 31 (w % 32)) =
+            decode_sp_unsigned w is_load bw h24 h23 h22 h5
+            ∙ ap (λ sz. some (load_store (decode_atomic_size sz) (cond is_load load_u store_m)
+                  (unsigned_off (w / 2 ^ 10 % 4096)) 31 (w % 32))) (sym wid) in
+          let bytes_eq : w / 2 ^ 10 % 4096 * atomic_size_bytes (decode_atomic_size known.width.result)
+                ≡ w / 2 ^ 10 % 4096 * 2 ^ known.width.result =
+            ap (λ b. w / 2 ^ 10 % 4096 * b) sz_eq in
+          (wlt, (unsigned_off (w / 2 ^ 10 % 4096), 31, dec,
+            λ r hsp.
+              let ea : trunc 64 (r.sp % 2 ^ 64 + w / 2 ^ 10 % 4096 * atomic_size_bytes (decode_atomic_size known.width.result))
+                    ≡ trunc 64 (r.x 29 % 2 ^ 64 + (2 ^ 64 - known.after-if-base-eq29.depth)) =
+                omega only (hsp, bytes_eq, d_eq, bframe, off_small) in
+              ap (λ a. (a, std_none)) ea))
+    ]

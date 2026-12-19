@@ -49,7 +49,7 @@ from RattleInstances.Thread use reserves
 from RattleLanguage.Bytes use Bytes, byte_number, digits, in_range, range, read_digits
 from RattleLanguage.MemoryOp use load, store
 from RattleLanguage.Options use any, bind
-from RattleLanguage.Target use apple_arm64
+from RattleArm64.Memory use apple_arm64
 from RattleLanguage.Value use
     Byte, Pointer, Provenance, Value, byte, no_provenance, ptr, uninit, unit
 from RattleMachine.Thread use Computation, at_node

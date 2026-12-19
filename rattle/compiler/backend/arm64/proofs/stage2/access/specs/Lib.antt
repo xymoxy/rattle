@@ -1,0 +1,35 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Specification of `promote.rt::access` against `RattleArm64.Decode` and `RattleArm64.Step`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleArm64.Decode use decode
+from RattleArm64.Step use Registers, addr_of_mode
+from RattleArm64.Syntax use
+    AddrMode, atomic_size_bytes, decode_atomic_size, load_store, load_u, store_m
+from RattleArm64.Words use trunc
+from RattleGenerated.Prelude use Bool, None, Option, Some, cond, ⊤, ◌≡◌
+from std.Option use none as std_none, some
+
+-- When `access(word, frame)` returns `Some((depth, is_load, width))`:
+-- 1. `width < 4` (access size is `2 ^ width` bytes: 1, 2, 4, or 8).
+-- 2. `RattleArm64.Decode.decode word` produces `load_store` with exact size, direction
+--    (`load_u` vs `store_m`), transfer register `rt = word % 32`, and addressing mode `mode` on `rn`.
+-- 3. In any frame where `sp = fp - frame (mod 2^64)`, `addr_of_mode` computes effective address
+--    `fp - depth (mod 2^64)` with no writeback.
+abbrev pub DecodesAsFrameAccess : (word frame depth : ℕ) (is_load : Bool) (width : ℕ) → Type 0
+DecodesAsFrameAccess word frame depth is_load width =
+    (width < 4)
+    × ((mode : AddrMode) × (rn : ℕ)
+      × (decode word
+          ≡ some (load_store (decode_atomic_size width) (cond is_load load_u store_m) mode rn (word % 32)))
+      × ((r : Registers)
+        → r.sp % 2 ^ 64 ≡ trunc 64 (r.x 29 % 2 ^ 64 + (2 ^ 64 - frame % 2 ^ 64))
+        → addr_of_mode (atomic_size_bytes (decode_atomic_size width)) mode r rn
+          ≡ (trunc 64 (r.x 29 % 2 ^ 64 + (2 ^ 64 - depth)), std_none)))
+
+abbrev pub AccessMatches : (word frame : ℕ) → Option (ℕ × Bool × ℕ) → Type 0
+AccessMatches _ _ None = ⊤
+AccessMatches word frame (Some (depth, is_load, width)) =
+    DecodesAsFrameAccess word frame depth is_load width
