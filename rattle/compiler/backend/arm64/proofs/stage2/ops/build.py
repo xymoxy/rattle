@@ -94,10 +94,12 @@ CONTRACTS = {
     "extend_int": "    requires { rd < 32 × rn < 32 }\n    ensures { specs.EmitsWords b.old b.new (specs.extend_words rd rn ity) }",
     "emit_binary_int": "    requires { specs.handled_binary op ity ≡ true × bufs.PatchesInBounds b.old }\n    ensures { specs.EmitsBinaryInt b.old b.new op ity }",
     "emit_unary_int": "    requires { specs.handled_unary op ity ≡ true × bufs.PatchesInBounds b.old }\n    ensures { specs.EmitsUnaryInt b.old b.new op ity }",
+    "emit_unary_float": "    requires { specs.handled_unary_float op ≡ true × bufs.PatchesInBounds b.old }\n    ensures { specs.EmitsUnaryFloat b.old b.new op fmt }",
+    "emit_binary_float": "    requires { specs.handled_binary_float op ≡ true × bufs.PatchesInBounds b.old }\n    ensures { specs.EmitsBinaryFloat b.old b.new op fmt }",
 }
 
 
-BARE = ["emit_saturating_sdiv"]
+BARE = ["emit_saturating_sdiv", "emit_float_remainder"]
 
 
 def ops_source(arm64_src, mir_src):

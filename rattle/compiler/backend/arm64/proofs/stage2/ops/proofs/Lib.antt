@@ -6,6 +6,7 @@
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
 pub mod Binary
+pub mod Floats
 pub mod Unary
 
 from Prim.Native.Nat use suc, zero
@@ -18,12 +19,16 @@ from Rattle.arm64_buf.specs use EmitsLoadImm, PatchesInBounds, imm_words
 from Rattle.arm64_buf.types use CodeBuf
 from Rattle.arm64_encoders.specs.Words use w_lsr_imm, w_rbit
 from Rattle.arm64_ops.specs use
-    EmitsBinaryInt, EmitsUnaryInt, binary_int_words, handled_binary, bits_spec, mask_words, handled_unary, is_signed_spec, small_int, unary_int_words
+    EmitsBinaryFloat, EmitsBinaryInt, EmitsUnaryFloat, EmitsUnaryInt,
+    binary_float_words, binary_int_words, bits_spec, handled_binary, handled_binary_float,
+    handled_unary, handled_unary_float, is_signed_spec, mask_words, small_int,
+    unary_float_words, unary_int_words
 from Rattle.arm64_ops.specs.BinaryBridge use binary_int_correct
 from Rattle.arm64_ops.specs.Bridge use unary_int_correct
+from Rattle.arm64_ops.specs.FloatBridge use binary_float_correct, unary_float_correct
 from Rattle.arm64_ops.specs.Window use EmitsWords, emits_window
 from Rattle.arm64_ops.specs.Meaning use int_ty_of
-from Rattle.arm64_ops.types use BinaryOp, IntTy, Mode, UnaryOp
+from Rattle.arm64_ops.types use BinaryOp, Format, IntTy, Mode, UnaryOp
 from RattleLanguage.Value use is_signed, width
 from std.Bool use false≢true
 from std.Path use ap, subst, sym, ◌∙◌
@@ -63,6 +68,21 @@ bits_ge8 IntTy.I128 = omega
 
 pub wsub_eq : (r bres s k : ℕ) → (k ≤ bres → r ≡ bres - k) → bres ≡ s → 8 ≤ s → k ≤ 8 → r ≡ s - k
 wsub_eq r bres s k h hb hs hk = omega only (h (omega only (hb, hs, hk)), hb)
+
+wshl_eq_aux : (ity : IntTy) (r bres : ℕ) → r ≡ (1 * 2 ^ (bres % 64)) % 2 ^ 64 → bres ≡ bits_spec ity → bits_spec ity < 64 → r ≡ 2 ^ bits_spec ity
+wshl_eq_aux IntTy.U8 r bres hr hb _ = subst (λ n. r ≡ (1 * 2 ^ (n % 64)) % 2 ^ 64) hb hr ∙ refl
+wshl_eq_aux IntTy.I8 r bres hr hb _ = subst (λ n. r ≡ (1 * 2 ^ (n % 64)) % 2 ^ 64) hb hr ∙ refl
+wshl_eq_aux IntTy.U16 r bres hr hb _ = subst (λ n. r ≡ (1 * 2 ^ (n % 64)) % 2 ^ 64) hb hr ∙ refl
+wshl_eq_aux IntTy.I16 r bres hr hb _ = subst (λ n. r ≡ (1 * 2 ^ (n % 64)) % 2 ^ 64) hb hr ∙ refl
+wshl_eq_aux IntTy.U32 r bres hr hb _ = subst (λ n. r ≡ (1 * 2 ^ (n % 64)) % 2 ^ 64) hb hr ∙ refl
+wshl_eq_aux IntTy.I32 r bres hr hb _ = subst (λ n. r ≡ (1 * 2 ^ (n % 64)) % 2 ^ 64) hb hr ∙ refl
+wshl_eq_aux IntTy.U64 _ _ _ _ hlt = absurd (omega only hlt)
+wshl_eq_aux IntTy.I64 _ _ _ _ hlt = absurd (omega only hlt)
+wshl_eq_aux IntTy.U128 _ _ _ _ hlt = absurd (omega only hlt)
+wshl_eq_aux IntTy.I128 _ _ _ _ hlt = absurd (omega only hlt)
+
+pub wshl_eq : (r bres : ℕ) (ity : IntTy) → r ≡ (1 * 2 ^ (bres % 64)) % 2 ^ 64 → bres ≡ bits_spec ity → bits_spec ity < 64 → r ≡ 2 ^ bits_spec ity
+wshl_eq r bres ity hr hb hlt = wshl_eq_aux ity r bres hr hb hlt
 
 pub mode_cases : (m : Mode) → (m ≡ Mode.Strict) ⊎ ((m ≡ Mode.Wrapping) ⊎ ((m ≡ Mode.Saturating) ⊎ (m ≡ Mode.AnyNan)))
 mode_cases Mode.Strict = inl refl
@@ -113,6 +133,20 @@ pub unary_done : (old new : CodeBuf) (op : UnaryOp) (ity : IntTy)
     → EmitsUnaryInt old new op ity
 unary_done old new op ity h hpib e =
     (unary_int_words op ity, emits_window old new (unary_int_words op ity) hpib e, unary_int_correct op ity h)
+
+pub unary_float_done : (old new : CodeBuf) (op : UnaryOp) (fmt : Format)
+    → handled_unary_float op ≡ true → PatchesInBounds old
+    → EmitsWords old new (unary_float_words op fmt)
+    → EmitsUnaryFloat old new op fmt
+unary_float_done old new op fmt h hpib e =
+    (unary_float_words op fmt, emits_window old new (unary_float_words op fmt) hpib e, unary_float_correct op fmt h)
+
+pub binary_float_done : (old new : CodeBuf) (op : BinaryOp) (fmt : Format)
+    → handled_binary_float op ≡ true → PatchesInBounds old
+    → EmitsWords old new (binary_float_words op fmt)
+    → EmitsBinaryFloat old new op fmt
+binary_float_done old new op fmt h hpib e =
+    (binary_float_words op fmt, emits_window old new (binary_float_words op fmt) hpib e, binary_float_correct op fmt h)
 
 mod _ where
   from Rattle.arm64_ops.crate.needs use extend_int-returns-goal, mask_int-returns-goal

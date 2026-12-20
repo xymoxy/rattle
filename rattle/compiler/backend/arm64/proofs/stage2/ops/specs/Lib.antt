@@ -6,22 +6,25 @@
 pub mod Meaning
 pub mod Bridge
 pub mod BinaryBridge
+pub mod FloatBridge
 pub mod Caller
 pub mod Window
 
-from Arm64Ops.Results use CorrectUnary
+from Arm64Ops.FloatValues use CorrectFloat, CorrectFloatTest, CorrectFloatUnary, CorrectIsNan
+from Arm64Ops.Results use CorrectUnary, CorrectUnaryVec
 from Arm64Ops.Spec use Correct
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 from Rattle.arm64_buf.types use CodeBuf
 -- BEGIN GENERATED imports
-from Rattle.arm64_encoders.specs.Words use w_add_reg, w_adds_reg, w_and_reg, w_asrv, w_clz, w_cmp_imm, w_cmp_reg, w_csel, w_cset, w_eor_reg, w_lslv, w_lsr_imm, w_lsrv, w_mov_reg, w_movz, w_mul, w_mvn_reg, w_neg_reg, w_orr_reg, w_rbit, w_rev16, w_rev32, w_rev64, w_rorv, w_rorv32, w_sub_reg, w_subs_reg, w_sxt, w_umulh, w_uxt
+from Rattle.arm64_encoders.specs.Words use w_add_reg, w_adds_reg, w_addv_8b, w_and_reg, w_asrv, w_clz, w_cmp_imm, w_cmp_reg, w_cnt_8b, w_csel, w_cset, w_eor_reg, w_fmov_from_gpr, w_lslv, w_lsr_imm, w_lsrv, w_mov_reg, w_movz, w_mul, w_mvn_reg, w_neg_reg, w_orr_reg, w_rbit, w_rev16, w_rev32, w_rev64, w_rorv, w_rorv32, w_sub_reg, w_subs_reg, w_sxt, w_umov_b0, w_umulh, w_uxt
 from Rattle.arm64_buf.specs use imm_words
 from Rattle.arm64_encoders.types use Cond
 -- END GENERATED imports
+from Rattle.arm64_encoders.specs.Words use w_fabs, w_fadd, w_fcmp, w_fdiv, w_fmax, w_fmin, w_fmov_from_gpr, w_fmov_to_gpr, w_fmul, w_fneg, w_frinta, w_frintm, w_frintn, w_frintp, w_frintz, w_fsqrt, w_fsub
 from Rattle.arm64_encoders.types use Width
-from Rattle.arm64_ops.specs.Meaning use binary_op_of, int_ty_of, unary_op_of
+from Rattle.arm64_ops.specs.Meaning use binary_op_of, format_of, int_ty_of, unary_op_of
 pub from Rattle.arm64_ops.specs.Window use EmitsWindow, EmitsWords
-from Rattle.arm64_ops.types use BinaryOp, IntTy, Mode, UnaryOp
+from Rattle.arm64_ops.types use BinaryOp, Format, IntTy, Mode, Rounding, UnaryOp
 from RattleLanguage.Operators use unary_value
 from RattleLanguage.Value use int
 from native.Bool use eqb, ltb
@@ -140,8 +143,8 @@ abbrev pub handled_unary : UnaryOp → IntTy → Bool
 handled_unary UnaryOp.Neg ity = small_int ity
 handled_unary UnaryOp.Not ity = small_int ity
 handled_unary UnaryOp.LeadingZeros ity = small_int ity && eqb (bits_spec ity) 64
-handled_unary UnaryOp.TrailingZeros ity = false
-handled_unary UnaryOp.CountOnes ity = false
+handled_unary UnaryOp.TrailingZeros ity = small_int ity
+handled_unary UnaryOp.CountOnes ity = small_int ity
 handled_unary UnaryOp.SwapBytes ity = small_int ity
 handled_unary UnaryOp.ReverseBits ity = small_int ity
 handled_unary UnaryOp.IsNan ity = false
@@ -154,6 +157,8 @@ abbrev pub unary_int_words : UnaryOp → IntTy → List ℕ
 unary_int_words UnaryOp.Neg ity = ([ w_neg_reg 0 0 ] ++ mask_words 0 0 ity)
 unary_int_words UnaryOp.Not ity = ([ w_mvn_reg 0 0 ] ++ mask_words 0 0 ity)
 unary_int_words UnaryOp.LeadingZeros ity = (mask_words 0 0 ity ++ cond (ltb (bits_spec ity) 64) ([]) ([ w_clz 0 0 ]))
+unary_int_words UnaryOp.TrailingZeros ity = (((mask_words 0 0 ity ++ cond (ltb (bits_spec ity) 64) ((imm_words 9 (2 ^ (bits_spec ity)) ++ [ w_orr_reg 0 0 9 ])) ([])) ++ [ w_rbit 0 0 ]) ++ [ w_clz 0 0 ])
+unary_int_words UnaryOp.CountOnes ity = ((((mask_words 0 0 ity ++ [ w_fmov_from_gpr true 0 0 ]) ++ [ w_cnt_8b 0 0 ]) ++ [ w_addv_8b 0 0 ]) ++ [ w_umov_b0 0 0 ])
 unary_int_words UnaryOp.SwapBytes ity = cond (eqb (bits_spec ity) 8) ([ w_uxt Width.B8 0 0 ]) (cond (eqb (bits_spec ity) 16) (([ w_rev16 0 0 ] ++ [ w_uxt Width.B16 0 0 ])) (cond (eqb (bits_spec ity) 32) (([ w_rev32 0 0 ] ++ [ w_uxt Width.B32 0 0 ])) ([ w_rev64 0 0 ])))
 unary_int_words UnaryOp.ReverseBits ity = ((mask_words 0 0 ity ++ [ w_rbit 0 0 ]) ++ cond (ltb (bits_spec ity) 64) ([ w_lsr_imm 0 0 (64 - (bits_spec ity)) ]) ([]))
 unary_int_words _ _ = []
@@ -162,6 +167,8 @@ unary_int_words _ _ = []
 
 -- What the language says of the words: the result in X0, from the operand in X0.
 abbrev pub UnaryIntCorrect : UnaryOp → IntTy → List ℕ → Type 0
+UnaryIntCorrect UnaryOp.CountOnes ity ws =
+    CorrectUnaryVec (λ ty a. unary_value (unary_op_of UnaryOp.CountOnes) (int ty a)) (int_ty_of ity) ws
 UnaryIntCorrect op ity ws =
     CorrectUnary (λ ty a. unary_value (unary_op_of op) (int ty a)) (int_ty_of ity) ws
 
@@ -266,3 +273,140 @@ BinaryIntCorrect op ity ws = Correct (binary_op_of op) (int_ty_of ity) (int_ty_o
 abbrev pub EmitsBinaryInt : CodeBuf → CodeBuf → BinaryOp → IntTy → Type 0
 EmitsBinaryInt old new op ity =
     (ws : List ℕ) × EmitsWindow old new ws × BinaryIntCorrect op ity ws
+
+-- ---- Floating-point operations: `emit_unary_float` and `emit_binary_float`
+
+abbrev pub is_double_spec : Format → Bool
+is_double_spec Format.Binary32 = false
+is_double_spec Format.Binary64 = true
+
+abbrev pub handled_unary_float : UnaryOp → Bool
+handled_unary_float UnaryOp.Neg = true
+handled_unary_float (UnaryOp.Abs Mode.Strict) = true
+handled_unary_float (UnaryOp.Sqrt Mode.Strict) = true
+handled_unary_float (UnaryOp.ToWhole Mode.Strict _) = true
+handled_unary_float UnaryOp.IsNan = true
+handled_unary_float UnaryOp.Canonical = true
+handled_unary_float _ = false
+
+abbrev pub unary_float_words : UnaryOp → Format → List ℕ
+unary_float_words UnaryOp.Neg fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fneg d 0 0, w_fmov_to_gpr d 0 0 ]
+unary_float_words (UnaryOp.Abs Mode.Strict) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fabs d 0 0, w_fmov_to_gpr d 0 0 ]
+unary_float_words (UnaryOp.Sqrt Mode.Strict) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fsqrt d 0 0, w_fmov_to_gpr d 0 0 ]
+unary_float_words (UnaryOp.ToWhole Mode.Strict Rounding.TowardZero) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_frintz d 0 0, w_fmov_to_gpr d 0 0 ]
+unary_float_words (UnaryOp.ToWhole Mode.Strict Rounding.TowardNegative) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_frintm d 0 0, w_fmov_to_gpr d 0 0 ]
+unary_float_words (UnaryOp.ToWhole Mode.Strict Rounding.TowardPositive) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_frintp d 0 0, w_fmov_to_gpr d 0 0 ]
+unary_float_words (UnaryOp.ToWhole Mode.Strict Rounding.TiesAway) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_frinta d 0 0, w_fmov_to_gpr d 0 0 ]
+unary_float_words (UnaryOp.ToWhole Mode.Strict Rounding.TiesEven) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_frintn d 0 0, w_fmov_to_gpr d 0 0 ]
+unary_float_words UnaryOp.IsNan fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fcmp d 0 0, w_cset 0 Cond.Vs ]
+unary_float_words UnaryOp.Canonical fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fcmp d 0 0, cond d (w_movz 9 0x7ff8 3) (w_movz 9 0x7fc0 1), w_csel 0 0 9 Cond.Vc ]
+unary_float_words _ _ = []
+
+abbrev pub UnaryFloatCorrect : UnaryOp → Format → List ℕ → Type 0
+UnaryFloatCorrect UnaryOp.IsNan fmt ws = CorrectIsNan (format_of fmt) ws
+UnaryFloatCorrect op fmt ws = CorrectFloatUnary (unary_op_of op) (format_of fmt) ws
+
+abbrev pub EmitsUnaryFloat : CodeBuf → CodeBuf → UnaryOp → Format → Type 0
+EmitsUnaryFloat old new op fmt =
+    (ws : List ℕ) × EmitsWindow old new ws × UnaryFloatCorrect op fmt ws
+
+abbrev pub handled_binary_float : BinaryOp → Bool
+handled_binary_float (BinaryOp.Add Mode.Strict) = true
+handled_binary_float (BinaryOp.Sub Mode.Strict) = true
+handled_binary_float (BinaryOp.Mul Mode.Strict) = true
+handled_binary_float (BinaryOp.Div Mode.Strict) = true
+handled_binary_float (BinaryOp.Min Mode.Strict) = true
+handled_binary_float (BinaryOp.Max Mode.Strict) = true
+handled_binary_float (BinaryOp.Minimum Mode.Strict) = true
+handled_binary_float (BinaryOp.Maximum Mode.Strict) = true
+handled_binary_float BinaryOp.Eq = true
+handled_binary_float BinaryOp.Ne = true
+handled_binary_float BinaryOp.Lt = true
+handled_binary_float BinaryOp.Le = true
+handled_binary_float BinaryOp.Gt = true
+handled_binary_float BinaryOp.Ge = true
+handled_binary_float BinaryOp.CopySign = true
+handled_binary_float _ = false
+
+abbrev pub binary_float_words : BinaryOp → Format → List ℕ
+binary_float_words BinaryOp.CopySign fmt =
+    let d = is_double_spec fmt in
+    (imm_words 9 (cond d 0x7fffffffffffffff 0x7fffffff)
+      ++ imm_words 10 (cond d 0x8000000000000000 0x80000000))
+    ++ [ w_and_reg 0 0 9, w_and_reg 1 1 10, w_orr_reg 0 0 1 ]
+binary_float_words (BinaryOp.Add Mode.Strict) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fadd d 0 0 1, w_fmov_to_gpr d 0 0 ]
+binary_float_words (BinaryOp.Sub Mode.Strict) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fsub d 0 0 1, w_fmov_to_gpr d 0 0 ]
+binary_float_words (BinaryOp.Mul Mode.Strict) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fmul d 0 0 1, w_fmov_to_gpr d 0 0 ]
+binary_float_words (BinaryOp.Div Mode.Strict) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fdiv d 0 0 1, w_fmov_to_gpr d 0 0 ]
+binary_float_words (BinaryOp.Min Mode.Strict) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fcmp d 0 1, w_csel 0 1 0 Cond.Gt, w_fcmp d 0 0, w_csel 0 1 0 Cond.Vs ]
+binary_float_words (BinaryOp.Max Mode.Strict) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fcmp d 0 1, w_csel 0 1 0 Cond.Mi, w_fcmp d 0 0, w_csel 0 1 0 Cond.Vs ]
+binary_float_words (BinaryOp.Minimum Mode.Strict) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fmin d 0 0 1, w_fmov_to_gpr d 0 0 ]
+binary_float_words (BinaryOp.Maximum Mode.Strict) fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fmax d 0 0 1, w_fmov_to_gpr d 0 0 ]
+binary_float_words BinaryOp.Eq fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fcmp d 0 1, w_cset 0 Cond.Eq ]
+binary_float_words BinaryOp.Ne fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fcmp d 0 1, w_cset 0 Cond.Ne ]
+binary_float_words BinaryOp.Lt fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fcmp d 0 1, w_cset 0 Cond.Mi ]
+binary_float_words BinaryOp.Le fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fcmp d 0 1, w_cset 0 Cond.Ls ]
+binary_float_words BinaryOp.Gt fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fcmp d 0 1, w_cset 0 Cond.Gt ]
+binary_float_words BinaryOp.Ge fmt =
+    let d = is_double_spec fmt in
+    [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fcmp d 0 1, w_cset 0 Cond.Ge ]
+binary_float_words _ _ = []
+
+abbrev pub BinaryFloatCorrect : BinaryOp → Format → List ℕ → Type 0
+BinaryFloatCorrect BinaryOp.Eq fmt ws = CorrectFloatTest (binary_op_of BinaryOp.Eq) (format_of fmt) ws
+BinaryFloatCorrect BinaryOp.Ne fmt ws = CorrectFloatTest (binary_op_of BinaryOp.Ne) (format_of fmt) ws
+BinaryFloatCorrect BinaryOp.Lt fmt ws = CorrectFloatTest (binary_op_of BinaryOp.Lt) (format_of fmt) ws
+BinaryFloatCorrect BinaryOp.Le fmt ws = CorrectFloatTest (binary_op_of BinaryOp.Le) (format_of fmt) ws
+BinaryFloatCorrect BinaryOp.Gt fmt ws = CorrectFloatTest (binary_op_of BinaryOp.Gt) (format_of fmt) ws
+BinaryFloatCorrect BinaryOp.Ge fmt ws = CorrectFloatTest (binary_op_of BinaryOp.Ge) (format_of fmt) ws
+BinaryFloatCorrect op fmt ws = CorrectFloat (binary_op_of op) (format_of fmt) ws
+
+abbrev pub EmitsBinaryFloat : CodeBuf → CodeBuf → BinaryOp → Format → Type 0
+EmitsBinaryFloat old new op fmt =
+    (ws : List ℕ) × EmitsWindow old new ws × BinaryFloatCorrect op fmt ws

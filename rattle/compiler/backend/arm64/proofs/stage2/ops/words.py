@@ -239,6 +239,112 @@ enc("fmov_from_gpr", [("is_double", "bool"), ("fd", "reg"), ("rn", "reg")],
       ]""")
 
 
+# ---- Phase 3: floating-point encoders (`emit_unary_float`, `emit_binary_float`)
+enc("fmov_to_gpr", [("is_double", "bool"), ("rd", "reg"), ("fn_reg", "reg")],
+    "cond is_double (0x9e660000 + fn_reg * 32 + rd) (0x1e260000 + fn_reg * 32 + rd)",
+    proof="""
+      let (hrd, hfn) = known.requires in
+      elim known.if-is_double.branch [
+        | inl wt ↦
+            let hpack : bit_or 0x9e660000 wt.rd_rn.result ≡ 0x9e660000 + known.args.fn_reg * 32 + known.args.rd =
+              ap (bit_or 0x9e660000) wt.rd_rn.ensures.value
+              ∙ bit_or_aligned 0x9e660000 (known.args.fn_reg * 32 + known.args.rd) 10 omega (omega only (hrd, hfn))
+              ∙ omega in
+            subst (λ d. known.if-is_double.value ≡ cond d (0x9e660000 + known.args.fn_reg * 32 + known.args.rd) (0x1e260000 + known.args.fn_reg * 32 + known.args.rd))
+              (sym wt.if-is_double.is) (wt.value-is ∙ hpack)
+        | inr wf ↦
+            let hpack : bit_or 0x1e260000 wf.rd_rn-else-is_double.result ≡ 0x1e260000 + known.args.fn_reg * 32 + known.args.rd =
+              ap (bit_or 0x1e260000) wf.rd_rn-else-is_double.ensures.value
+              ∙ bit_or_aligned 0x1e260000 (known.args.fn_reg * 32 + known.args.rd) 10 omega (omega only (hrd, hfn))
+              ∙ omega in
+            subst (λ d. known.if-is_double.value ≡ cond d (0x9e660000 + known.args.fn_reg * 32 + known.args.rd) (0x1e260000 + known.args.fn_reg * 32 + known.args.rd))
+              (sym wf.if-is_double.is) (wf.value-is ∙ hpack)
+      ]""")
+
+enc("ftype", [("is_double", "bool")], "cond is_double 0x00400000 0",
+    proof="""
+      elim known.if-is_double.branch [
+        | inl wt ↦ subst (λ d. known.if-is_double.value ≡ cond d 0x00400000 0) (sym wt.if-is_double.is) wt.value-is
+        | inr wf ↦ subst (λ d. known.if-is_double.value ≡ cond d 0x00400000 0) (sym wf.if-is_double.is) wf.value-is
+      ]""")
+
+def fp_rrr(name, const, new=True):
+    enc(name, [("d", "bool"), ("fd", "reg"), ("fn_r", "reg"), ("fm", "reg")],
+        f"0x{const:08x} + cond d 0x00400000 0 + fm * 65536 + fn_r * 32 + fd", new=new,
+        proof=f"""
+      let (hfd, hfn, hfm) = known.requires in
+      let hft = known.ftype.ensures.value in
+      elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x{const:08x} known.ftype.result) known.rd_rn_rm.result ≡ 0x{const:08x} + cond db 0x00400000 0 + known.args.fm * 65536 + known.args.fn_r * 32 + known.args.fd) [
+        | true ↦ λ _ hf.
+            ap (λ t. bit_or t known.rd_rn_rm.result) (ap (bit_or 0x{const:08x}) hf ∙ bit_or_window_add 0x{const:08x} 1 22 1 refl omega)
+            ∙ ap (bit_or (0x{const:08x} + 0x00400000)) known.rd_rn_rm.ensures.value
+            ∙ bit_or_op_rd_rn_rm (0x{const:08x} + 0x00400000) known.args.fd known.args.fn_r known.args.fm refl refl hfd hfn hfm
+        | false ↦ λ _ hf.
+            ap (λ t. bit_or t known.rd_rn_rm.result) (ap (bit_or 0x{const:08x}) hf ∙ bit_or_aligned 0x{const:08x} 0 0 omega omega ∙ omega)
+            ∙ ap (bit_or 0x{const:08x}) known.rd_rn_rm.ensures.value
+            ∙ bit_or_op_rd_rn_rm 0x{const:08x} known.args.fd known.args.fn_r known.args.fm refl refl hfd hfn hfm
+      ] refl hft""")
+
+def fp_rr(name, const, new=True):
+    enc(name, [("d", "bool"), ("fd", "reg"), ("fn_r", "reg")],
+        f"0x{const:08x} + cond d 0x00400000 0 + fn_r * 32 + fd", new=new,
+        proof=f"""
+      let (hfd, hfn) = known.requires in
+      let hft = known.ftype.ensures.value in
+      elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x{const:08x} known.ftype.result) known.rd_rn.result ≡ 0x{const:08x} + cond db 0x00400000 0 + known.args.fn_r * 32 + known.args.fd) [
+        | true ↦ λ _ hf.
+            ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x{const:08x}) hf ∙ bit_or_window_add 0x{const:08x} 1 22 1 refl omega)
+            ∙ ap (bit_or (0x{const:08x} + 0x00400000)) known.rd_rn.ensures.value
+            ∙ bit_or_aligned (0x{const:08x} + 0x00400000) (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+            ∙ omega
+        | false ↦ λ _ hf.
+            ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x{const:08x}) hf ∙ bit_or_aligned 0x{const:08x} 0 0 omega omega ∙ omega)
+            ∙ ap (bit_or 0x{const:08x}) known.rd_rn.ensures.value
+            ∙ bit_or_aligned 0x{const:08x} (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+            ∙ omega
+      ] refl hft""")
+
+fp_rrr("fadd", 0x1E202800, new=False)
+fp_rrr("fsub", 0x1E203800)
+fp_rrr("fmul", 0x1E200800, new=False)
+fp_rrr("fdiv", 0x1E201800)
+fp_rrr("fmin", 0x1E205800)
+fp_rrr("fmax", 0x1E204800)
+fp_rr("fsqrt", 0x1E21C000)
+fp_rr("fabs", 0x1E20C000)
+fp_rr("fneg", 0x1E214000)
+fp_rr("frintz", 0x1E25C000)
+fp_rr("frintm", 0x1E254000)
+fp_rr("frintp", 0x1E24C000)
+fp_rr("frinta", 0x1E264000)
+fp_rr("frintn", 0x1E244000)
+
+enc("fcmp", [("d", "bool"), ("fn_r", "reg"), ("fm", "reg")],
+    "0x1e202000 + cond d 0x00400000 0 + fm * 65536 + fn_r * 32", new=True,
+    proof="""
+      let (hfn, hfm) = known.requires in
+      let hft = known.ftype.ensures.value in
+      let h1 : ((bit_and known.args.fm 31) * 65536) % 2 ^ 32 ≡ known.args.fm * 65536 =
+        ap (λ x. (x * 65536) % 2 ^ 32) (bit_and_lt known.args.fm 5 hfm) ∙ mod32_id _ (omega only hfm) in
+      let h2 : ((bit_and known.args.fn_r 31) * 32) % 2 ^ 32 ≡ known.args.fn_r * 32 =
+        ap (λ x. (x * 32) % 2 ^ 32) (bit_and_lt known.args.fn_r 5 hfn) ∙ mod32_id _ (omega only hfn) in
+      elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or (bit_or 0x1e202000 known.ftype.result) (((bit_and known.args.fm 31) * 65536) % 2 ^ 32)) (((bit_and known.args.fn_r 31) * 32) % 2 ^ 32) ≡ 0x1e202000 + cond db 0x00400000 0 + known.args.fm * 65536 + known.args.fn_r * 32) [
+        | true ↦ λ _ hf.
+            ap (λ t. bit_or (bit_or t (((bit_and known.args.fm 31) * 65536) % 2 ^ 32)) (((bit_and known.args.fn_r 31) * 32) % 2 ^ 32)) (ap (bit_or 0x1e202000) hf ∙ bit_or_window_add 0x1e202000 1 22 1 refl omega)
+            ∙ ap (λ x. bit_or (bit_or (0x1e202000 + 0x00400000) x) (((bit_and known.args.fn_r 31) * 32) % 2 ^ 32)) h1
+            ∙ ap (λ y. bit_or (bit_or (0x1e202000 + 0x00400000) (known.args.fm * 65536)) y) h2
+            ∙ ap (λ t. bit_or t (known.args.fn_r * 32)) (bit_or_window_add (0x1e202000 + 0x00400000) known.args.fm 16 5 refl hfm)
+            ∙ bit_or_aligned (0x1e202000 + 0x00400000 + known.args.fm * 65536) (known.args.fn_r * 32) 10 omega (omega only hfn)
+            ∙ omega
+        | false ↦ λ _ hf.
+            ap (λ t. bit_or (bit_or t (((bit_and known.args.fm 31) * 65536) % 2 ^ 32)) (((bit_and known.args.fn_r 31) * 32) % 2 ^ 32)) (ap (bit_or 0x1e202000) hf ∙ bit_or_aligned 0x1e202000 0 0 omega omega ∙ omega)
+            ∙ ap (λ x. bit_or (bit_or 0x1e202000 x) (((bit_and known.args.fn_r 31) * 32) % 2 ^ 32)) h1
+            ∙ ap (λ y. bit_or (bit_or 0x1e202000 (known.args.fm * 65536)) y) h2
+            ∙ ap (λ t. bit_or t (known.args.fn_r * 32)) (bit_or_window_add 0x1e202000 known.args.fm 16 5 refl hfm)
+            ∙ bit_or_aligned (0x1e202000 + known.args.fm * 65536) (known.args.fn_r * 32) 10 omega (omega only hfn)
+            ∙ omega
+      ] refl hft""")
+
 HELPERS = ["cond_code_lt", "mod32_id", "bit_and_window_zero", "bit_or_window_add", "bit_or_op_rd_rn_rm", "pack_mov_wide", "pack_bfm"]
 
 
@@ -325,7 +431,7 @@ def proofs_text(lib_text):
         "from RattleGenerated.Prelude use ThisTarget",
         "from std.Logic use inl, inr",
         "from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌",
-        "from std.Bool use cond",
+        "from std.Bool use cond, false, true",
         "",
         "mod Words ⦃this_target : ThisTarget⦄ where",
         "",

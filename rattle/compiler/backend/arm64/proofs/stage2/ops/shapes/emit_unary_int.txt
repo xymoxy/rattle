@@ -1,11 +1,11 @@
 error: `emit_unary_int` has goals that its tactic doesn't prove
-   --> /private/tmp/claude-501/s/618131545352/scratchpad/cache-ops/gen/ops.rt:572:1
+   --> /tmp/arm64-cache-merged/gen/ops.rt:631:1
     |
-572 | fn emit_unary_int(b: &mut CodeBuf, op: UnaryOp, ity: IntTy)
+631 | fn emit_unary_int(b: &mut CodeBuf, op: UnaryOp, ity: IntTy)
     | ^
       this-call : ThisCall
       args : { b : MutValue CodeBuf-Value; op : UnaryOp-Value; ity : IntTy-Value; }
-      requires : ⟦specs.handled_unary op ≡ true × specs.small_int ity ≡ true × bufs.PatchesInBounds b.old⟧ where b = args.b, op = args.op, ity = args.ity
+      requires : ⟦specs.handled_unary op ity ≡ true × bufs.PatchesInBounds b.old⟧ where b = args.b, op = args.op, ity = args.ity
       target : Target
       target-width : address_space target ≡ 2 ^ usize_bits
       wide_words : { pointer_size : target.pointer_size ≡ bits64; address_space : address_space target ≡ 2 ^ 64; }
@@ -171,7 +171,7 @@ error: `emit_unary_int` has goals that its tactic doesn't prove
       borrow-mask_int-in-CountOnes : { new : CodeBuf-Value; }
       mask_int-in-CountOnes : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.mask_words rd rn ity)⟧ where b = { old = args.b.old; new = borrow-mask_int-in-CountOnes.new; }, rd = 0, rn = 0, ity = args.ity; }; }
       ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
-      fmov_from_gpr : { result : ℕ; ensures : { value : ⟦specs.DecodesFmovFromGpr is_double fd rn result⟧ where is_double = true, fd = 0, rn = 0, result = fmov_from_gpr.result; }; range : fmov_from_gpr.result < (2 ^ 32); }
+      fmov_from_gpr : { result : ℕ; ensures : ⟦value : specs.DecodesFmovFromGpr is_double fd rn result; word : result ≡ words.w_fmov_from_gpr is_double fd rn⟧ where is_double = true, fd = 0, rn = 0, result = fmov_from_gpr.result; range : fmov_from_gpr.result < (2 ^ 32); }
       borrow-emit-in-CountOnes : { new : CodeBuf-Value; }
       emit-in-CountOnes : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-mask_int-in-CountOnes.new; new = borrow-emit-in-CountOnes.new; }, insn = fmov_from_gpr.result; }; }
       ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
@@ -369,7 +369,7 @@ error: `emit_unary_int` has goals that its tactic doesn't prove
         borrow-mask_int-in-CountOnes : { new : CodeBuf-Value; }
         mask_int-in-CountOnes : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.mask_words rd rn ity)⟧ where b = { old = args.b.old; new = borrow-mask_int-in-CountOnes.new; }, rd = 0, rn = 0, ity = args.ity; }; }
         ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
-        fmov_from_gpr : { result : ℕ; ensures : { value : ⟦specs.DecodesFmovFromGpr is_double fd rn result⟧ where is_double = true, fd = 0, rn = 0, result = fmov_from_gpr.result; }; range : fmov_from_gpr.result < (2 ^ 32); }
+        fmov_from_gpr : { result : ℕ; ensures : ⟦value : specs.DecodesFmovFromGpr is_double fd rn result; word : result ≡ words.w_fmov_from_gpr is_double fd rn⟧ where is_double = true, fd = 0, rn = 0, result = fmov_from_gpr.result; range : fmov_from_gpr.result < (2 ^ 32); }
         borrow-emit-in-CountOnes : { new : CodeBuf-Value; }
         emit-in-CountOnes : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-mask_int-in-CountOnes.new; new = borrow-emit-in-CountOnes.new; }, insn = fmov_from_gpr.result; }; }
         ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
@@ -434,3 +434,15 @@ error: `emit_unary_int` has goals that its tactic doesn't prove
         in_default-op : { is : { is : args.op ≡ UnaryOp-make-IsNan; } ⊎ ({ is : args.op ≡ UnaryOp-make-Canonical; } ⊎ ({ field-0 : Mode-Value; is : args.op ≡ UnaryOp-make-Sqrt field-0; } ⊎ { field-0 : Mode-Value; field-1 : Rounding-Value; is : args.op ≡ UnaryOp-make-ToWhole field-0 field-1; })); }
         end-b : args.b.new ≡ args.b.old
       }
+    goal returns, line 719 : ⟦specs.EmitsUnaryInt b.old b.new op ity⟧ where b = args.b, op = args.op, ity = args.ity
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.arm64_ops.crate.needs use emit_unary_int-returns-goal
+      pub emit_unary_int-returns {𝓁} : emit_unary_int-returns-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      emit_unary_int-returns known = grind_qf
+
+found 1 error
+[stage2] `arm64_ops` theorem FAILED in 2.7s (exit 1)

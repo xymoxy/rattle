@@ -1,0 +1,146 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Stage 1 says that the words `unary_float_words` and `binary_float_words` list are right:
+-- this picks the theorem for each operation and format.
+
+from Arm64Ops.FloatOperations use
+    abs_strict_f32, abs_strict_f64,
+    add_strict_f32, add_strict_f64,
+    canonical_f32, canonical_f64,
+    copy_sign_f32, copy_sign_f64,
+    div_strict_f32, div_strict_f64,
+    eq_f32, eq_f64,
+    ge_f32, ge_f64,
+    gt_f32, gt_f64,
+    is_nan_f32, is_nan_f64,
+    le_f32, le_f64,
+    lt_f32, lt_f64,
+    max_strict_f32, max_strict_f64,
+    maximum_strict_f32, maximum_strict_f64,
+    min_strict_f32, min_strict_f64,
+    minimum_strict_f32, minimum_strict_f64,
+    mul_strict_f32, mul_strict_f64,
+    ne_f32, ne_f64,
+    neg_f32, neg_f64,
+    sqrt_strict_f32, sqrt_strict_f64,
+    sub_strict_f32, sub_strict_f64,
+    to_whole_ties_away_f32, to_whole_ties_away_f64,
+    to_whole_ties_even_f32, to_whole_ties_even_f64,
+    to_whole_toward_negative_f32, to_whole_toward_negative_f64,
+    to_whole_toward_positive_f32, to_whole_toward_positive_f64,
+    to_whole_toward_zero_f32, to_whole_toward_zero_f64
+from Rattle.arm64_ops.specs use
+    BinaryFloatCorrect, UnaryFloatCorrect, binary_float_words,
+    handled_binary_float, handled_unary_float, unary_float_words
+from Rattle.arm64_ops.types use BinaryOp, Format, Mode, Rounding, UnaryOp
+from std.Bool use false≢true, true
+from std.Path use ◌≡◌
+
+pub unary_float_correct : (op : UnaryOp) (fmt : Format) → handled_unary_float op ≡ true
+    → UnaryFloatCorrect op fmt (unary_float_words op fmt)
+unary_float_correct UnaryOp.Neg Format.Binary32 _ = neg_f32
+unary_float_correct UnaryOp.Neg Format.Binary64 _ = neg_f64
+unary_float_correct (UnaryOp.Abs Mode.Strict) Format.Binary32 _ = abs_strict_f32
+unary_float_correct (UnaryOp.Abs Mode.Strict) Format.Binary64 _ = abs_strict_f64
+unary_float_correct (UnaryOp.Sqrt Mode.Strict) Format.Binary32 _ = sqrt_strict_f32
+unary_float_correct (UnaryOp.Sqrt Mode.Strict) Format.Binary64 _ = sqrt_strict_f64
+unary_float_correct (UnaryOp.ToWhole Mode.Strict Rounding.TowardZero) Format.Binary32 _ = to_whole_toward_zero_f32
+unary_float_correct (UnaryOp.ToWhole Mode.Strict Rounding.TowardZero) Format.Binary64 _ = to_whole_toward_zero_f64
+unary_float_correct (UnaryOp.ToWhole Mode.Strict Rounding.TowardNegative) Format.Binary32 _ = to_whole_toward_negative_f32
+unary_float_correct (UnaryOp.ToWhole Mode.Strict Rounding.TowardNegative) Format.Binary64 _ = to_whole_toward_negative_f64
+unary_float_correct (UnaryOp.ToWhole Mode.Strict Rounding.TowardPositive) Format.Binary32 _ = to_whole_toward_positive_f32
+unary_float_correct (UnaryOp.ToWhole Mode.Strict Rounding.TowardPositive) Format.Binary64 _ = to_whole_toward_positive_f64
+unary_float_correct (UnaryOp.ToWhole Mode.Strict Rounding.TiesAway) Format.Binary32 _ = to_whole_ties_away_f32
+unary_float_correct (UnaryOp.ToWhole Mode.Strict Rounding.TiesAway) Format.Binary64 _ = to_whole_ties_away_f64
+unary_float_correct (UnaryOp.ToWhole Mode.Strict Rounding.TiesEven) Format.Binary32 _ = to_whole_ties_even_f32
+unary_float_correct (UnaryOp.ToWhole Mode.Strict Rounding.TiesEven) Format.Binary64 _ = to_whole_ties_even_f64
+unary_float_correct UnaryOp.IsNan Format.Binary32 _ = is_nan_f32
+unary_float_correct UnaryOp.IsNan Format.Binary64 _ = is_nan_f64
+unary_float_correct UnaryOp.Canonical Format.Binary32 _ = canonical_f32
+unary_float_correct UnaryOp.Canonical Format.Binary64 _ = canonical_f64
+unary_float_correct (UnaryOp.Abs Mode.Wrapping) _ h = absurd (false≢true h)
+unary_float_correct (UnaryOp.Abs Mode.Saturating) _ h = absurd (false≢true h)
+unary_float_correct (UnaryOp.Abs Mode.AnyNan) _ h = absurd (false≢true h)
+unary_float_correct (UnaryOp.Sqrt Mode.Wrapping) _ h = absurd (false≢true h)
+unary_float_correct (UnaryOp.Sqrt Mode.Saturating) _ h = absurd (false≢true h)
+unary_float_correct (UnaryOp.Sqrt Mode.AnyNan) _ h = absurd (false≢true h)
+unary_float_correct (UnaryOp.ToWhole Mode.Wrapping _) _ h = absurd (false≢true h)
+unary_float_correct (UnaryOp.ToWhole Mode.Saturating _) _ h = absurd (false≢true h)
+unary_float_correct (UnaryOp.ToWhole Mode.AnyNan _) _ h = absurd (false≢true h)
+unary_float_correct UnaryOp.Not _ h = absurd (false≢true h)
+unary_float_correct UnaryOp.LeadingZeros _ h = absurd (false≢true h)
+unary_float_correct UnaryOp.TrailingZeros _ h = absurd (false≢true h)
+unary_float_correct UnaryOp.CountOnes _ h = absurd (false≢true h)
+unary_float_correct UnaryOp.SwapBytes _ h = absurd (false≢true h)
+unary_float_correct UnaryOp.ReverseBits _ h = absurd (false≢true h)
+
+pub binary_float_correct : (op : BinaryOp) (fmt : Format) → handled_binary_float op ≡ true
+    → BinaryFloatCorrect op fmt (binary_float_words op fmt)
+binary_float_correct (BinaryOp.Add Mode.Strict) Format.Binary32 _ = add_strict_f32
+binary_float_correct (BinaryOp.Add Mode.Strict) Format.Binary64 _ = add_strict_f64
+binary_float_correct (BinaryOp.Sub Mode.Strict) Format.Binary32 _ = sub_strict_f32
+binary_float_correct (BinaryOp.Sub Mode.Strict) Format.Binary64 _ = sub_strict_f64
+binary_float_correct (BinaryOp.Mul Mode.Strict) Format.Binary32 _ = mul_strict_f32
+binary_float_correct (BinaryOp.Mul Mode.Strict) Format.Binary64 _ = mul_strict_f64
+binary_float_correct (BinaryOp.Div Mode.Strict) Format.Binary32 _ = div_strict_f32
+binary_float_correct (BinaryOp.Div Mode.Strict) Format.Binary64 _ = div_strict_f64
+binary_float_correct (BinaryOp.Min Mode.Strict) Format.Binary32 _ = min_strict_f32
+binary_float_correct (BinaryOp.Min Mode.Strict) Format.Binary64 _ = min_strict_f64
+binary_float_correct (BinaryOp.Max Mode.Strict) Format.Binary32 _ = max_strict_f32
+binary_float_correct (BinaryOp.Max Mode.Strict) Format.Binary64 _ = max_strict_f64
+binary_float_correct (BinaryOp.Minimum Mode.Strict) Format.Binary32 _ = minimum_strict_f32
+binary_float_correct (BinaryOp.Minimum Mode.Strict) Format.Binary64 _ = minimum_strict_f64
+binary_float_correct (BinaryOp.Maximum Mode.Strict) Format.Binary32 _ = maximum_strict_f32
+binary_float_correct (BinaryOp.Maximum Mode.Strict) Format.Binary64 _ = maximum_strict_f64
+binary_float_correct BinaryOp.Eq Format.Binary32 _ = eq_f32
+binary_float_correct BinaryOp.Eq Format.Binary64 _ = eq_f64
+binary_float_correct BinaryOp.Ne Format.Binary32 _ = ne_f32
+binary_float_correct BinaryOp.Ne Format.Binary64 _ = ne_f64
+binary_float_correct BinaryOp.Lt Format.Binary32 _ = lt_f32
+binary_float_correct BinaryOp.Lt Format.Binary64 _ = lt_f64
+binary_float_correct BinaryOp.Le Format.Binary32 _ = le_f32
+binary_float_correct BinaryOp.Le Format.Binary64 _ = le_f64
+binary_float_correct BinaryOp.Gt Format.Binary32 _ = gt_f32
+binary_float_correct BinaryOp.Gt Format.Binary64 _ = gt_f64
+binary_float_correct BinaryOp.Ge Format.Binary32 _ = ge_f32
+binary_float_correct BinaryOp.Ge Format.Binary64 _ = ge_f64
+binary_float_correct BinaryOp.CopySign Format.Binary32 _ = copy_sign_f32
+binary_float_correct BinaryOp.CopySign Format.Binary64 _ = copy_sign_f64
+binary_float_correct (BinaryOp.Add Mode.Wrapping) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Add Mode.Saturating) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Add Mode.AnyNan) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Sub Mode.Wrapping) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Sub Mode.Saturating) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Sub Mode.AnyNan) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Mul Mode.Wrapping) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Mul Mode.Saturating) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Mul Mode.AnyNan) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Div Mode.Wrapping) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Div Mode.Saturating) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Div Mode.AnyNan) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Min Mode.Wrapping) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Min Mode.Saturating) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Min Mode.AnyNan) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Max Mode.Wrapping) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Max Mode.Saturating) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Max Mode.AnyNan) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Minimum Mode.Wrapping) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Minimum Mode.Saturating) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Minimum Mode.AnyNan) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Maximum Mode.Wrapping) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Maximum Mode.Saturating) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Maximum Mode.AnyNan) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Rem _) _ h = absurd (false≢true h)
+binary_float_correct BinaryOp.BitAnd _ h = absurd (false≢true h)
+binary_float_correct BinaryOp.BitOr _ h = absurd (false≢true h)
+binary_float_correct BinaryOp.BitXor _ h = absurd (false≢true h)
+binary_float_correct BinaryOp.BitNand _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Shl _) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Shr _) _ h = absurd (false≢true h)
+binary_float_correct BinaryOp.RotateLeft _ h = absurd (false≢true h)
+binary_float_correct BinaryOp.RotateRight _ h = absurd (false≢true h)
+binary_float_correct BinaryOp.BitDeposit _ h = absurd (false≢true h)
+binary_float_correct BinaryOp.BitExtract _ h = absurd (false≢true h)
+binary_float_correct BinaryOp.CarrylessMul _ h = absurd (false≢true h)
+binary_float_correct BinaryOp.ThreeWay _ h = absurd (false≢true h)

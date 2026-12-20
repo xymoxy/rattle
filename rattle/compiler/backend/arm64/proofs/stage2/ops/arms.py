@@ -98,6 +98,8 @@ class Gen:
             return f"Cond.{m.group(1)}", None, f"Cond.{m.group(1)}"
         if text == "args.ity":
             return "⟪ity⟫", None, "⟪ity⟫"
+        if text in ("true", "false"):
+            return text, None, text
         m = re.fullmatch(r"([\w!-]+)\.(result|c|value)", text)
         if not m:
             raise Unsupported(f"argument `{text}`")
@@ -133,6 +135,19 @@ class Gen:
                 raise Unsupported(f"wrapping_sub {w}")
             return (f"((bits_spec ⟪ity⟫) - {b})",
                     f"(wsub_eq {acc}.result known.int_bits-bits.result (bits_spec ⟪ity⟫) {b} {acc}.ensures.exact {pa} (bits_ge8 ⟪ity⟫) omega)", raw)
+        if re.match(r"wrapping_shl", name):
+            w = where_of(node.text)
+            a, _, _ = self.value(w["self"])
+            b, pb, _ = self.value(w["amount"])
+            if a != "1" or b != "(bits_spec ⟪ity⟫)":
+                raise Unsupported(f"wrapping_shl {w}")
+            lt = [n for sc in self.scopes for n in sc.by_name.values() if re.fullmatch(r"int_bits-bits\.result < \d+", re.search(r"is : (.*?);", n.text).group(1) if re.search(r"is : (.*?);", n.text) else "")]
+            if not lt:
+                raise Unsupported("wrapping_shl without a bound")
+            lacc, _ = self.lookup(lt[-1].name)
+            hb = "(known.int_bits-bits.ensures.value ∙ bits_agree ⟪ity⟫)"
+            return (f"(2 ^ (bits_spec ⟪ity⟫))",
+                    f"(wshl_eq {acc}.result known.int_bits-bits.result ⟪ity⟫ {acc}.ensures.value {pb} (omega only ({lacc}.is, {hb})))", raw)
         raise Unsupported(f"value fact `{name}`")
 
     def cond_value(self, acc, node, raw):
@@ -805,6 +820,8 @@ H_BITS64 = "small_int ity && eqb (bits_spec ity) 64"
 UNARY = [
     ("Neg", "neg", H_ALL, ok_all), ("Not", "not", H_ALL, ok_all),
     ("LeadingZeros", "leading_zeros", H_BITS64, ok_bits64),
+    ("TrailingZeros", "trailing_zeros", H_ALL, ok_all),
+    ("CountOnes", "count_ones", H_ALL, ok_all),
     ("SwapBytes", "swap_bytes", H_ALL, ok_all), ("ReverseBits", "reverse_bits", H_ALL, ok_all),
 ]
 UNARY_UNIT = ["Neg", "Not", "LeadingZeros", "TrailingZeros", "CountOnes", "SwapBytes", "ReverseBits", "IsNan", "Canonical"]
@@ -872,14 +889,14 @@ UNARY_HEAD = """-- Copyright 2026 Anthropic PBC
 
 from Prim.Native.Nat use suc, zero
 from Rattle.arm64_ops.crate.proofs use
-    bits_agree, bits_ge8, emits_none, emits_seq, load_imm_emits, signed_agree, unary_done, wsub_eq
+    bits_agree, bits_ge8, emits_none, emits_seq, load_imm_emits, signed_agree, unary_done, wshl_eq, wsub_eq
 from Rattle.arm64_buf.specs use imm_words
 from Rattle.arm64_ops.specs use EmitsUnaryInt, bits_spec, extend_words, handled_unary, is_signed_spec, mask_words, unary_int_words
 from Rattle.arm64_ops.specs.Window use EmitsWords
 from Rattle.arm64_ops.types use IntTy, UnaryOp
 from Rattle.arm64_encoders.types use Cond, Width
 @WORDS@
-from RattleGenerated.Prelude use ThisTarget, [], eqb, inl, inr, ltb, refl, true, ◌++◌, ◌-◌, ◌∷◌, ◌≡◌
+from RattleGenerated.Prelude use ThisTarget, [], eqb, inl, inr, ltb, refl, true, ◌++◌, ◌-◌, ◌^◌, ◌∷◌, ◌≡◌
 from std.Bool use cond, false, false≢true
 from std.Path use ap, subst, sym, ◌∙◌
 

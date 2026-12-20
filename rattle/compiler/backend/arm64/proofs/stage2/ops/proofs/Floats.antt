@@ -1,0 +1,481 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Proofs of `emit_unary_float` and `emit_binary_float` from `ops.rt`:
+-- every straight-line arm emits `unary_float_words` / `binary_float_words`,
+-- and `FloatBridge` supplies the Stage 1 theorem from `Arm64Ops.FloatOperations`.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.arm64_buf.specs use EmitsLoadImm, imm_words
+from Rattle.arm64_buf.types use CodeBuf
+from Rattle.arm64_encoders.specs.Words use
+    w_and_reg, w_csel, w_cset, w_fabs, w_fadd, w_fcmp, w_fdiv, w_fmax, w_fmin,
+    w_fmov_from_gpr, w_fmov_to_gpr, w_fmul, w_fneg, w_frinta, w_frintm, w_frintn,
+    w_frintp, w_frintz, w_fsqrt, w_fsub, w_movz, w_orr_reg
+from Rattle.arm64_encoders.types use Cond
+from Rattle.arm64_ops.crate.proofs use
+    binary_float_done, emits_seq, load_imm_emits, mode_cases, unary_float_done
+from Rattle.arm64_ops.specs use
+    EmitsBinaryFloat, EmitsUnaryFloat, binary_float_words, handled_binary_float,
+    handled_unary_float, is_double_spec, unary_float_words
+from Rattle.arm64_ops.specs.Window use EmitsWords
+from Rattle.arm64_ops.types use BinaryOp, Format, Mode, Rounding, UnaryOp
+from RattleGenerated.Prelude use ThisTarget, [], inl, inr, refl, true, ◌++◌, ◌∷◌, ◌≡◌
+from std.Bool use Bool, cond, false, false≢true
+from std.Path use ap, subst, sym, ◌∙◌
+
+mod Floats ⦃this_target : ThisTarget⦄ where
+
+w1 : (a b : CodeBuf) (r w : ℕ) → EmitsWords a b [ r ] → r ≡ w → EmitsWords a b [ w ]
+w1 a b r w e eq = subst (λ x. EmitsWords a b [ x ]) eq e
+
+mod _ where
+  from Rattle.arm64_ops.crate.needs use
+      emit_unary_float-returns-goal,
+      emit_binary_float-returns-goal,
+      emit_binary_float-returns-then-matches-2-goal
+
+  pub emit_unary_float-returns {𝓁} : emit_unary_float-returns-goal {𝓁}
+  emit_unary_float-returns known =
+      let (hhandled, hpib) = known.requires in
+      let b0 = known.args.b.old in
+      let b1 = known.borrow-emit.new in
+      let bn = known.args.b.new in
+      let d = known.matches!match-fmt.d in
+      let fmt = known.args.fmt in
+      let hd : d ≡ is_double_spec fmt =
+        elim known.matches!match-fmt.branch [
+          | inl w ↦ w.d-is ∙ sym (ap is_double_spec w.matches!in-Binary64.is)
+          | inr w ↦ w.d-is ∙ sym (ap is_double_spec w.matches!in-Binary32.is)
+        ] in
+      let e0 : EmitsWords b0 b1 [ w_fmov_from_gpr d 0 0 ] =
+        w1 b0 b1 known.fmov_from_gpr.result (w_fmov_from_gpr d 0 0)
+          known.emit.ensures.value known.fmov_from_gpr.ensures.word in
+      let fin = λ (op : UnaryOp) (e : EmitsWords b0 bn (unary_float_words op fmt))
+          (same : known.args.op ≡ op).
+        subst (λ o. EmitsUnaryFloat b0 bn o fmt) (sym same)
+          (unary_float_done b0 bn op fmt
+            (subst (λ o. handled_unary_float o ≡ true) same hhandled) hpib e) in
+      let bad = λ (op : UnaryOp) (same : known.args.op ≡ op) (hf : handled_unary_float op ≡ false).
+        absurd {A = EmitsUnaryFloat b0 bn known.args.op fmt}
+          (false≢true (sym hf ∙ subst (λ o. handled_unary_float o ≡ true) same hhandled)) in
+      elim known.match-op.branch [
+        | inl way ↦
+            let e1 = w1 b1 way.borrow-emit-in-Neg.new way.fneg.result (w_fneg d 0 0)
+              way.emit-in-Neg.ensures.value way.fneg.ensures.word in
+            let e2 = w1 way.borrow-emit-in-Neg.new bn way.fmov_to_gpr.result (w_fmov_to_gpr d 0 0)
+              way.emit-in-Neg-2.ensures.value way.fmov_to_gpr.ensures.word in
+            let e = emits_seq b0 b1 bn e0 (emits_seq b1 way.borrow-emit-in-Neg.new bn e1 e2) in
+            fin UnaryOp.Neg
+              (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fneg db 0 0, w_fmov_to_gpr db 0 0 ]) hd e)
+              way.in-Neg.is
+        | inr (inl way) ↦
+            elim (mode_cases way.in-Abs.field-0) [
+              | inl m ↦
+                  let e1 = w1 b1 way.borrow-emit-in-Abs.new way.fabs.result (w_fabs d 0 0)
+                    way.emit-in-Abs.ensures.value way.fabs.ensures.word in
+                  let e2 = w1 way.borrow-emit-in-Abs.new bn way.fmov_to_gpr-in-Abs.result (w_fmov_to_gpr d 0 0)
+                    way.emit-in-Abs-2.ensures.value way.fmov_to_gpr-in-Abs.ensures.word in
+                  let e = emits_seq b0 b1 bn e0 (emits_seq b1 way.borrow-emit-in-Abs.new bn e1 e2) in
+                  fin (UnaryOp.Abs Mode.Strict)
+                    (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fabs db 0 0, w_fmov_to_gpr db 0 0 ]) hd e)
+                    (way.in-Abs.is ∙ ap UnaryOp.Abs m)
+              | inr (inl m) ↦ bad (UnaryOp.Abs Mode.Wrapping) (way.in-Abs.is ∙ ap UnaryOp.Abs m) refl
+              | inr (inr (inl m)) ↦ bad (UnaryOp.Abs Mode.Saturating) (way.in-Abs.is ∙ ap UnaryOp.Abs m) refl
+              | inr (inr (inr m)) ↦ bad (UnaryOp.Abs Mode.AnyNan) (way.in-Abs.is ∙ ap UnaryOp.Abs m) refl
+            ]
+        | inr (inr (inl way)) ↦
+            elim (mode_cases way.in-Sqrt.field-0) [
+              | inl m ↦
+                  let e1 = w1 b1 way.borrow-emit-in-Sqrt.new way.fsqrt.result (w_fsqrt d 0 0)
+                    way.emit-in-Sqrt.ensures.value way.fsqrt.ensures.word in
+                  let e2 = w1 way.borrow-emit-in-Sqrt.new bn way.fmov_to_gpr-in-Sqrt.result (w_fmov_to_gpr d 0 0)
+                    way.emit-in-Sqrt-2.ensures.value way.fmov_to_gpr-in-Sqrt.ensures.word in
+                  let e = emits_seq b0 b1 bn e0 (emits_seq b1 way.borrow-emit-in-Sqrt.new bn e1 e2) in
+                  fin (UnaryOp.Sqrt Mode.Strict)
+                    (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fsqrt db 0 0, w_fmov_to_gpr db 0 0 ]) hd e)
+                    (way.in-Sqrt.is ∙ ap UnaryOp.Sqrt m)
+              | inr (inl m) ↦ bad (UnaryOp.Sqrt Mode.Wrapping) (way.in-Sqrt.is ∙ ap UnaryOp.Sqrt m) refl
+              | inr (inr (inl m)) ↦ bad (UnaryOp.Sqrt Mode.Saturating) (way.in-Sqrt.is ∙ ap UnaryOp.Sqrt m) refl
+              | inr (inr (inr m)) ↦ bad (UnaryOp.Sqrt Mode.AnyNan) (way.in-Sqrt.is ∙ ap UnaryOp.Sqrt m) refl
+            ]
+        | inr (inr (inr (inl way))) ↦
+            let e1 = w1 b1 way.borrow-emit-in-IsNan.new way.fcmp.result (w_fcmp d 0 0)
+              way.emit-in-IsNan.ensures.value way.fcmp.ensures.word in
+            let e2 = w1 way.borrow-emit-in-IsNan.new bn way.cset.result (w_cset 0 Cond.Vs)
+              way.emit-in-IsNan-2.ensures.value way.cset.ensures.word in
+            let e = emits_seq b0 b1 bn e0 (emits_seq b1 way.borrow-emit-in-IsNan.new bn e1 e2) in
+            fin UnaryOp.IsNan
+              (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fcmp db 0 0, w_cset 0 Cond.Vs ]) hd e)
+              way.in-IsNan.is
+        | inr (inr (inr (inr (inl way)))) ↦
+            let e1 = w1 b1 way.borrow-emit-in-Canonical.new way.fcmp-in-Canonical.result (w_fcmp d 0 0)
+              way.emit-in-Canonical.ensures.value way.fcmp-in-Canonical.ensures.word in
+            let hmov : way.if-d.value ≡ cond d (w_movz 9 0x7ff8 3) (w_movz 9 0x7fc0 1) =
+              elim way.if-d.branch [
+                | inl wt ↦
+                    subst (λ db. way.if-d.value ≡ cond db (w_movz 9 0x7ff8 3) (w_movz 9 0x7fc0 1))
+                      (sym wt.if-d.is) (wt.value-is ∙ wt.movz.ensures.word)
+                | inr wf ↦
+                    subst (λ db. way.if-d.value ≡ cond db (w_movz 9 0x7ff8 3) (w_movz 9 0x7fc0 1))
+                      (sym wf.if-d.is) (wf.value-is ∙ wf.movz-else-d.ensures.word)
+              ] in
+            let e2 = w1 way.borrow-emit-in-Canonical.new way.borrow-emit-in-Canonical-2.new way.if-d.value
+              (cond d (w_movz 9 0x7ff8 3) (w_movz 9 0x7fc0 1))
+              way.emit-in-Canonical-2.ensures.value hmov in
+            let e3 = w1 way.borrow-emit-in-Canonical-2.new bn way.csel.result (w_csel 0 0 9 Cond.Vc)
+              way.emit-in-Canonical-3.ensures.value way.csel.ensures.word in
+            let e = emits_seq b0 b1 bn e0
+              (emits_seq b1 way.borrow-emit-in-Canonical.new bn e1
+                (emits_seq way.borrow-emit-in-Canonical.new way.borrow-emit-in-Canonical-2.new bn e2 e3)) in
+            fin UnaryOp.Canonical
+              (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fcmp db 0 0, cond db (w_movz 9 0x7ff8 3) (w_movz 9 0x7fc0 1), w_csel 0 0 9 Cond.Vc ]) hd e)
+              way.in-Canonical.is
+        | inr (inr (inr (inr (inr (inl way))))) ↦
+            elim (mode_cases way.in-ToWhole.field-0) [
+              | inl m ↦
+                  let e2 = w1 way.match-rounding.b bn way.fmov_to_gpr-in-ToWhole.result (w_fmov_to_gpr d 0 0)
+                    way.emit-in-ToWhole.ensures.value way.fmov_to_gpr-in-ToWhole.ensures.word in
+                  elim way.match-rounding.branch [
+                    | inl rw ↦
+                        let e1 = subst (λ bb. EmitsWords b1 bb [ w_frintz d 0 0 ]) (sym rw.b-is)
+                          (w1 b1 rw.borrow-emit-in-TowardZero.new rw.frintz.result (w_frintz d 0 0)
+                            rw.emit-in-TowardZero.ensures.value rw.frintz.ensures.word) in
+                        let e = emits_seq b0 b1 bn e0 (emits_seq b1 way.match-rounding.b bn e1 e2) in
+                        fin (UnaryOp.ToWhole Mode.Strict Rounding.TowardZero)
+                          (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_frintz db 0 0, w_fmov_to_gpr db 0 0 ]) hd e)
+                          (way.in-ToWhole.is ∙ ap (λ mo. UnaryOp.ToWhole mo way.in-ToWhole.field-1) m ∙ ap (UnaryOp.ToWhole Mode.Strict) rw.in-TowardZero.is)
+                    | inr (inl rw) ↦
+                        let e1 = subst (λ bb. EmitsWords b1 bb [ w_frintm d 0 0 ]) (sym rw.b-is)
+                          (w1 b1 rw.borrow-emit-in-TowardNegative.new rw.frintm.result (w_frintm d 0 0)
+                            rw.emit-in-TowardNegative.ensures.value rw.frintm.ensures.word) in
+                        let e = emits_seq b0 b1 bn e0 (emits_seq b1 way.match-rounding.b bn e1 e2) in
+                        fin (UnaryOp.ToWhole Mode.Strict Rounding.TowardNegative)
+                          (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_frintm db 0 0, w_fmov_to_gpr db 0 0 ]) hd e)
+                          (way.in-ToWhole.is ∙ ap (λ mo. UnaryOp.ToWhole mo way.in-ToWhole.field-1) m ∙ ap (UnaryOp.ToWhole Mode.Strict) rw.in-TowardNegative.is)
+                    | inr (inr (inl rw)) ↦
+                        let e1 = subst (λ bb. EmitsWords b1 bb [ w_frintp d 0 0 ]) (sym rw.b-is)
+                          (w1 b1 rw.borrow-emit-in-TowardPositive.new rw.frintp.result (w_frintp d 0 0)
+                            rw.emit-in-TowardPositive.ensures.value rw.frintp.ensures.word) in
+                        let e = emits_seq b0 b1 bn e0 (emits_seq b1 way.match-rounding.b bn e1 e2) in
+                        fin (UnaryOp.ToWhole Mode.Strict Rounding.TowardPositive)
+                          (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_frintp db 0 0, w_fmov_to_gpr db 0 0 ]) hd e)
+                          (way.in-ToWhole.is ∙ ap (λ mo. UnaryOp.ToWhole mo way.in-ToWhole.field-1) m ∙ ap (UnaryOp.ToWhole Mode.Strict) rw.in-TowardPositive.is)
+                    | inr (inr (inr (inl rw))) ↦
+                        let e1 = subst (λ bb. EmitsWords b1 bb [ w_frinta d 0 0 ]) (sym rw.b-is)
+                          (w1 b1 rw.borrow-emit-in-TiesAway.new rw.frinta.result (w_frinta d 0 0)
+                            rw.emit-in-TiesAway.ensures.value rw.frinta.ensures.word) in
+                        let e = emits_seq b0 b1 bn e0 (emits_seq b1 way.match-rounding.b bn e1 e2) in
+                        fin (UnaryOp.ToWhole Mode.Strict Rounding.TiesAway)
+                          (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_frinta db 0 0, w_fmov_to_gpr db 0 0 ]) hd e)
+                          (way.in-ToWhole.is ∙ ap (λ mo. UnaryOp.ToWhole mo way.in-ToWhole.field-1) m ∙ ap (UnaryOp.ToWhole Mode.Strict) rw.in-TiesAway.is)
+                    | inr (inr (inr (inr rw))) ↦
+                        let e1 = subst (λ bb. EmitsWords b1 bb [ w_frintn d 0 0 ]) (sym rw.b-is)
+                          (w1 b1 rw.borrow-emit-in-TiesEven.new rw.frintn.result (w_frintn d 0 0)
+                            rw.emit-in-TiesEven.ensures.value rw.frintn.ensures.word) in
+                        let e = emits_seq b0 b1 bn e0 (emits_seq b1 way.match-rounding.b bn e1 e2) in
+                        fin (UnaryOp.ToWhole Mode.Strict Rounding.TiesEven)
+                          (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_frintn db 0 0, w_fmov_to_gpr db 0 0 ]) hd e)
+                          (way.in-ToWhole.is ∙ ap (λ mo. UnaryOp.ToWhole mo way.in-ToWhole.field-1) m ∙ ap (UnaryOp.ToWhole Mode.Strict) rw.in-TiesEven.is)
+                  ]
+              | inr (inl m) ↦ bad (UnaryOp.ToWhole Mode.Wrapping way.in-ToWhole.field-1) (way.in-ToWhole.is ∙ ap (λ mo. UnaryOp.ToWhole mo way.in-ToWhole.field-1) m) refl
+              | inr (inr (inl m)) ↦ bad (UnaryOp.ToWhole Mode.Saturating way.in-ToWhole.field-1) (way.in-ToWhole.is ∙ ap (λ mo. UnaryOp.ToWhole mo way.in-ToWhole.field-1) m) refl
+              | inr (inr (inr m)) ↦ bad (UnaryOp.ToWhole Mode.AnyNan way.in-ToWhole.field-1) (way.in-ToWhole.is ∙ ap (λ mo. UnaryOp.ToWhole mo way.in-ToWhole.field-1) m) refl
+            ]
+        | inr (inr (inr (inr (inr (inr way))))) ↦
+            elim way.in_default.is [
+              | inl a ↦ bad UnaryOp.Not a.is refl
+              | inr (inl a) ↦ bad UnaryOp.LeadingZeros a.is refl
+              | inr (inr (inl a)) ↦ bad UnaryOp.TrailingZeros a.is refl
+              | inr (inr (inr (inl a))) ↦ bad UnaryOp.CountOnes a.is refl
+              | inr (inr (inr (inr (inl a)))) ↦ bad UnaryOp.SwapBytes a.is refl
+              | inr (inr (inr (inr (inr a)))) ↦ bad UnaryOp.ReverseBits a.is refl
+            ]
+      ]
+
+  pub emit_binary_float-returns-then-matches-2 {𝓁} : emit_binary_float-returns-then-matches-2-goal {𝓁}
+  emit_binary_float-returns-then-matches-2 known =
+      let (hhandled, hpib) = known.requires in
+      let b0 = known.args.b.old in
+      let bm = known.if-d.b in
+      let bn = known.args.b.new in
+      let d = known.matches!match-fmt.d in
+      let fmt = known.args.fmt in
+      let hd : d ≡ is_double_spec fmt =
+        elim known.matches!match-fmt.branch [
+          | inl w ↦ w.d-is ∙ sym (ap is_double_spec w.matches!in-Binary64.is)
+          | inr w ↦ w.d-is ∙ sym (ap is_double_spec w.matches!in-Binary32.is)
+        ] in
+      let hcs : known.args.op ≡ BinaryOp.CopySign =
+        elim known.matches!match-op-2.branch [
+          | inl w ↦ w.matches!in-CopySign.is
+          | inr w ↦ absurd (false≢true (sym w.value-is ∙ known.if-matches-2.is))
+        ] in
+      let e_imm : EmitsWords b0 bm (imm_words 9 (cond d 0x7fffffffffffffff 0x7fffffff) ++ imm_words 10 (cond d 0x8000000000000000 0x80000000)) =
+        elim known.if-d.branch [
+          | inl wt ↦
+              let e9 = load_imm_emits b0 wt.borrow-load_imm.new 9 0x7fffffffffffffff wt.load_imm.ensures.value wt.load_imm.ensures.words in
+              let e10 = load_imm_emits wt.borrow-load_imm.new wt.borrow-load_imm-then-d.new 10 0x8000000000000000 wt.load_imm-then-d.ensures.value wt.load_imm-then-d.ensures.words in
+              let e = subst (λ bb. EmitsWords b0 bb (imm_words 9 0x7fffffffffffffff ++ imm_words 10 0x8000000000000000))
+                (sym wt.b-is) (emits_seq b0 wt.borrow-load_imm.new wt.borrow-load_imm-then-d.new e9 e10) in
+              subst (λ db. EmitsWords b0 bm (imm_words 9 (cond db 0x7fffffffffffffff 0x7fffffff) ++ imm_words 10 (cond db 0x8000000000000000 0x80000000)))
+                (sym wt.if-d.is) e
+          | inr wf ↦
+              let e9 = load_imm_emits b0 wf.borrow-load_imm-else-d.new 9 0x7fffffff wf.load_imm-else-d.ensures.value wf.load_imm-else-d.ensures.words in
+              let e10 = load_imm_emits wf.borrow-load_imm-else-d.new wf.borrow-load_imm-else-d-2.new 10 0x80000000 wf.load_imm-else-d-2.ensures.value wf.load_imm-else-d-2.ensures.words in
+              let e = subst (λ bb. EmitsWords b0 bb (imm_words 9 0x7fffffff ++ imm_words 10 0x80000000))
+                (sym wf.b-is) (emits_seq b0 wf.borrow-load_imm-else-d.new wf.borrow-load_imm-else-d-2.new e9 e10) in
+              subst (λ db. EmitsWords b0 bm (imm_words 9 (cond db 0x7fffffffffffffff 0x7fffffff) ++ imm_words 10 (cond db 0x8000000000000000 0x80000000)))
+                (sym wf.if-d.is) e
+        ] in
+      let e1 = w1 bm known.borrow-emit.new known.and_reg.result (w_and_reg 0 0 9)
+        known.emit.ensures.value known.and_reg.ensures.word in
+      let e2 = w1 known.borrow-emit.new known.borrow-emit-then-matches.new known.and_reg-then-matches.result (w_and_reg 1 1 10)
+        known.emit-then-matches.ensures.value known.and_reg-then-matches.ensures.word in
+      let e3 = w1 known.borrow-emit-then-matches.new bn known.orr_reg.result (w_orr_reg 0 0 1)
+        known.emit-then-matches-2.ensures.value known.orr_reg.ensures.word in
+      let e_all = emits_seq b0 bm bn e_imm
+        (emits_seq bm known.borrow-emit.new bn e1
+          (emits_seq known.borrow-emit.new known.borrow-emit-then-matches.new bn e2 e3)) in
+      let e_cs = subst (λ db. EmitsWords b0 bn ((imm_words 9 (cond db 0x7fffffffffffffff 0x7fffffff) ++ imm_words 10 (cond db 0x8000000000000000 0x80000000)) ++ [ w_and_reg 0 0 9, w_and_reg 1 1 10, w_orr_reg 0 0 1 ])) hd e_all in
+      subst (λ o. EmitsBinaryFloat b0 bn o fmt) (sym hcs)
+        (binary_float_done b0 bn BinaryOp.CopySign fmt refl hpib e_cs)
+
+  pub emit_binary_float-returns {𝓁} : emit_binary_float-returns-goal {𝓁}
+  emit_binary_float-returns known =
+      let (hhandled, hpib) = known.requires in
+      let b0 = known.args.b.old in
+      let b1 = known.borrow-emit-2.new in
+      let b2 = known.borrow-emit-3.new in
+      let bn = known.args.b.new in
+      let d = known.matches!match-fmt.d in
+      let fmt = known.args.fmt in
+      let hd : d ≡ is_double_spec fmt =
+        elim known.matches!match-fmt.branch [
+          | inl w ↦ w.d-is ∙ sym (ap is_double_spec w.matches!in-Binary64.is)
+          | inr w ↦ w.d-is ∙ sym (ap is_double_spec w.matches!in-Binary32.is)
+        ] in
+      let e0 = w1 b0 b1 known.fmov_from_gpr.result (w_fmov_from_gpr d 0 0)
+        known.emit-2.ensures.value known.fmov_from_gpr.ensures.word in
+      let e1 = w1 b1 b2 known.fmov_from_gpr-2.result (w_fmov_from_gpr d 1 1)
+        known.emit-3.ensures.value known.fmov_from_gpr-2.ensures.word in
+      let epre = emits_seq b0 b1 b2 e0 e1 in
+      let fin = λ (op : BinaryOp) (e : EmitsWords b0 bn (binary_float_words op fmt))
+          (same : known.args.op ≡ op).
+        subst (λ o. EmitsBinaryFloat b0 bn o fmt) (sym same)
+          (binary_float_done b0 bn op fmt
+            (subst (λ o. handled_binary_float o ≡ true) same hhandled) hpib e) in
+      let bad = λ (op : BinaryOp) (same : known.args.op ≡ op) (hf : handled_binary_float op ≡ false).
+        absurd {A = EmitsBinaryFloat b0 bn known.args.op fmt}
+          (false≢true (sym hf ∙ subst (λ o. handled_binary_float o ≡ true) same hhandled)) in
+      elim known.match-op.branch [
+        | inl way ↦
+            elim (mode_cases way.in-Add.field-0) [
+              | inl m ↦
+                  let e2 = w1 b2 way.borrow-emit-in-Add.new way.fadd.result (w_fadd d 0 0 1)
+                    way.emit-in-Add.ensures.value way.fadd.ensures.word in
+                  let e3 = w1 way.borrow-emit-in-Add.new bn way.fmov_to_gpr.result (w_fmov_to_gpr d 0 0)
+                    way.emit-in-Add-2.ensures.value way.fmov_to_gpr.ensures.word in
+                  let e = emits_seq b0 b2 bn epre (emits_seq b2 way.borrow-emit-in-Add.new bn e2 e3) in
+                  fin (BinaryOp.Add Mode.Strict)
+                    (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fmov_from_gpr db 1 1, w_fadd db 0 0 1, w_fmov_to_gpr db 0 0 ]) hd e)
+                    (way.in-Add.is ∙ ap BinaryOp.Add m)
+              | inr (inl m) ↦ bad (BinaryOp.Add Mode.Wrapping) (way.in-Add.is ∙ ap BinaryOp.Add m) refl
+              | inr (inr (inl m)) ↦ bad (BinaryOp.Add Mode.Saturating) (way.in-Add.is ∙ ap BinaryOp.Add m) refl
+              | inr (inr (inr m)) ↦ bad (BinaryOp.Add Mode.AnyNan) (way.in-Add.is ∙ ap BinaryOp.Add m) refl
+            ]
+        | inr (inl way) ↦
+            elim (mode_cases way.in-Sub.field-0) [
+              | inl m ↦
+                  let e2 = w1 b2 way.borrow-emit-in-Sub.new way.fsub.result (w_fsub d 0 0 1)
+                    way.emit-in-Sub.ensures.value way.fsub.ensures.word in
+                  let e3 = w1 way.borrow-emit-in-Sub.new bn way.fmov_to_gpr-in-Sub.result (w_fmov_to_gpr d 0 0)
+                    way.emit-in-Sub-2.ensures.value way.fmov_to_gpr-in-Sub.ensures.word in
+                  let e = emits_seq b0 b2 bn epre (emits_seq b2 way.borrow-emit-in-Sub.new bn e2 e3) in
+                  fin (BinaryOp.Sub Mode.Strict)
+                    (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fmov_from_gpr db 1 1, w_fsub db 0 0 1, w_fmov_to_gpr db 0 0 ]) hd e)
+                    (way.in-Sub.is ∙ ap BinaryOp.Sub m)
+              | inr (inl m) ↦ bad (BinaryOp.Sub Mode.Wrapping) (way.in-Sub.is ∙ ap BinaryOp.Sub m) refl
+              | inr (inr (inl m)) ↦ bad (BinaryOp.Sub Mode.Saturating) (way.in-Sub.is ∙ ap BinaryOp.Sub m) refl
+              | inr (inr (inr m)) ↦ bad (BinaryOp.Sub Mode.AnyNan) (way.in-Sub.is ∙ ap BinaryOp.Sub m) refl
+            ]
+        | inr (inr (inl way)) ↦
+            elim (mode_cases way.in-Mul.field-0) [
+              | inl m ↦
+                  let e2 = w1 b2 way.borrow-emit-in-Mul.new way.fmul.result (w_fmul d 0 0 1)
+                    way.emit-in-Mul.ensures.value way.fmul.ensures.word in
+                  let e3 = w1 way.borrow-emit-in-Mul.new bn way.fmov_to_gpr-in-Mul.result (w_fmov_to_gpr d 0 0)
+                    way.emit-in-Mul-2.ensures.value way.fmov_to_gpr-in-Mul.ensures.word in
+                  let e = emits_seq b0 b2 bn epre (emits_seq b2 way.borrow-emit-in-Mul.new bn e2 e3) in
+                  fin (BinaryOp.Mul Mode.Strict)
+                    (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fmov_from_gpr db 1 1, w_fmul db 0 0 1, w_fmov_to_gpr db 0 0 ]) hd e)
+                    (way.in-Mul.is ∙ ap BinaryOp.Mul m)
+              | inr (inl m) ↦ bad (BinaryOp.Mul Mode.Wrapping) (way.in-Mul.is ∙ ap BinaryOp.Mul m) refl
+              | inr (inr (inl m)) ↦ bad (BinaryOp.Mul Mode.Saturating) (way.in-Mul.is ∙ ap BinaryOp.Mul m) refl
+              | inr (inr (inr m)) ↦ bad (BinaryOp.Mul Mode.AnyNan) (way.in-Mul.is ∙ ap BinaryOp.Mul m) refl
+            ]
+        | inr (inr (inr (inl way))) ↦
+            elim (mode_cases way.in-Div.field-0) [
+              | inl m ↦
+                  let e2 = w1 b2 way.borrow-emit-in-Div.new way.fdiv.result (w_fdiv d 0 0 1)
+                    way.emit-in-Div.ensures.value way.fdiv.ensures.word in
+                  let e3 = w1 way.borrow-emit-in-Div.new bn way.fmov_to_gpr-in-Div.result (w_fmov_to_gpr d 0 0)
+                    way.emit-in-Div-2.ensures.value way.fmov_to_gpr-in-Div.ensures.word in
+                  let e = emits_seq b0 b2 bn epre (emits_seq b2 way.borrow-emit-in-Div.new bn e2 e3) in
+                  fin (BinaryOp.Div Mode.Strict)
+                    (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fmov_from_gpr db 1 1, w_fdiv db 0 0 1, w_fmov_to_gpr db 0 0 ]) hd e)
+                    (way.in-Div.is ∙ ap BinaryOp.Div m)
+              | inr (inl m) ↦ bad (BinaryOp.Div Mode.Wrapping) (way.in-Div.is ∙ ap BinaryOp.Div m) refl
+              | inr (inr (inl m)) ↦ bad (BinaryOp.Div Mode.Saturating) (way.in-Div.is ∙ ap BinaryOp.Div m) refl
+              | inr (inr (inr m)) ↦ bad (BinaryOp.Div Mode.AnyNan) (way.in-Div.is ∙ ap BinaryOp.Div m) refl
+            ]
+        | inr (inr (inr (inr (inl way)))) ↦
+            elim (mode_cases way.in-Min.field-0) [
+              | inl m ↦
+                  let e2 = w1 b2 way.borrow-emit-in-Min.new way.fcmp.result (w_fcmp d 0 1)
+                    way.emit-in-Min.ensures.value way.fcmp.ensures.word in
+                  let e3 = w1 way.borrow-emit-in-Min.new way.borrow-emit-in-Min-2.new way.csel.result (w_csel 0 1 0 Cond.Gt)
+                    way.emit-in-Min-2.ensures.value way.csel.ensures.word in
+                  let e4 = w1 way.borrow-emit-in-Min-2.new way.borrow-emit-in-Min-3.new way.fcmp-in-Min.result (w_fcmp d 0 0)
+                    way.emit-in-Min-3.ensures.value way.fcmp-in-Min.ensures.word in
+                  let e5 = w1 way.borrow-emit-in-Min-3.new bn way.csel-in-Min.result (w_csel 0 1 0 Cond.Vs)
+                    way.emit-in-Min-4.ensures.value way.csel-in-Min.ensures.word in
+                  let e = emits_seq b0 b2 bn epre
+                    (emits_seq b2 way.borrow-emit-in-Min.new bn e2
+                      (emits_seq way.borrow-emit-in-Min.new way.borrow-emit-in-Min-2.new bn e3
+                        (emits_seq way.borrow-emit-in-Min-2.new way.borrow-emit-in-Min-3.new bn e4 e5))) in
+                  fin (BinaryOp.Min Mode.Strict)
+                    (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fmov_from_gpr db 1 1, w_fcmp db 0 1, w_csel 0 1 0 Cond.Gt, w_fcmp db 0 0, w_csel 0 1 0 Cond.Vs ]) hd e)
+                    (way.in-Min.is ∙ ap BinaryOp.Min m)
+              | inr (inl m) ↦ bad (BinaryOp.Min Mode.Wrapping) (way.in-Min.is ∙ ap BinaryOp.Min m) refl
+              | inr (inr (inl m)) ↦ bad (BinaryOp.Min Mode.Saturating) (way.in-Min.is ∙ ap BinaryOp.Min m) refl
+              | inr (inr (inr m)) ↦ bad (BinaryOp.Min Mode.AnyNan) (way.in-Min.is ∙ ap BinaryOp.Min m) refl
+            ]
+        | inr (inr (inr (inr (inr (inl way))))) ↦
+            elim (mode_cases way.in-Max.field-0) [
+              | inl m ↦
+                  let e2 = w1 b2 way.borrow-emit-in-Max.new way.fcmp-in-Max.result (w_fcmp d 0 1)
+                    way.emit-in-Max.ensures.value way.fcmp-in-Max.ensures.word in
+                  let e3 = w1 way.borrow-emit-in-Max.new way.borrow-emit-in-Max-2.new way.csel-in-Max.result (w_csel 0 1 0 Cond.Mi)
+                    way.emit-in-Max-2.ensures.value way.csel-in-Max.ensures.word in
+                  let e4 = w1 way.borrow-emit-in-Max-2.new way.borrow-emit-in-Max-3.new way.fcmp-in-Max-2.result (w_fcmp d 0 0)
+                    way.emit-in-Max-3.ensures.value way.fcmp-in-Max-2.ensures.word in
+                  let e5 = w1 way.borrow-emit-in-Max-3.new bn way.csel-in-Max-2.result (w_csel 0 1 0 Cond.Vs)
+                    way.emit-in-Max-4.ensures.value way.csel-in-Max-2.ensures.word in
+                  let e = emits_seq b0 b2 bn epre
+                    (emits_seq b2 way.borrow-emit-in-Max.new bn e2
+                      (emits_seq way.borrow-emit-in-Max.new way.borrow-emit-in-Max-2.new bn e3
+                        (emits_seq way.borrow-emit-in-Max-2.new way.borrow-emit-in-Max-3.new bn e4 e5))) in
+                  fin (BinaryOp.Max Mode.Strict)
+                    (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fmov_from_gpr db 1 1, w_fcmp db 0 1, w_csel 0 1 0 Cond.Mi, w_fcmp db 0 0, w_csel 0 1 0 Cond.Vs ]) hd e)
+                    (way.in-Max.is ∙ ap BinaryOp.Max m)
+              | inr (inl m) ↦ bad (BinaryOp.Max Mode.Wrapping) (way.in-Max.is ∙ ap BinaryOp.Max m) refl
+              | inr (inr (inl m)) ↦ bad (BinaryOp.Max Mode.Saturating) (way.in-Max.is ∙ ap BinaryOp.Max m) refl
+              | inr (inr (inr m)) ↦ bad (BinaryOp.Max Mode.AnyNan) (way.in-Max.is ∙ ap BinaryOp.Max m) refl
+            ]
+        | inr (inr (inr (inr (inr (inr (inl way)))))) ↦
+            elim (mode_cases way.in-Minimum.field-0) [
+              | inl m ↦
+                  let e2 = w1 b2 way.borrow-emit-in-Minimum.new way.fmin.result (w_fmin d 0 0 1)
+                    way.emit-in-Minimum.ensures.value way.fmin.ensures.word in
+                  let e3 = w1 way.borrow-emit-in-Minimum.new bn way.fmov_to_gpr-in-Minimum.result (w_fmov_to_gpr d 0 0)
+                    way.emit-in-Minimum-2.ensures.value way.fmov_to_gpr-in-Minimum.ensures.word in
+                  let e = emits_seq b0 b2 bn epre (emits_seq b2 way.borrow-emit-in-Minimum.new bn e2 e3) in
+                  fin (BinaryOp.Minimum Mode.Strict)
+                    (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fmov_from_gpr db 1 1, w_fmin db 0 0 1, w_fmov_to_gpr db 0 0 ]) hd e)
+                    (way.in-Minimum.is ∙ ap BinaryOp.Minimum m)
+              | inr (inl m) ↦ bad (BinaryOp.Minimum Mode.Wrapping) (way.in-Minimum.is ∙ ap BinaryOp.Minimum m) refl
+              | inr (inr (inl m)) ↦ bad (BinaryOp.Minimum Mode.Saturating) (way.in-Minimum.is ∙ ap BinaryOp.Minimum m) refl
+              | inr (inr (inr m)) ↦ bad (BinaryOp.Minimum Mode.AnyNan) (way.in-Minimum.is ∙ ap BinaryOp.Minimum m) refl
+            ]
+        | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦
+            elim (mode_cases way.in-Maximum.field-0) [
+              | inl m ↦
+                  let e2 = w1 b2 way.borrow-emit-in-Maximum.new way.fmax.result (w_fmax d 0 0 1)
+                    way.emit-in-Maximum.ensures.value way.fmax.ensures.word in
+                  let e3 = w1 way.borrow-emit-in-Maximum.new bn way.fmov_to_gpr-in-Maximum.result (w_fmov_to_gpr d 0 0)
+                    way.emit-in-Maximum-2.ensures.value way.fmov_to_gpr-in-Maximum.ensures.word in
+                  let e = emits_seq b0 b2 bn epre (emits_seq b2 way.borrow-emit-in-Maximum.new bn e2 e3) in
+                  fin (BinaryOp.Maximum Mode.Strict)
+                    (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fmov_from_gpr db 1 1, w_fmax db 0 0 1, w_fmov_to_gpr db 0 0 ]) hd e)
+                    (way.in-Maximum.is ∙ ap BinaryOp.Maximum m)
+              | inr (inl m) ↦ bad (BinaryOp.Maximum Mode.Wrapping) (way.in-Maximum.is ∙ ap BinaryOp.Maximum m) refl
+              | inr (inr (inl m)) ↦ bad (BinaryOp.Maximum Mode.Saturating) (way.in-Maximum.is ∙ ap BinaryOp.Maximum m) refl
+              | inr (inr (inr m)) ↦ bad (BinaryOp.Maximum Mode.AnyNan) (way.in-Maximum.is ∙ ap BinaryOp.Maximum m) refl
+            ]
+        | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦
+            let e2 = w1 b2 way.borrow-emit-in-Eq.new way.fcmp-in-Eq.result (w_fcmp d 0 1)
+              way.emit-in-Eq.ensures.value way.fcmp-in-Eq.ensures.word in
+            let e3 = w1 way.borrow-emit-in-Eq.new bn way.cset.result (w_cset 0 Cond.Eq)
+              way.emit-in-Eq-2.ensures.value way.cset.ensures.word in
+            let e = emits_seq b0 b2 bn epre (emits_seq b2 way.borrow-emit-in-Eq.new bn e2 e3) in
+            fin BinaryOp.Eq
+              (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fmov_from_gpr db 1 1, w_fcmp db 0 1, w_cset 0 Cond.Eq ]) hd e)
+              way.in-Eq.is
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦
+            let e2 = w1 b2 way.borrow-emit-in-Ne.new way.fcmp-in-Ne.result (w_fcmp d 0 1)
+              way.emit-in-Ne.ensures.value way.fcmp-in-Ne.ensures.word in
+            let e3 = w1 way.borrow-emit-in-Ne.new bn way.cset-in-Ne.result (w_cset 0 Cond.Ne)
+              way.emit-in-Ne-2.ensures.value way.cset-in-Ne.ensures.word in
+            let e = emits_seq b0 b2 bn epre (emits_seq b2 way.borrow-emit-in-Ne.new bn e2 e3) in
+            fin BinaryOp.Ne
+              (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fmov_from_gpr db 1 1, w_fcmp db 0 1, w_cset 0 Cond.Ne ]) hd e)
+              way.in-Ne.is
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦
+            let e2 = w1 b2 way.borrow-emit-in-Lt.new way.fcmp-in-Lt.result (w_fcmp d 0 1)
+              way.emit-in-Lt.ensures.value way.fcmp-in-Lt.ensures.word in
+            let e3 = w1 way.borrow-emit-in-Lt.new bn way.cset-in-Lt.result (w_cset 0 Cond.Mi)
+              way.emit-in-Lt-2.ensures.value way.cset-in-Lt.ensures.word in
+            let e = emits_seq b0 b2 bn epre (emits_seq b2 way.borrow-emit-in-Lt.new bn e2 e3) in
+            fin BinaryOp.Lt
+              (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fmov_from_gpr db 1 1, w_fcmp db 0 1, w_cset 0 Cond.Mi ]) hd e)
+              way.in-Lt.is
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))) ↦
+            let e2 = w1 b2 way.borrow-emit-in-Le.new way.fcmp-in-Le.result (w_fcmp d 0 1)
+              way.emit-in-Le.ensures.value way.fcmp-in-Le.ensures.word in
+            let e3 = w1 way.borrow-emit-in-Le.new bn way.cset-in-Le.result (w_cset 0 Cond.Ls)
+              way.emit-in-Le-2.ensures.value way.cset-in-Le.ensures.word in
+            let e = emits_seq b0 b2 bn epre (emits_seq b2 way.borrow-emit-in-Le.new bn e2 e3) in
+            fin BinaryOp.Le
+              (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fmov_from_gpr db 1 1, w_fcmp db 0 1, w_cset 0 Cond.Ls ]) hd e)
+              way.in-Le.is
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))) ↦
+            let e2 = w1 b2 way.borrow-emit-in-Gt.new way.fcmp-in-Gt.result (w_fcmp d 0 1)
+              way.emit-in-Gt.ensures.value way.fcmp-in-Gt.ensures.word in
+            let e3 = w1 way.borrow-emit-in-Gt.new bn way.cset-in-Gt.result (w_cset 0 Cond.Gt)
+              way.emit-in-Gt-2.ensures.value way.cset-in-Gt.ensures.word in
+            let e = emits_seq b0 b2 bn epre (emits_seq b2 way.borrow-emit-in-Gt.new bn e2 e3) in
+            fin BinaryOp.Gt
+              (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fmov_from_gpr db 1 1, w_fcmp db 0 1, w_cset 0 Cond.Gt ]) hd e)
+              way.in-Gt.is
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))) ↦
+            let e2 = w1 b2 way.borrow-emit-in-Ge.new way.fcmp-in-Ge.result (w_fcmp d 0 1)
+              way.emit-in-Ge.ensures.value way.fcmp-in-Ge.ensures.word in
+            let e3 = w1 way.borrow-emit-in-Ge.new bn way.cset-in-Ge.result (w_cset 0 Cond.Ge)
+              way.emit-in-Ge-2.ensures.value way.cset-in-Ge.ensures.word in
+            let e = emits_seq b0 b2 bn epre (emits_seq b2 way.borrow-emit-in-Ge.new bn e2 e3) in
+            fin BinaryOp.Ge
+              (subst (λ db. EmitsWords b0 bn [ w_fmov_from_gpr db 0 0, w_fmov_from_gpr db 1 1, w_fcmp db 0 1, w_cset 0 Cond.Ge ]) hd e)
+              way.in-Ge.is
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way))))))))))))) ↦
+            elim way.in_default.is [
+              | inl a ↦ bad (BinaryOp.Rem a.field-0) a.is refl
+              | inr (inl a) ↦
+                  elim known.matches!match-op-2.branch [
+                    | inl w ↦ absurd (false≢true (sym known.if-matches-2.is ∙ w.value-is))
+                    | inr w ↦ grind_qf only (w.matches!in_default-op.is, a.is)
+                  ]
+              | inr (inr (inl a)) ↦ bad BinaryOp.BitAnd a.is refl
+              | inr (inr (inr (inl a))) ↦ bad BinaryOp.BitOr a.is refl
+              | inr (inr (inr (inr (inl a)))) ↦ bad BinaryOp.BitXor a.is refl
+              | inr (inr (inr (inr (inr (inl a))))) ↦ bad BinaryOp.BitNand a.is refl
+              | inr (inr (inr (inr (inr (inr (inl a)))))) ↦ bad (BinaryOp.Shl a.field-0) a.is refl
+              | inr (inr (inr (inr (inr (inr (inr (inl a))))))) ↦ bad (BinaryOp.Shr a.field-0) a.is refl
+              | inr (inr (inr (inr (inr (inr (inr (inr (inl a)))))))) ↦ bad BinaryOp.RotateLeft a.is refl
+              | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl a))))))))) ↦ bad BinaryOp.RotateRight a.is refl
+              | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl a)))))))))) ↦ bad BinaryOp.BitDeposit a.is refl
+              | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl a))))))))))) ↦ bad BinaryOp.BitExtract a.is refl
+              | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl a)))))))))))) ↦ bad BinaryOp.CarrylessMul a.is refl
+              | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr a)))))))))))) ↦ bad BinaryOp.ThreeWay a.is refl
+            ]
+      ]

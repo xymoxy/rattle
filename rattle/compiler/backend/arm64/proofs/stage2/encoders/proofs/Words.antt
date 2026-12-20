@@ -14,7 +14,7 @@ from native.Nat use mod-eq_of_lt, mod-lt, pow-add
 from RattleGenerated.Prelude use ThisTarget
 from std.Logic use inl, inr
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
-from std.Bool use cond
+from std.Bool use cond, false, true
 
 mod Words ⦃this_target : ThisTarget⦄ where
 
@@ -130,7 +130,7 @@ pack_bfm op rr immr imms hop hrr hir his =
 
 mod _ where
   from Rattle.arm64_encoders.crate.needs use
-      ubfm64-returns-clause-word-goal, sbfm64-returns-clause-word-goal, mov_reg-returns-clause-word-goal, movz-returns-clause-word-goal, movk-returns-clause-word-goal, movn-returns-clause-word-goal, sub_reg-returns-clause-word-goal, orr_reg-returns-clause-word-goal, add_reg-returns-clause-word-goal, subs_reg-returns-clause-word-goal, mul-returns-clause-word-goal, adds_reg-returns-clause-word-goal, adc_reg-returns-clause-word-goal, adcs_reg-returns-clause-word-goal, sbc_reg-returns-clause-word-goal, sbcs_reg-returns-clause-word-goal, and_reg-returns-clause-word-goal, eor_reg-returns-clause-word-goal, lslv-returns-clause-word-goal, lsrv-returns-clause-word-goal, asrv-returns-clause-word-goal, rorv-returns-clause-word-goal, rorv32-returns-clause-word-goal, udiv-returns-clause-word-goal, sdiv-returns-clause-word-goal, umulh-returns-clause-word-goal, smulh-returns-clause-word-goal, rbit-returns-clause-word-goal, clz-returns-clause-word-goal, rev64-returns-clause-word-goal, rev32-returns-clause-word-goal, rev16-returns-clause-word-goal, mvn_reg-returns-clause-word-goal, lsr_imm-returns-clause-word-goal, cnt_8b-returns-clause-word-goal, addv_8b-returns-clause-word-goal, umov_b0-returns-clause-word-goal, lsl_imm-returns-clause-word-goal, subs_imm-returns-clause-word-goal, asr_imm-returns-clause-word-goal, csel-returns-clause-word-goal, cset-returns-clause-word-goal, fmov_from_gpr-returns-clause-word-goal
+      ubfm64-returns-clause-word-goal, sbfm64-returns-clause-word-goal, mov_reg-returns-clause-word-goal, movz-returns-clause-word-goal, movk-returns-clause-word-goal, movn-returns-clause-word-goal, sub_reg-returns-clause-word-goal, orr_reg-returns-clause-word-goal, add_reg-returns-clause-word-goal, subs_reg-returns-clause-word-goal, mul-returns-clause-word-goal, adds_reg-returns-clause-word-goal, adc_reg-returns-clause-word-goal, adcs_reg-returns-clause-word-goal, sbc_reg-returns-clause-word-goal, sbcs_reg-returns-clause-word-goal, and_reg-returns-clause-word-goal, eor_reg-returns-clause-word-goal, lslv-returns-clause-word-goal, lsrv-returns-clause-word-goal, asrv-returns-clause-word-goal, rorv-returns-clause-word-goal, rorv32-returns-clause-word-goal, udiv-returns-clause-word-goal, sdiv-returns-clause-word-goal, umulh-returns-clause-word-goal, smulh-returns-clause-word-goal, rbit-returns-clause-word-goal, clz-returns-clause-word-goal, rev64-returns-clause-word-goal, rev32-returns-clause-word-goal, rev16-returns-clause-word-goal, mvn_reg-returns-clause-word-goal, lsr_imm-returns-clause-word-goal, cnt_8b-returns-clause-word-goal, addv_8b-returns-clause-word-goal, umov_b0-returns-clause-word-goal, lsl_imm-returns-clause-word-goal, subs_imm-returns-clause-word-goal, asr_imm-returns-clause-word-goal, csel-returns-clause-word-goal, cset-returns-clause-word-goal, fmov_from_gpr-returns-clause-word-goal, fmov_to_gpr-returns-clause-word-goal, ftype-returns-clause-word-goal, fadd-returns-clause-word-goal, fsub-returns-clause-word-goal, fmul-returns-clause-word-goal, fdiv-returns-clause-word-goal, fmin-returns-clause-word-goal, fmax-returns-clause-word-goal, fsqrt-returns-clause-word-goal, fabs-returns-clause-word-goal, fneg-returns-clause-word-goal, frintz-returns-clause-word-goal, frintm-returns-clause-word-goal, frintp-returns-clause-word-goal, frinta-returns-clause-word-goal, frintn-returns-clause-word-goal, fcmp-returns-clause-word-goal
 
   pub ubfm64-returns-clause-word {𝓁} : ubfm64-returns-clause-word-goal {𝓁}
   ubfm64-returns-clause-word known =
@@ -460,4 +460,282 @@ mod _ where
               subst (λ d. known.if-is_double.value ≡ cond d (0x9e670000 + known.args.rn * 32 + known.args.fd) (0x1e270000 + known.args.rn * 32 + known.args.fd))
                 (sym wf.if-is_double.is) (wf.value-is ∙ hpack)
         ]
+
+  pub fmov_to_gpr-returns-clause-word {𝓁} : fmov_to_gpr-returns-clause-word-goal {𝓁}
+  fmov_to_gpr-returns-clause-word known =
+        let (hrd, hfn) = known.requires in
+        elim known.if-is_double.branch [
+          | inl wt ↦
+              let hpack : bit_or 0x9e660000 wt.rd_rn.result ≡ 0x9e660000 + known.args.fn_reg * 32 + known.args.rd =
+                ap (bit_or 0x9e660000) wt.rd_rn.ensures.value
+                ∙ bit_or_aligned 0x9e660000 (known.args.fn_reg * 32 + known.args.rd) 10 omega (omega only (hrd, hfn))
+                ∙ omega in
+              subst (λ d. known.if-is_double.value ≡ cond d (0x9e660000 + known.args.fn_reg * 32 + known.args.rd) (0x1e260000 + known.args.fn_reg * 32 + known.args.rd))
+                (sym wt.if-is_double.is) (wt.value-is ∙ hpack)
+          | inr wf ↦
+              let hpack : bit_or 0x1e260000 wf.rd_rn-else-is_double.result ≡ 0x1e260000 + known.args.fn_reg * 32 + known.args.rd =
+                ap (bit_or 0x1e260000) wf.rd_rn-else-is_double.ensures.value
+                ∙ bit_or_aligned 0x1e260000 (known.args.fn_reg * 32 + known.args.rd) 10 omega (omega only (hrd, hfn))
+                ∙ omega in
+              subst (λ d. known.if-is_double.value ≡ cond d (0x9e660000 + known.args.fn_reg * 32 + known.args.rd) (0x1e260000 + known.args.fn_reg * 32 + known.args.rd))
+                (sym wf.if-is_double.is) (wf.value-is ∙ hpack)
+        ]
+
+  pub ftype-returns-clause-word {𝓁} : ftype-returns-clause-word-goal {𝓁}
+  ftype-returns-clause-word known =
+        elim known.if-is_double.branch [
+          | inl wt ↦ subst (λ d. known.if-is_double.value ≡ cond d 0x00400000 0) (sym wt.if-is_double.is) wt.value-is
+          | inr wf ↦ subst (λ d. known.if-is_double.value ≡ cond d 0x00400000 0) (sym wf.if-is_double.is) wf.value-is
+        ]
+
+  pub fadd-returns-clause-word {𝓁} : fadd-returns-clause-word-goal {𝓁}
+  fadd-returns-clause-word known =
+        let (hfd, hfn, hfm) = known.requires in
+        let hft = known.ftype.ensures.value in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x1e202800 known.ftype.result) known.rd_rn_rm.result ≡ 0x1e202800 + cond db 0x00400000 0 + known.args.fm * 65536 + known.args.fn_r * 32 + known.args.fd) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn_rm.result) (ap (bit_or 0x1e202800) hf ∙ bit_or_window_add 0x1e202800 1 22 1 refl omega)
+              ∙ ap (bit_or (0x1e202800 + 0x00400000)) known.rd_rn_rm.ensures.value
+              ∙ bit_or_op_rd_rn_rm (0x1e202800 + 0x00400000) known.args.fd known.args.fn_r known.args.fm refl refl hfd hfn hfm
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn_rm.result) (ap (bit_or 0x1e202800) hf ∙ bit_or_aligned 0x1e202800 0 0 omega omega ∙ omega)
+              ∙ ap (bit_or 0x1e202800) known.rd_rn_rm.ensures.value
+              ∙ bit_or_op_rd_rn_rm 0x1e202800 known.args.fd known.args.fn_r known.args.fm refl refl hfd hfn hfm
+        ] refl hft
+
+  pub fsub-returns-clause-word {𝓁} : fsub-returns-clause-word-goal {𝓁}
+  fsub-returns-clause-word known =
+        let (hfd, hfn, hfm) = known.requires in
+        let hft = known.ftype.ensures.value in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x1e203800 known.ftype.result) known.rd_rn_rm.result ≡ 0x1e203800 + cond db 0x00400000 0 + known.args.fm * 65536 + known.args.fn_r * 32 + known.args.fd) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn_rm.result) (ap (bit_or 0x1e203800) hf ∙ bit_or_window_add 0x1e203800 1 22 1 refl omega)
+              ∙ ap (bit_or (0x1e203800 + 0x00400000)) known.rd_rn_rm.ensures.value
+              ∙ bit_or_op_rd_rn_rm (0x1e203800 + 0x00400000) known.args.fd known.args.fn_r known.args.fm refl refl hfd hfn hfm
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn_rm.result) (ap (bit_or 0x1e203800) hf ∙ bit_or_aligned 0x1e203800 0 0 omega omega ∙ omega)
+              ∙ ap (bit_or 0x1e203800) known.rd_rn_rm.ensures.value
+              ∙ bit_or_op_rd_rn_rm 0x1e203800 known.args.fd known.args.fn_r known.args.fm refl refl hfd hfn hfm
+        ] refl hft
+
+  pub fmul-returns-clause-word {𝓁} : fmul-returns-clause-word-goal {𝓁}
+  fmul-returns-clause-word known =
+        let (hfd, hfn, hfm) = known.requires in
+        let hft = known.ftype.ensures.value in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x1e200800 known.ftype.result) known.rd_rn_rm.result ≡ 0x1e200800 + cond db 0x00400000 0 + known.args.fm * 65536 + known.args.fn_r * 32 + known.args.fd) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn_rm.result) (ap (bit_or 0x1e200800) hf ∙ bit_or_window_add 0x1e200800 1 22 1 refl omega)
+              ∙ ap (bit_or (0x1e200800 + 0x00400000)) known.rd_rn_rm.ensures.value
+              ∙ bit_or_op_rd_rn_rm (0x1e200800 + 0x00400000) known.args.fd known.args.fn_r known.args.fm refl refl hfd hfn hfm
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn_rm.result) (ap (bit_or 0x1e200800) hf ∙ bit_or_aligned 0x1e200800 0 0 omega omega ∙ omega)
+              ∙ ap (bit_or 0x1e200800) known.rd_rn_rm.ensures.value
+              ∙ bit_or_op_rd_rn_rm 0x1e200800 known.args.fd known.args.fn_r known.args.fm refl refl hfd hfn hfm
+        ] refl hft
+
+  pub fdiv-returns-clause-word {𝓁} : fdiv-returns-clause-word-goal {𝓁}
+  fdiv-returns-clause-word known =
+        let (hfd, hfn, hfm) = known.requires in
+        let hft = known.ftype.ensures.value in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x1e201800 known.ftype.result) known.rd_rn_rm.result ≡ 0x1e201800 + cond db 0x00400000 0 + known.args.fm * 65536 + known.args.fn_r * 32 + known.args.fd) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn_rm.result) (ap (bit_or 0x1e201800) hf ∙ bit_or_window_add 0x1e201800 1 22 1 refl omega)
+              ∙ ap (bit_or (0x1e201800 + 0x00400000)) known.rd_rn_rm.ensures.value
+              ∙ bit_or_op_rd_rn_rm (0x1e201800 + 0x00400000) known.args.fd known.args.fn_r known.args.fm refl refl hfd hfn hfm
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn_rm.result) (ap (bit_or 0x1e201800) hf ∙ bit_or_aligned 0x1e201800 0 0 omega omega ∙ omega)
+              ∙ ap (bit_or 0x1e201800) known.rd_rn_rm.ensures.value
+              ∙ bit_or_op_rd_rn_rm 0x1e201800 known.args.fd known.args.fn_r known.args.fm refl refl hfd hfn hfm
+        ] refl hft
+
+  pub fmin-returns-clause-word {𝓁} : fmin-returns-clause-word-goal {𝓁}
+  fmin-returns-clause-word known =
+        let (hfd, hfn, hfm) = known.requires in
+        let hft = known.ftype.ensures.value in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x1e205800 known.ftype.result) known.rd_rn_rm.result ≡ 0x1e205800 + cond db 0x00400000 0 + known.args.fm * 65536 + known.args.fn_r * 32 + known.args.fd) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn_rm.result) (ap (bit_or 0x1e205800) hf ∙ bit_or_window_add 0x1e205800 1 22 1 refl omega)
+              ∙ ap (bit_or (0x1e205800 + 0x00400000)) known.rd_rn_rm.ensures.value
+              ∙ bit_or_op_rd_rn_rm (0x1e205800 + 0x00400000) known.args.fd known.args.fn_r known.args.fm refl refl hfd hfn hfm
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn_rm.result) (ap (bit_or 0x1e205800) hf ∙ bit_or_aligned 0x1e205800 0 0 omega omega ∙ omega)
+              ∙ ap (bit_or 0x1e205800) known.rd_rn_rm.ensures.value
+              ∙ bit_or_op_rd_rn_rm 0x1e205800 known.args.fd known.args.fn_r known.args.fm refl refl hfd hfn hfm
+        ] refl hft
+
+  pub fmax-returns-clause-word {𝓁} : fmax-returns-clause-word-goal {𝓁}
+  fmax-returns-clause-word known =
+        let (hfd, hfn, hfm) = known.requires in
+        let hft = known.ftype.ensures.value in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x1e204800 known.ftype.result) known.rd_rn_rm.result ≡ 0x1e204800 + cond db 0x00400000 0 + known.args.fm * 65536 + known.args.fn_r * 32 + known.args.fd) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn_rm.result) (ap (bit_or 0x1e204800) hf ∙ bit_or_window_add 0x1e204800 1 22 1 refl omega)
+              ∙ ap (bit_or (0x1e204800 + 0x00400000)) known.rd_rn_rm.ensures.value
+              ∙ bit_or_op_rd_rn_rm (0x1e204800 + 0x00400000) known.args.fd known.args.fn_r known.args.fm refl refl hfd hfn hfm
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn_rm.result) (ap (bit_or 0x1e204800) hf ∙ bit_or_aligned 0x1e204800 0 0 omega omega ∙ omega)
+              ∙ ap (bit_or 0x1e204800) known.rd_rn_rm.ensures.value
+              ∙ bit_or_op_rd_rn_rm 0x1e204800 known.args.fd known.args.fn_r known.args.fm refl refl hfd hfn hfm
+        ] refl hft
+
+  pub fsqrt-returns-clause-word {𝓁} : fsqrt-returns-clause-word-goal {𝓁}
+  fsqrt-returns-clause-word known =
+        let (hfd, hfn) = known.requires in
+        let hft = known.ftype.ensures.value in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x1e21c000 known.ftype.result) known.rd_rn.result ≡ 0x1e21c000 + cond db 0x00400000 0 + known.args.fn_r * 32 + known.args.fd) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e21c000) hf ∙ bit_or_window_add 0x1e21c000 1 22 1 refl omega)
+              ∙ ap (bit_or (0x1e21c000 + 0x00400000)) known.rd_rn.ensures.value
+              ∙ bit_or_aligned (0x1e21c000 + 0x00400000) (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e21c000) hf ∙ bit_or_aligned 0x1e21c000 0 0 omega omega ∙ omega)
+              ∙ ap (bit_or 0x1e21c000) known.rd_rn.ensures.value
+              ∙ bit_or_aligned 0x1e21c000 (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+        ] refl hft
+
+  pub fabs-returns-clause-word {𝓁} : fabs-returns-clause-word-goal {𝓁}
+  fabs-returns-clause-word known =
+        let (hfd, hfn) = known.requires in
+        let hft = known.ftype.ensures.value in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x1e20c000 known.ftype.result) known.rd_rn.result ≡ 0x1e20c000 + cond db 0x00400000 0 + known.args.fn_r * 32 + known.args.fd) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e20c000) hf ∙ bit_or_window_add 0x1e20c000 1 22 1 refl omega)
+              ∙ ap (bit_or (0x1e20c000 + 0x00400000)) known.rd_rn.ensures.value
+              ∙ bit_or_aligned (0x1e20c000 + 0x00400000) (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e20c000) hf ∙ bit_or_aligned 0x1e20c000 0 0 omega omega ∙ omega)
+              ∙ ap (bit_or 0x1e20c000) known.rd_rn.ensures.value
+              ∙ bit_or_aligned 0x1e20c000 (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+        ] refl hft
+
+  pub fneg-returns-clause-word {𝓁} : fneg-returns-clause-word-goal {𝓁}
+  fneg-returns-clause-word known =
+        let (hfd, hfn) = known.requires in
+        let hft = known.ftype.ensures.value in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x1e214000 known.ftype.result) known.rd_rn.result ≡ 0x1e214000 + cond db 0x00400000 0 + known.args.fn_r * 32 + known.args.fd) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e214000) hf ∙ bit_or_window_add 0x1e214000 1 22 1 refl omega)
+              ∙ ap (bit_or (0x1e214000 + 0x00400000)) known.rd_rn.ensures.value
+              ∙ bit_or_aligned (0x1e214000 + 0x00400000) (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e214000) hf ∙ bit_or_aligned 0x1e214000 0 0 omega omega ∙ omega)
+              ∙ ap (bit_or 0x1e214000) known.rd_rn.ensures.value
+              ∙ bit_or_aligned 0x1e214000 (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+        ] refl hft
+
+  pub frintz-returns-clause-word {𝓁} : frintz-returns-clause-word-goal {𝓁}
+  frintz-returns-clause-word known =
+        let (hfd, hfn) = known.requires in
+        let hft = known.ftype.ensures.value in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x1e25c000 known.ftype.result) known.rd_rn.result ≡ 0x1e25c000 + cond db 0x00400000 0 + known.args.fn_r * 32 + known.args.fd) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e25c000) hf ∙ bit_or_window_add 0x1e25c000 1 22 1 refl omega)
+              ∙ ap (bit_or (0x1e25c000 + 0x00400000)) known.rd_rn.ensures.value
+              ∙ bit_or_aligned (0x1e25c000 + 0x00400000) (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e25c000) hf ∙ bit_or_aligned 0x1e25c000 0 0 omega omega ∙ omega)
+              ∙ ap (bit_or 0x1e25c000) known.rd_rn.ensures.value
+              ∙ bit_or_aligned 0x1e25c000 (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+        ] refl hft
+
+  pub frintm-returns-clause-word {𝓁} : frintm-returns-clause-word-goal {𝓁}
+  frintm-returns-clause-word known =
+        let (hfd, hfn) = known.requires in
+        let hft = known.ftype.ensures.value in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x1e254000 known.ftype.result) known.rd_rn.result ≡ 0x1e254000 + cond db 0x00400000 0 + known.args.fn_r * 32 + known.args.fd) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e254000) hf ∙ bit_or_window_add 0x1e254000 1 22 1 refl omega)
+              ∙ ap (bit_or (0x1e254000 + 0x00400000)) known.rd_rn.ensures.value
+              ∙ bit_or_aligned (0x1e254000 + 0x00400000) (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e254000) hf ∙ bit_or_aligned 0x1e254000 0 0 omega omega ∙ omega)
+              ∙ ap (bit_or 0x1e254000) known.rd_rn.ensures.value
+              ∙ bit_or_aligned 0x1e254000 (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+        ] refl hft
+
+  pub frintp-returns-clause-word {𝓁} : frintp-returns-clause-word-goal {𝓁}
+  frintp-returns-clause-word known =
+        let (hfd, hfn) = known.requires in
+        let hft = known.ftype.ensures.value in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x1e24c000 known.ftype.result) known.rd_rn.result ≡ 0x1e24c000 + cond db 0x00400000 0 + known.args.fn_r * 32 + known.args.fd) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e24c000) hf ∙ bit_or_window_add 0x1e24c000 1 22 1 refl omega)
+              ∙ ap (bit_or (0x1e24c000 + 0x00400000)) known.rd_rn.ensures.value
+              ∙ bit_or_aligned (0x1e24c000 + 0x00400000) (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e24c000) hf ∙ bit_or_aligned 0x1e24c000 0 0 omega omega ∙ omega)
+              ∙ ap (bit_or 0x1e24c000) known.rd_rn.ensures.value
+              ∙ bit_or_aligned 0x1e24c000 (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+        ] refl hft
+
+  pub frinta-returns-clause-word {𝓁} : frinta-returns-clause-word-goal {𝓁}
+  frinta-returns-clause-word known =
+        let (hfd, hfn) = known.requires in
+        let hft = known.ftype.ensures.value in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x1e264000 known.ftype.result) known.rd_rn.result ≡ 0x1e264000 + cond db 0x00400000 0 + known.args.fn_r * 32 + known.args.fd) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e264000) hf ∙ bit_or_window_add 0x1e264000 1 22 1 refl omega)
+              ∙ ap (bit_or (0x1e264000 + 0x00400000)) known.rd_rn.ensures.value
+              ∙ bit_or_aligned (0x1e264000 + 0x00400000) (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e264000) hf ∙ bit_or_aligned 0x1e264000 0 0 omega omega ∙ omega)
+              ∙ ap (bit_or 0x1e264000) known.rd_rn.ensures.value
+              ∙ bit_or_aligned 0x1e264000 (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+        ] refl hft
+
+  pub frintn-returns-clause-word {𝓁} : frintn-returns-clause-word-goal {𝓁}
+  frintn-returns-clause-word known =
+        let (hfd, hfn) = known.requires in
+        let hft = known.ftype.ensures.value in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or 0x1e244000 known.ftype.result) known.rd_rn.result ≡ 0x1e244000 + cond db 0x00400000 0 + known.args.fn_r * 32 + known.args.fd) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e244000) hf ∙ bit_or_window_add 0x1e244000 1 22 1 refl omega)
+              ∙ ap (bit_or (0x1e244000 + 0x00400000)) known.rd_rn.ensures.value
+              ∙ bit_or_aligned (0x1e244000 + 0x00400000) (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or t known.rd_rn.result) (ap (bit_or 0x1e244000) hf ∙ bit_or_aligned 0x1e244000 0 0 omega omega ∙ omega)
+              ∙ ap (bit_or 0x1e244000) known.rd_rn.ensures.value
+              ∙ bit_or_aligned 0x1e244000 (known.args.fn_r * 32 + known.args.fd) 10 omega (omega only (hfd, hfn))
+              ∙ omega
+        ] refl hft
+
+  pub fcmp-returns-clause-word {𝓁} : fcmp-returns-clause-word-goal {𝓁}
+  fcmp-returns-clause-word known =
+        let (hfn, hfm) = known.requires in
+        let hft = known.ftype.ensures.value in
+        let h1 : ((bit_and known.args.fm 31) * 65536) % 2 ^ 32 ≡ known.args.fm * 65536 =
+          ap (λ x. (x * 65536) % 2 ^ 32) (bit_and_lt known.args.fm 5 hfm) ∙ mod32_id _ (omega only hfm) in
+        let h2 : ((bit_and known.args.fn_r 31) * 32) % 2 ^ 32 ≡ known.args.fn_r * 32 =
+          ap (λ x. (x * 32) % 2 ^ 32) (bit_and_lt known.args.fn_r 5 hfn) ∙ mod32_id _ (omega only hfn) in
+        elim known.args.d as (λ db. known.args.d ≡ db → known.ftype.result ≡ cond db 0x00400000 0 → bit_or (bit_or (bit_or 0x1e202000 known.ftype.result) (((bit_and known.args.fm 31) * 65536) % 2 ^ 32)) (((bit_and known.args.fn_r 31) * 32) % 2 ^ 32) ≡ 0x1e202000 + cond db 0x00400000 0 + known.args.fm * 65536 + known.args.fn_r * 32) [
+          | true ↦ λ _ hf.
+              ap (λ t. bit_or (bit_or t (((bit_and known.args.fm 31) * 65536) % 2 ^ 32)) (((bit_and known.args.fn_r 31) * 32) % 2 ^ 32)) (ap (bit_or 0x1e202000) hf ∙ bit_or_window_add 0x1e202000 1 22 1 refl omega)
+              ∙ ap (λ x. bit_or (bit_or (0x1e202000 + 0x00400000) x) (((bit_and known.args.fn_r 31) * 32) % 2 ^ 32)) h1
+              ∙ ap (λ y. bit_or (bit_or (0x1e202000 + 0x00400000) (known.args.fm * 65536)) y) h2
+              ∙ ap (λ t. bit_or t (known.args.fn_r * 32)) (bit_or_window_add (0x1e202000 + 0x00400000) known.args.fm 16 5 refl hfm)
+              ∙ bit_or_aligned (0x1e202000 + 0x00400000 + known.args.fm * 65536) (known.args.fn_r * 32) 10 omega (omega only hfn)
+              ∙ omega
+          | false ↦ λ _ hf.
+              ap (λ t. bit_or (bit_or t (((bit_and known.args.fm 31) * 65536) % 2 ^ 32)) (((bit_and known.args.fn_r 31) * 32) % 2 ^ 32)) (ap (bit_or 0x1e202000) hf ∙ bit_or_aligned 0x1e202000 0 0 omega omega ∙ omega)
+              ∙ ap (λ x. bit_or (bit_or 0x1e202000 x) (((bit_and known.args.fn_r 31) * 32) % 2 ^ 32)) h1
+              ∙ ap (λ y. bit_or (bit_or 0x1e202000 (known.args.fm * 65536)) y) h2
+              ∙ ap (λ t. bit_or t (known.args.fn_r * 32)) (bit_or_window_add 0x1e202000 known.args.fm 16 5 refl hfm)
+              ∙ bit_or_aligned (0x1e202000 + known.args.fm * 65536) (known.args.fn_r * 32) 10 omega (omega only hfn)
+              ∙ omega
+        ] refl hft
 

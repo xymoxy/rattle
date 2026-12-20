@@ -161,3 +161,54 @@ w_cset rd c = 0x9a9f07e0 + invert_code (cond_code c) * 4096 + rd
 abbrev pub w_fmov_from_gpr : Bool → ℕ → ℕ → ℕ
 w_fmov_from_gpr is_double fd rn = cond is_double (0x9e670000 + rn * 32 + fd) (0x1e270000 + rn * 32 + fd)
 
+abbrev pub w_fmov_to_gpr : Bool → ℕ → ℕ → ℕ
+w_fmov_to_gpr is_double rd fn_reg = cond is_double (0x9e660000 + fn_reg * 32 + rd) (0x1e260000 + fn_reg * 32 + rd)
+
+abbrev pub w_ftype : Bool → ℕ
+w_ftype is_double = cond is_double 0x00400000 0
+
+abbrev pub w_fadd : Bool → ℕ → ℕ → ℕ → ℕ
+w_fadd d fd fn_r fm = 0x1e202800 + cond d 0x00400000 0 + fm * 65536 + fn_r * 32 + fd
+
+abbrev pub w_fsub : Bool → ℕ → ℕ → ℕ → ℕ
+w_fsub d fd fn_r fm = 0x1e203800 + cond d 0x00400000 0 + fm * 65536 + fn_r * 32 + fd
+
+abbrev pub w_fmul : Bool → ℕ → ℕ → ℕ → ℕ
+w_fmul d fd fn_r fm = 0x1e200800 + cond d 0x00400000 0 + fm * 65536 + fn_r * 32 + fd
+
+abbrev pub w_fdiv : Bool → ℕ → ℕ → ℕ → ℕ
+w_fdiv d fd fn_r fm = 0x1e201800 + cond d 0x00400000 0 + fm * 65536 + fn_r * 32 + fd
+
+abbrev pub w_fmin : Bool → ℕ → ℕ → ℕ → ℕ
+w_fmin d fd fn_r fm = 0x1e205800 + cond d 0x00400000 0 + fm * 65536 + fn_r * 32 + fd
+
+abbrev pub w_fmax : Bool → ℕ → ℕ → ℕ → ℕ
+w_fmax d fd fn_r fm = 0x1e204800 + cond d 0x00400000 0 + fm * 65536 + fn_r * 32 + fd
+
+abbrev pub w_fsqrt : Bool → ℕ → ℕ → ℕ
+w_fsqrt d fd fn_r = 0x1e21c000 + cond d 0x00400000 0 + fn_r * 32 + fd
+
+abbrev pub w_fabs : Bool → ℕ → ℕ → ℕ
+w_fabs d fd fn_r = 0x1e20c000 + cond d 0x00400000 0 + fn_r * 32 + fd
+
+abbrev pub w_fneg : Bool → ℕ → ℕ → ℕ
+w_fneg d fd fn_r = 0x1e214000 + cond d 0x00400000 0 + fn_r * 32 + fd
+
+abbrev pub w_frintz : Bool → ℕ → ℕ → ℕ
+w_frintz d fd fn_r = 0x1e25c000 + cond d 0x00400000 0 + fn_r * 32 + fd
+
+abbrev pub w_frintm : Bool → ℕ → ℕ → ℕ
+w_frintm d fd fn_r = 0x1e254000 + cond d 0x00400000 0 + fn_r * 32 + fd
+
+abbrev pub w_frintp : Bool → ℕ → ℕ → ℕ
+w_frintp d fd fn_r = 0x1e24c000 + cond d 0x00400000 0 + fn_r * 32 + fd
+
+abbrev pub w_frinta : Bool → ℕ → ℕ → ℕ
+w_frinta d fd fn_r = 0x1e264000 + cond d 0x00400000 0 + fn_r * 32 + fd
+
+abbrev pub w_frintn : Bool → ℕ → ℕ → ℕ
+w_frintn d fd fn_r = 0x1e244000 + cond d 0x00400000 0 + fn_r * 32 + fd
+
+abbrev pub w_fcmp : Bool → ℕ → ℕ → ℕ
+w_fcmp d fn_r fm = 0x1e202000 + cond d 0x00400000 0 + fm * 65536 + fn_r * 32
+
