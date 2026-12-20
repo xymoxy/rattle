@@ -74,7 +74,20 @@ Updated: 2026-12-20 (local branch `experiment/arm64-proof`).
   - Preconditions surfaced by formal proof: `copy_fixed` requires `dst, src ∉ {X9, X15}`, `src == X10 → dst != X13` (since `mov_reg(X13, X10)` runs before `dst` address setup), and `(after_label == len(words)) ∨ (frame == 0) ∨ (src != FP)` at entry so the first `load_at` cannot forward a stale store before the copy.
   - Verified (`prove_stage2.py all`): 47 logic libraries (19.9 s cold), `arm64_access` (1.2 s + 0.4 s), `arm64_encoders` (1.6 s + 0.4 s), `arm64_buf` (2.4 s + 0.5 s) — all PROVED, TYPED, and exported as `.interface` + `.contracts`; 0 `postulate`/`sorry`/`admit`/`axiom`/`on_trust`.
 
+### Step 3.4: `emit.rt` frame & values (`stage2/emit_frame`, 12 verbatim functions/methods) (DONE)
+- **Backend UB & totality fixes (separate cherry-pickable commits):**
+  - `78445d889`: replaced out-of-range `u128 as u64` casts (`emit.rt:215,234,302` — UB for any `u128 >= 2^64`) with `(bits & 0xffff_ffff_ffff_ffffu128) as u64` and `u64 as i64` casts (`emit.rt:33,296`) with `.cast_signed()`.
+  - Removed unnecessary `#[partial]` from `CodeBuf::copy_fixed` in `buf.rt` (its `size - done` loop is trivially terminating) and proved totality in `stage2/buf/proofs/Invariants.antt`.
+- **`stage2/buf` composability upgrade (`LastNotStore`):**
+  - Added `LastNotStore` to `EmitsLoadImm`, `EmitsAddConst`, `EmitsSubConst`, `EmitsAddIndex`, and `EmitsLoadAt` (`inl` branch), and weakened `copy_fixed` requires to `LastNotStore self.old ⊎ (self.old.frame ≡ 0) ⊎ (src ≡ 29 → ⊥)` so `load_word`/`load_128`/`eval_place`/`write_operand_to` compose cleanly without stack-store forwarding interference.
+- **Verbatim `emit.rt` frame & value proofs (`stage2/emit_frame/`, 12 functions/methods proved against `RattleArm64`):**
+  - Proved: `neg_off`, `align_up`, `FnCtx::{home, resolve_ty, operand_ty, load_word, load_128, store_word, store_128, write_operand_to, eval_place}` (plus `Home` struct).
+  - `write_operand_to`: covers `sz == 0`, `Operand::Copy` (via `copy_fixed`), `Operand::Constant` (1/2/4/8-byte single store AND `sz > 8` 8-byte low + zero-pad loop with termination measure `sz - done`), and `Operand::WideConstant` (16-byte split `lo`/`hi` stores), proving byte-exact `WriteOpPost`.
+  - `eval_place`: proves exact final type (`place_final_ty`) and exact effective address (`eval_place_addr`) across arbitrary projection chains (`Field` including `MaybeUninit` and `Shape::field`, `Element` for `Array`/`Simd`, `Further`, and `Unaligned`) via continuation loop invariant `loop-proj`.
+  - Preconditions surfaced by formal proof: `load_128` requires `lo ≠ X29` (loading `lo` must not clobber the frame pointer before loading `hi`); `eval_place` requires `dst_reg ≠ X29` (the running address register must not clobber the frame pointer before loading index operands).
+  - Verified (`prove_stage2.py all`): `arm64_access` (1.3 s + 0.4 s), `arm64_encoders` (1.7 s + 0.4 s), `arm64_buf` (1.9 s + 0.4 s), `arm64_emit_frame` (2.0 s + 0.4 s) — all PROVED, TYPED, and exported as `.interface` + `.contracts`; 0 shortcuts.
+
 ## Next
 
-- **Step 3.4:** `emit.rt` frame & values (`load_word`, `store_word`, `load_128`, `store_128`, `write_operand_to`, `eval_place`).
-- **Step 3.5+:** `emit.rt` assignments/constants/calls/control flow, optimizers (`copies.rt`, `promote.rt`), vectors (`emit_vector`), Stage 3 (Linux & macOS).
+- **Step 3.5:** `emit.rt` assignments & constants (`emit_read_constant`, `emit_read_variant`, `emit_assign`, connecting Stage 1 theorems).
+- **Step 3.6+:** `emit.rt` calls/control flow, optimizers (`copies.rt`, `promote.rt`), vectors (`emit_vector`), Stage 3 (Linux & macOS).

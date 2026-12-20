@@ -21,7 +21,7 @@ from Rattle.arm64_buf.specs use
     BufAppended, CopyFixedPost, CopyFixedPre, EmitsAddConst, EmitsAddIndex, EmitsBranchTo,
     EmitsCallImport, EmitsCopyFixed, EmitsLoadAt, EmitsLoadImm, EmitsLoadItemAddr,
     EmitsLoadItemOffset, EmitsMemcmp, EmitsMemcpyUp, EmitsMemmove, EmitsMemset, EmitsStoreAt,
-    EmitsSubConst, ForwardedOk, HasFrame, LabelBound, PatchKindValid, PatchesInBounds,
+    EmitsSubConst, ForwardedOk, HasFrame, LabelBound, LastNotStore, PatchKindValid, PatchesInBounds,
     PatchesValid, ResolvedPrefix, ResolvedWindow, StackOffsetOk, eff_addr, patch_instr
 from Rattle.arm64_buf.types use BranchKind, BranchPatch, CodeBuf, Fixup, FixupKind, ItemKey
 from Rattle.arm64_encoders.specs use width_bits, width_bytes
@@ -29,7 +29,7 @@ from Rattle.arm64_encoders.types use Cond, Width
 from RattleArm64.Decode use decode
 from RattleArm64.Step use Registers, addr_of_mode, all_read, all_write, read_sp, read_xzr, sp_aligned
 from RattleArm64.Syntax use
-    AddrMode, atomic_size_bytes, blr, br, branch_reg, decode_atomic_size, load_store, load_u,
+    AddrMode, Instr, atomic_size_bytes, blr, br, branch_reg, decode_atomic_size, load_store, load_u,
     store_m, unscaled_off, unsigned_off
 from RattleArm64.Words use from_signed, read_le, sign_extend, trunc, write_le
 from RattleFunction.Processor use Cpu, Rights
@@ -277,6 +277,20 @@ LastStoreOk new frame base off =
         → decode last ≡ some (load_store (decode_atomic_size sz) store_m mode rn rt')
         → (r : Registers) → HasFrame frame r
         → (addr_of_mode (atomic_size_bytes (decode_atomic_size sz)) mode r rn).0 ≡ eff_addr r base off)
+
+abbrev is_store_instr : Option Instr → Bool
+is_store_instr (some (load_store _ store_m _ _ _)) = true
+is_store_instr _ = false
+
+last_not_store_snoc : {ins : Instr} (old_w : List ℕ) (new : CodeBuf) (w : ℕ)
+    → new.words ≡ old_w ++ [ w ]
+    → decode w ≡ some ins
+    → is_store_instr (some ins) ≡ false
+    → LastNotStore new
+last_not_store_snoc old_w new w hw hdec hf last sz mode rn rt' _ hget hst =
+    let heq : last ≡ w =
+      some_inj.0 (sym hget ∙ subst (λ xs. get_elem? xs (length xs - 1) ≡ some w) (sym hw) (get_last_snoc old_w w)) in
+    std.Bool.true≢false (sym (ap is_store_instr (sym hdec ∙ ap decode (sym heq) ∙ hst)) ∙ hf)
 
 decode_store_inj : {s1 s2 : RattleArm64.Syntax.AtomicSize} {rn1 rn2 rt1 rt2 : ℕ} {m1 m2 : AddrMode}
     → some (load_store s1 store_m m1 rn1 rt1)
@@ -811,6 +825,7 @@ mod _ where
   impl-CodeBuf-load_imm-returns-then-val-eq18446744073709551615 known =
       let (hw, hfr, hal, hlb, hpa, hfx, hsb) = known.emit.ensures.value in
       ([ known.movn.result ], hw, hfr, hal, hlb, hpa, hfx, hsb,
+       last_not_store_snoc known.args.self.old.words known.args.self.new known.movn.result hw known.movn.ensures.value refl,
        exec_conseq [ known.movn.result ] (λ _ _ p. p)
          (λ before after (hv, fr). (hv ∙ sym known.if-val-eq18446744073709551615.is, fr))
          (exec_movn_zero known.movn.result known.args.rd known.requires known.movn.ensures.value))
@@ -840,6 +855,7 @@ mod _ where
                 way.movk-then-c3-ne0.ensures.value run1 in
             ([ known.movz-then-c2-ne0.result ] ++ [ way.movk-then-c3-ne0.result ],
              hw_all, hfr2 ∙ hfr1, hal2 ∙ hal1, hlb2 ∙ hlb1, hpa2 ∙ hpa1, hfx2 ∙ hfx1, hsb2 ∙ hsb1,
+             last_not_store_snoc _ known.args.self.new way.movk-then-c3-ne0.result hw2 way.movk-then-c3-ne0.ensures.value refl,
              exec_conseq _ (λ _ _ p. p) (λ _ _ (hv, fr). (hv ∙ hval_eq, fr)) run2)
         | inr way ↦
             let hval_eq : known.c2.result * 2 ^ 32 ≡ known.args.val =
@@ -852,6 +868,7 @@ mod _ where
              ap (λ s. s.patches) way.end-self ∙ hpa1,
              ap (λ s. s.fixups) way.end-self ∙ hfx1,
              ap (λ s. s.short_branches) way.end-self ∙ hsb1,
+             last_not_store_snoc known.args.self.old.words known.args.self.new known.movz-then-c2-ne0.result (ap (λ s. s.words) way.end-self ∙ hw1) known.movz-then-c2-ne0.ensures.value refl,
              exec_conseq _ (λ _ _ p. p) (λ _ _ (hv, fr). (hv ∙ hval_eq, fr)) run1)
       ]
 
@@ -866,6 +883,7 @@ mod _ where
       let hval_eq : known.c3.result * 2 ^ 48 ≡ known.args.val =
         omega only (hdecomp, hc0, hc1, hc2, hc3, known.if-c0-ne0.is, known.if-c1-ne0-else-val-eq0.is, known.if-c2-ne0.is) in
       ([ known.movz-else-c2-ne0.result ], hw, hfr, hal, hlb, hpa, hfx, hsb,
+       last_not_store_snoc known.args.self.old.words known.args.self.new known.movz-else-c2-ne0.result hw known.movz-else-c2-ne0.ensures.value refl,
        exec_conseq _ (λ _ _ p. p) (λ _ _ (hv, fr). (hv ∙ hval_eq, fr))
          (exec_movz known.movz-else-c2-ne0.result known.args.rd known.c3.result 3 hrd hc3_lt' omega known.movz-else-c2-ne0.ensures.value))
 
@@ -889,6 +907,7 @@ mod _ where
           × (known.after-if-c0-ne0.self.patches ≡ known.args.self.old.patches)
           × (known.after-if-c0-ne0.self.fixups ≡ known.args.self.old.fixups)
           × (known.after-if-c0-ne0.self.short_branches ≡ known.args.self.old.short_branches)
+          × LastNotStore known.after-if-c0-ne0.self
           × Execs ws (λ _ _. Unit)
               (λ before after. (after.registers.x known.args.rd ≡ lo32) × Frame (λ i. eqb i known.args.rd) false false false before after) =
         elim known.after-if-c0-ne0.branch [
@@ -908,7 +927,8 @@ mod _ where
                      ap (λ s. s.labels) hs ∙ hlb1 ∙ hlb0,
                      ap (λ s. s.patches) hs ∙ hpa1 ∙ hpa0,
                      ap (λ s. s.fixups) hs ∙ hfx1 ∙ hfx0,
-                     ap (λ s. s.short_branches) hs ∙ hsb1 ∙ hsb0, run1)
+                     ap (λ s. s.short_branches) hs ∙ hsb1 ∙ hsb0,
+                     last_not_store_snoc _ known.after-if-c0-ne0.self w1.movk.result (ap (λ s. s.words) hs ∙ hw1) w1.movk.ensures.value refl, run1)
                 | inr w1 ↦
                     let hs = w0.self-is ∙ w1.self-is in
                     let run0' = exec_conseq [ w0.movz.result ] (λ _ _ p. p)
@@ -919,7 +939,8 @@ mod _ where
                      ap (λ s. s.labels) hs ∙ hlb0,
                      ap (λ s. s.patches) hs ∙ hpa0,
                      ap (λ s. s.fixups) hs ∙ hfx0,
-                     ap (λ s. s.short_branches) hs ∙ hsb0, run0')
+                     ap (λ s. s.short_branches) hs ∙ hsb0,
+                     last_not_store_snoc known.args.self.old.words known.after-if-c0-ne0.self w0.movz.result (ap (λ s. s.words) hs ∙ hw0) w0.movz.ensures.value refl, run0')
               ]
           | inr w0 ↦
               let (hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1) = w0.emit-then-c1-ne0-2.ensures.value in
@@ -932,9 +953,10 @@ mod _ where
                ap (λ s. s.labels) w0.self-is ∙ hlb1,
                ap (λ s. s.patches) w0.self-is ∙ hpa1,
                ap (λ s. s.fixups) w0.self-is ∙ hfx1,
-               ap (λ s. s.short_branches) w0.self-is ∙ hsb1, run1')
+               ap (λ s. s.short_branches) w0.self-is ∙ hsb1,
+               last_not_store_snoc known.args.self.old.words known.after-if-c0-ne0.self w0.movz-then-c1-ne0.result (ap (λ s. s.words) w0.self-is ∙ hw1) w0.movz-then-c1-ne0.ensures.value refl, run1')
         ] in
-      let (ws_a, hw_a, hfr_a, hal_a, hlb_a, hpa_a, hfx_a, hsb_a, run_a) = stage_a in
+      let (ws_a, hw_a, hfr_a, hal_a, hlb_a, hpa_a, hfx_a, hsb_a, hlns_a, run_a) = stage_a in
       let lo48 = lo32 + known.c2.result * 2 ^ 32 in
       let hlo48_lt : lo48 < 2 ^ 48 = omega only (hlo32_lt, hc2_lt') in
       -- Stage B: optionally add `c2 << 32`
@@ -946,6 +968,7 @@ mod _ where
           × (known.if-c2-ne0-2.self.patches ≡ known.args.self.old.patches)
           × (known.if-c2-ne0-2.self.fixups ≡ known.args.self.old.fixups)
           × (known.if-c2-ne0-2.self.short_branches ≡ known.args.self.old.short_branches)
+          × LastNotStore known.if-c2-ne0-2.self
           × Execs ws (λ _ _. Unit)
               (λ before after. (after.registers.x known.args.rd ≡ lo48) × Frame (λ i. eqb i known.args.rd) false false false before after) =
         elim known.if-c2-ne0-2.branch [
@@ -959,7 +982,8 @@ mod _ where
                ap (λ s. s.labels) w2.self-is ∙ hlb2 ∙ hlb_a,
                ap (λ s. s.patches) w2.self-is ∙ hpa2 ∙ hpa_a,
                ap (λ s. s.fixups) w2.self-is ∙ hfx2 ∙ hfx_a,
-               ap (λ s. s.short_branches) w2.self-is ∙ hsb2 ∙ hsb_a, run_b)
+               ap (λ s. s.short_branches) w2.self-is ∙ hsb2 ∙ hsb_a,
+               last_not_store_snoc _ known.if-c2-ne0-2.self w2.movk-then-c2-ne0.result (ap (λ s. s.words) w2.self-is ∙ hw2) w2.movk-then-c2-ne0.ensures.value refl, run_b)
           | inr w2 ↦
               (ws_a, ap (λ s. s.words) w2.self-is ∙ hw_a,
                ap (λ s. s.frame) w2.self-is ∙ hfr_a,
@@ -968,9 +992,10 @@ mod _ where
                ap (λ s. s.patches) w2.self-is ∙ hpa_a,
                ap (λ s. s.fixups) w2.self-is ∙ hfx_a,
                ap (λ s. s.short_branches) w2.self-is ∙ hsb_a,
+               subst LastNotStore (sym w2.self-is) hlns_a,
                exec_conseq ws_a (λ _ _ p. p) (λ _ _ (hv, fr). (hv ∙ omega only w2.if-c2-ne0-2.is, fr)) run_a)
         ] in
-      let (ws_b, hw_b, hfr_b, hal_b, hlb_b, hpa_b, hfx_b, hsb_b, run_b) = stage_b in
+      let (ws_b, hw_b, hfr_b, hal_b, hlb_b, hpa_b, hfx_b, hsb_b, hlns_b, run_b) = stage_b in
       -- Stage C: optionally add `c3 << 48`
       elim known.if-c3-ne0-2.branch [
         | inl w3 ↦
@@ -981,6 +1006,7 @@ mod _ where
               omega only (hdecomp, hc0, hc1, hc2, hc3) in
             (ws_b ++ [ w3.movk-then-c3-ne0-2.result ], hw_all,
              hfr3 ∙ hfr_b, hal3 ∙ hal_b, hlb3 ∙ hlb_b, hpa3 ∙ hpa_b, hfx3 ∙ hfx_b, hsb3 ∙ hsb_b,
+             last_not_store_snoc _ known.args.self.new w3.movk-then-c3-ne0-2.result hw3 w3.movk-then-c3-ne0-2.ensures.value refl,
              exec_conseq _ (λ _ _ p. p) (λ _ _ (hv, fr). (hv ∙ hval_eq, fr)) run_c)
         | inr w3 ↦
             let hval_eq : lo48 ≡ known.args.val =
@@ -993,6 +1019,7 @@ mod _ where
              ap (λ s. s.patches) w3.end-self ∙ hpa_b,
              ap (λ s. s.fixups) w3.end-self ∙ hfx_b,
              ap (λ s. s.short_branches) w3.end-self ∙ hsb_b,
+             subst LastNotStore (sym w3.end-self) hlns_b,
              exec_conseq ws_b (λ _ _ p. p) (λ _ _ (hv, fr). (hv ∙ hval_eq, fr)) run_b)
       ]
 
@@ -1008,6 +1035,7 @@ mod _ where
                   let (hw, hfr, hal, hlb, hpa, hfx, hsb) = wne.emit.ensures.value in
                   let run = exec_add_sub_imm wne.mov_sp.result 0 0 rd rn 0 omega omega hrd hrn omega wne.mov_sp.ensures.value in
                   ([ wne.mov_sp.result ], hw, hfr, hal, hlb, hpa, hfx, hsb,
+                   λ _. last_not_store_snoc known.args.self.old.words known.args.self.new wne.mov_sp.result hw wne.mov_sp.ensures.value refl,
                    exec_conseq _ (λ _ _ p. p)
                      (λ before after (hv, hvx, fr).
                        (hv ∙ ap (λ k. trunc 64 (read_sp before.registers rn + k)) (sym w0.if-n-eq0.is),
@@ -1023,6 +1051,7 @@ mod _ where
                    ap (λ s. s.patches) weq.end-self,
                    ap (λ s. s.fixups) weq.end-self,
                    ap (λ s. s.short_branches) weq.end-self,
+                   λ hlns. subst LastNotStore (sym weq.end-self) hlns,
                    exec_conseq [] (λ _ _ p. p)
                      (λ before after ha.
                        let ha_lt : read_sp before.registers rn < 2 ^ 64 =
@@ -1049,6 +1078,7 @@ mod _ where
                   let (hw, hfr, hal, hlb, hpa, hfx, hsb) = w1.emit-then-n-lt4096.ensures.value in
                   let run = exec_add_sub_imm w1.add_imm.result 0 0 rd rn n omega omega hrd hrn w1.if-n-lt4096.is w1.add_imm.ensures.value in
                   ([ w1.add_imm.result ], hw, hfr, hal, hlb, hpa, hfx, hsb,
+                   λ _. last_not_store_snoc known.args.self.old.words known.args.self.new w1.add_imm.result hw w1.add_imm.ensures.value refl,
                    exec_conseq _ (λ _ _ p. p)
                      (λ _ _ (hv, hvx, fr). (hv, λ hrd31 _. hvx hrd31, frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
                      run)
@@ -1068,6 +1098,7 @@ mod _ where
                               let run2 = exec_add_sub_imm wlo.add_imm-then-lo-ne0.result 0 0 rd rd w24.lo.result omega omega hrd hrd hlo_lt wlo.add_imm-then-lo-ne0.ensures.value in
                               ([ w24.add_imm12.result ] ++ [ wlo.add_imm-then-lo-ne0.result ],
                                hw_all, hfr2 ∙ hfr1, hal2 ∙ hal1, hlb2 ∙ hlb1, hpa2 ∙ hpa1, hfx2 ∙ hfx1, hsb2 ∙ hsb1,
+                               λ _. last_not_store_snoc _ known.args.self.new wlo.add_imm-then-lo-ne0.result hw2 wlo.add_imm-then-lo-ne0.ensures.value refl,
                                exec_conseq _ (λ _ _ p. p)
                                  (λ before after (mid, (hv1, _, fr1), (hv2, hvx2, fr2)).
                                    let hval : read_sp after.registers rd ≡ trunc 64 (read_sp before.registers rn + n) =
@@ -1093,6 +1124,7 @@ mod _ where
                                ap (λ s. s.patches) wloz.end-self ∙ hpa1,
                                ap (λ s. s.fixups) wloz.end-self ∙ hfx1,
                                ap (λ s. s.short_branches) wloz.end-self ∙ hsb1,
+                               λ _. last_not_store_snoc known.args.self.old.words known.args.self.new w24.add_imm12.result (ap (λ s. s.words) wloz.end-self ∙ hw1) w24.add_imm12.ensures.value refl,
                                exec_conseq _ (λ _ _ p. p)
                                  (λ before after (hv, hvx, fr).
                                    (hv ∙ ap (λ k. trunc 64 (read_sp before.registers rn + k)) hn_eq,
@@ -1101,13 +1133,14 @@ mod _ where
                                  run1)
                         ]
                     | inr wbig ↦
-                        let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, run1) = wbig.load_imm.ensures.value in
+                        let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = wbig.load_imm.ensures.value in
                         let (hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2) = wbig.emit-else-n-lt16777216.ensures.value in
                         let hw_all = hw2 ∙ ap (λ xs. xs ++ [ wbig.add_sp_reg.result ]) hw1 ∙ app_assoc known.args.self.old.words ws1 [ wbig.add_sp_reg.result ] in
                         let run2 = exec_add_sub_sp_reg wbig.add_sp_reg.result false rd rn 15 hrd hrn omega wbig.add_sp_reg.ensures.value in
                         let hrn_ne15 : rn ≡ 15 → ⊥ = λ e. omega only (hrn15 e, wbig.if-n-lt16777216.is) in
                         (ws1 ++ [ wbig.add_sp_reg.result ], hw_all,
                          hfr2 ∙ hfr1, hal2 ∙ hal1, hlb2 ∙ hlb1, hpa2 ∙ hpa1, hfx2 ∙ hfx1, hsb2 ∙ hsb1,
+                         λ _. last_not_store_snoc _ known.args.self.new wbig.add_sp_reg.result hw2 wbig.add_sp_reg.ensures.value refl,
                          exec_conseq _ (λ _ _ p. p)
                            (λ before after (mid, (hv1, fr1), (hv2, hvx2, fr2)).
                              let hrn_same : read_sp mid.registers rn ≡ read_sp before.registers rn =
@@ -1141,6 +1174,7 @@ mod _ where
                   let (hw, hfr, hal, hlb, hpa, hfx, hsb) = wne.emit.ensures.value in
                   let run = exec_add_sub_imm wne.mov_sp.result 0 0 rd rn 0 omega omega hrd hrn omega wne.mov_sp.ensures.value in
                   ([ wne.mov_sp.result ], hw, hfr, hal, hlb, hpa, hfx, hsb,
+                   λ _. last_not_store_snoc known.args.self.old.words known.args.self.new wne.mov_sp.result hw wne.mov_sp.ensures.value refl,
                    exec_conseq _ (λ _ _ p. p)
                      (λ before after (hv, hvx, fr).
                        (hv ∙ omega only w0.if-n-eq0.is,
@@ -1156,6 +1190,7 @@ mod _ where
                    ap (λ s. s.patches) weq.end-self,
                    ap (λ s. s.fixups) weq.end-self,
                    ap (λ s. s.short_branches) weq.end-self,
+                   λ hlns. subst LastNotStore (sym weq.end-self) hlns,
                    exec_conseq [] (λ _ _ p. p)
                      (λ before after ha.
                        let ha_lt : read_sp before.registers rn < 2 ^ 64 =
@@ -1182,6 +1217,7 @@ mod _ where
                   let (hw, hfr, hal, hlb, hpa, hfx, hsb) = w1.emit-then-n-lt4096.ensures.value in
                   let run = exec_add_sub_imm w1.sub_imm.result 1 0 rd rn n omega omega hrd hrn w1.if-n-lt4096.is w1.sub_imm.ensures.value in
                   ([ w1.sub_imm.result ], hw, hfr, hal, hlb, hpa, hfx, hsb,
+                   λ _. last_not_store_snoc known.args.self.old.words known.args.self.new w1.sub_imm.result hw w1.sub_imm.ensures.value refl,
                    exec_conseq _ (λ _ _ p. p)
                      (λ _ _ (hv, hvx, fr). (hv, λ hrd31 _. hvx hrd31, frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
                      run)
@@ -1201,6 +1237,7 @@ mod _ where
                               let run2 = exec_add_sub_imm wlo.sub_imm-then-lo-ne0.result 1 0 rd rd w24.lo.result omega omega hrd hrd hlo_lt wlo.sub_imm-then-lo-ne0.ensures.value in
                               ([ w24.sub_imm12.result ] ++ [ wlo.sub_imm-then-lo-ne0.result ],
                                hw_all, hfr2 ∙ hfr1, hal2 ∙ hal1, hlb2 ∙ hlb1, hpa2 ∙ hpa1, hfx2 ∙ hfx1, hsb2 ∙ hsb1,
+                               λ _. last_not_store_snoc _ known.args.self.new wlo.sub_imm-then-lo-ne0.result hw2 wlo.sub_imm-then-lo-ne0.ensures.value refl,
                                exec_conseq _ (λ _ _ p. p)
                                  (λ before after (mid, (hv1, _, fr1), (hv2, hvx2, fr2)).
                                    let hval : read_sp after.registers rd ≡ trunc 64 (read_sp before.registers rn + (2 ^ 64 - n)) =
@@ -1226,6 +1263,7 @@ mod _ where
                                ap (λ s. s.patches) wloz.end-self ∙ hpa1,
                                ap (λ s. s.fixups) wloz.end-self ∙ hfx1,
                                ap (λ s. s.short_branches) wloz.end-self ∙ hsb1,
+                               λ _. last_not_store_snoc known.args.self.old.words known.args.self.new w24.sub_imm12.result (ap (λ s. s.words) wloz.end-self ∙ hw1) w24.sub_imm12.ensures.value refl,
                                exec_conseq _ (λ _ _ p. p)
                                  (λ before after (hv, hvx, fr).
                                    (hv ∙ ap (λ k. trunc 64 (read_sp before.registers rn + (2 ^ 64 - k))) hn_eq,
@@ -1234,13 +1272,14 @@ mod _ where
                                  run1)
                         ]
                     | inr wbig ↦
-                        let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, run1) = wbig.load_imm.ensures.value in
+                        let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = wbig.load_imm.ensures.value in
                         let (hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2) = wbig.emit-else-n-lt16777216.ensures.value in
                         let hw_all = hw2 ∙ ap (λ xs. xs ++ [ wbig.sub_sp_reg.result ]) hw1 ∙ app_assoc known.args.self.old.words ws1 [ wbig.sub_sp_reg.result ] in
                         let run2 = exec_add_sub_sp_reg wbig.sub_sp_reg.result true rd rn 15 hrd hrn omega wbig.sub_sp_reg.ensures.value in
                         let hrn_ne15 : rn ≡ 15 → ⊥ = λ e. omega only (hrn15 e, wbig.if-n-lt16777216.is) in
                         (ws1 ++ [ wbig.sub_sp_reg.result ], hw_all,
                          hfr2 ∙ hfr1, hal2 ∙ hal1, hlb2 ∙ hlb1, hpa2 ∙ hpa1, hfx2 ∙ hfx1, hsb2 ∙ hsb1,
+                         λ _. last_not_store_snoc _ known.args.self.new wbig.sub_sp_reg.result hw2 wbig.sub_sp_reg.ensures.value refl,
                          exec_conseq _ (λ _ _ p. p)
                            (λ before after (mid, (hv1, fr1), (hv2, hvx2, fr2)).
                              let hrn_same : read_sp mid.registers rn ≡ read_sp before.registers rn =
@@ -1298,17 +1337,18 @@ mod _ where
               ∙ bit_or-eq-add hbase_w (tz * 1024) hdisj
               ∙ omega in
             let hdec = ap RattleArm64.Decode.decode hword ∙ decode_add_reg_lsl base base idx tz (omega only hbase) (omega only hbase) (omega only hidx) htz_lt in
-            let (hw, hfr, hal, _, _, _, _) = wp.emit.ensures.value in
+            let (hw, hfr, hal, hlb, hpa, hfx, hsb) = wp.emit.ensures.value in
             let run = exec_add_reg_lsl word base base idx tz hbase hbase hidx htz_lt hdec in
-            ([ word ], hw, hfr, hal,
+            ([ word ], hw, hfr, hal, hlb, hpa, hfx, hsb,
+             last_not_store_snoc known.args.self.old.words known.args.self.new word hw hdec refl,
              exec_conseq _ (λ _ _ p. p)
                (λ before after (hv, fr).
                  (hv ∙ ap (λ s. trunc 64 (before.registers.x base + before.registers.x idx * s)) (sym hstride),
                   frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
                run)
         | inr wnp ↦
-            let (ws1, hw1, hfr1, hal1, _, _, _, _, run1) = wnp.load_imm.ensures.value in
-            let (hw2, hfr2, hal2, _, _, _, _) = wnp.emit-else-is_power_of_two.ensures.value in
+            let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = wnp.load_imm.ensures.value in
+            let (hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2) = wnp.emit-else-is_power_of_two.ensures.value in
             let word = bit_or (bit_or (bit_or (bit_or 0x9b000000 ((12 * 65536) % 2 ^ 32)) ((base * 1024) % 2 ^ 32)) ((idx * 32) % 2 ^ 32)) base in
             let hword : word ≡ 0x9b000000 + 12 * 65536 + base * 1024 + idx * 32 + base =
               let h1 : (base * 1024) % 2 ^ 32 ≡ base * 1024 = mod-eq_of_lt (omega only hbase) in
@@ -1326,7 +1366,8 @@ mod _ where
             let hdec = ap RattleArm64.Decode.decode hword ∙ decode_madd base idx 12 base (omega only hbase) (omega only hidx) omega (omega only hbase) in
             let run2 = exec_madd word base idx 12 base hbase hidx omega hbase hdec in
             let hw_all = hw2 ∙ ap (λ xs. xs ++ [ word ]) hw1 ∙ app_assoc known.args.self.old.words ws1 [ word ] in
-            (ws1 ++ [ word ], hw_all, hfr2 ∙ hfr1, hal2 ∙ hal1,
+            (ws1 ++ [ word ], hw_all, hfr2 ∙ hfr1, hal2 ∙ hal1, hlb2 ∙ hlb1, hpa2 ∙ hpa1, hfx2 ∙ hfx1, hsb2 ∙ hsb1,
+             last_not_store_snoc _ known.args.self.new word hw2 hdec refl,
              exec_conseq _ (λ _ _ p. p)
                (λ before after (mid, (hv1, fr1), (hv2, fr2)).
                  let hbase_s : mid.registers.x base ≡ before.registers.x base = fr1.other_x base (grind_qf only hb12) in
@@ -1504,6 +1545,7 @@ mod _ where
              hsb ∙ ap (λ s. s.short_branches) hfwd_same,
              inl ([ wload.ldr_uoff.result ],
                   hw ∙ ap (λ s. s.words ++ [ wload.ldr_uoff.result ]) hfwd_same,
+                  last_not_store_snoc _ known.args.self.new wload.ldr_uoff.result hw hdec refl,
                   λ image rights cpu start code (hfr_inv, hsp_b, hrd_ok).
                     let (_, hsp16) = hfr_inv hfr_pos in
                     let hea_eq : trunc 64 (read_sp cpu.registers 31 + offset * atomic_size_bytes (decode_atomic_size (width_bits w)))
@@ -1614,6 +1656,7 @@ mod _ where
              hsb ∙ ap (λ s. s.short_branches) hself0,
              inl ([ w1.ldr_uoff-then-off-lt4096.result ],
                   hw ∙ ap (λ s. s.words ++ [ w1.ldr_uoff-then-off-lt4096.result ]) hself0,
+                  last_not_store_snoc _ known.args.self.new w1.ldr_uoff-then-off-lt4096.result hw hdec refl,
                   λ image rights cpu start code (_, hsp_b, hrd_ok).
                     let hea_eq : trunc 64 (read_sp cpu.registers base + scaled * atomic_size_bytes (decode_atomic_size (width_bits w))) ≡ eff_addr cpu.registers base off =
                       ap (λ x. trunc 64 (read_sp cpu.registers base + x)) hoff_eq in
@@ -1639,6 +1682,7 @@ mod _ where
                    hsb ∙ ap (λ s. s.short_branches) hself0,
                    inl ([ wldur.ldur.result ],
                         hw ∙ ap (λ s. s.words ++ [ wldur.ldur.result ]) hself0,
+                        last_not_store_snoc _ known.args.self.new wldur.ldur.result hw hdec refl,
                         λ image rights cpu start code (_, hsp_b, hrd_ok).
                           Arm64Stage2.Exec.and_then
                             (run0 image rights cpu start code
@@ -1650,7 +1694,7 @@ mod _ where
               | inr wbig ↦
                   elim wbig.if-off-ge0-else-off-ge.branch [
                     | inl wpos ↦
-                        let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, run1) = wpos.add_const.ensures.value in
+                        let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = wpos.add_const.ensures.value in
                         let (hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2) = wpos.emit-then-off-ge0.ensures.value in
                         let (_, hdec) = wpos.ldr_uoff-then-off-ge0.ensures.value in
                         let hoff = from_signed_nonneg off wpos.if-off-ge0-else-off-ge.is (grind_qf only known.ranges.off) in
@@ -1665,9 +1709,10 @@ mod _ where
                          hsb2 ∙ hsb1 ∙ ap (λ s. s.short_branches) hself0,
                          inl (ws1 ++ [ wpos.ldr_uoff-then-off-ge0.result ],
                               hw2 ∙ ap (λ xs. xs ++ [ wpos.ldr_uoff-then-off-ge0.result ]) (hw1 ∙ ap (λ s. s.words ++ ws1) hself0) ∙ app_assoc known.args.self.old.words ws1 [ wpos.ldr_uoff-then-off-ge0.result ],
+                              last_not_store_snoc _ known.args.self.new wpos.ldr_uoff-then-off-ge0.result hw2 hdec refl,
                               run))
                     | inr wneg ↦
-                        let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, run1) = wneg.sub_const.ensures.value in
+                        let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = wneg.sub_const.ensures.value in
                         let (hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2) = wneg.emit-else-off-ge0.ensures.value in
                         let (_, hdec) = wneg.ldr_uoff-else-off-ge0.ensures.value in
                         let hoff = from_signed_neg off wneg.if-off-ge0-else-off-ge.is (grind_qf only known.ranges.off) in
@@ -1684,6 +1729,7 @@ mod _ where
                          hsb2 ∙ hsb1 ∙ ap (λ s. s.short_branches) hself0,
                          inl (ws1 ++ [ wneg.ldr_uoff-else-off-ge0.result ],
                               hw2 ∙ ap (λ xs. xs ++ [ wneg.ldr_uoff-else-off-ge0.result ]) (hw1 ∙ ap (λ s. s.words ++ ws1) hself0) ∙ app_assoc known.args.self.old.words ws1 [ wneg.ldr_uoff-else-off-ge0.result ],
+                              last_not_store_snoc _ known.args.self.new wneg.ldr_uoff-else-off-ge0.result hw2 hdec refl,
                               run))
                   ]
             ]
@@ -1797,7 +1843,7 @@ mod _ where
               | inr wbig ↦
                   elim wbig.if-off-ge0-else-off-ge.branch [
                     | inl wpos ↦
-                        let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, run1) = wpos.add_const.ensures.value in
+                        let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = wpos.add_const.ensures.value in
                         let (hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2) = wpos.emit-then-off-ge0.ensures.value in
                         let (_, hdec) = wpos.str_uoff-then-off-ge0.ensures.value in
                         let hoff = from_signed_nonneg off wpos.if-off-ge0-else-off-ge.is (grind_qf only known.ranges.off) in
@@ -1813,7 +1859,7 @@ mod _ where
                          hw2 ∙ ap (λ xs. xs ++ [ wpos.str_uoff-then-off-ge0.result ]) hw1 ∙ app_assoc known.args.self.old.words ws1 [ wpos.str_uoff-then-off-ge0.result ],
                          hfr2 ∙ hfr1, hal2 ∙ hal1, hlb2 ∙ hlb1, hpa2 ∙ hpa1, hfx2 ∙ hfx1, hsb2 ∙ hsb1, hlast, run)
                     | inr wneg ↦
-                        let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, run1) = wneg.sub_const.ensures.value in
+                        let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = wneg.sub_const.ensures.value in
                         let (hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2) = wneg.emit-else-off-ge0.ensures.value in
                         let (_, hdec) = wneg.str_uoff-else-off-ge0.ensures.value in
                         let hoff = from_signed_neg off wneg.if-off-ge0-else-off-ge.is (grind_qf only known.ranges.off) in
@@ -2872,7 +2918,7 @@ mod _ where
       let (hlb_eq, hlb_l2, hw_l2, hpa_l2, hfr_l2, _, hfx_l2, hsb_l2) = known.new_label-l_bytes.ensures.value in
       let (hld_eq, hlb_l3, hw_l3, hpa_l3, hfr_l3, _, hfx_l3, hsb_l3) = known.new_label-l_done.ensures.value in
       let (hw_uxt, hfr_uxt, _, hlb_uxt, hpa_uxt, hfx_uxt, hsb_uxt) = known.emit.ensures.value in
-      let (ws_load, hw_load, hfr_load, _, hlb_load, hpa_load, hfx_load, hsb_load, ex_load) = known.load_imm.ensures.value in
+      let (ws_load, hw_load, hfr_load, _, hlb_load, hpa_load, hfx_load, hsb_load, _, ex_load) = known.load_imm.ensures.value in
       let (hw_mul, hfr_mul, _, hlb_mul, hpa_mul, hfx_mul, hsb_mul) = known.emit-2.ensures.value in
       let (hw_b1, _, hpa_b1, hfr_b1, hfx_b1, hsb_b1, hbd1) = known.bind.ensures.value in
       let (hw_e0, hfr_e0, _, hlb_e0, hpa_e0, hfx_e0, hsb_e0) = known.emit-3.ensures.value in
@@ -3468,7 +3514,7 @@ mod _ where
                 (after.registers.x 9 ≡ read_le k before.bytes (trunc 64 (eff_addr before.registers src src_off + done)))
                 × Frame (λ i. eqb i 9 || eqb i 15) false false false before after) =
         elim hld_or [
-          | inl (ws_ld, hw_ld, run_ld) ↦
+          | inl (ws_ld, hw_ld, _, run_ld) ↦
               (ws_ld, hw_ld,
                λ image rights cpu start code hpre.
                  let (hfr_c, _, hsp_s, _, _, _, hs_le, hpr, _, _) = hpre in
@@ -3497,8 +3543,13 @@ mod _ where
                          subst (λ n. n < length s0.words) hal_prev
                            (subst (λ xs. s_cur.after_label < length xs) hwc hal_lt) in
                        let hfr_pos0 : 0 < s0.frame = subst (λ f. 0 < f) hfr_prev hfr_pos in
+                       let hget0 : get_elem? s0.words (length s0.words - 1) ≡ some last_f =
+                         subst (λ xs. get_elem? xs (length xs - 1) ≡ some last_f) hwc hget_f in
+                       let hfr_cur : HasFrame s_cur.frame cpu.registers =
+                         subst (λ f. HasFrame f cpu.registers) (sym hfr_prev) hfr_c in
+                       let (mode, rn, _, hdec_last, _) = hdec_f cpu.registers hfr_cur in
                        absurd (elim hnofwd0 [
-                         | inl hal_eq ↦ omega only (hal_lt0, hal_eq)
+                         | inl hlns0 ↦ hlns0 last_f (width_bits w) mode rn (last_f % 32) hal_lt0 hget0 hdec_last
                          | inr (inl hfr0) ↦ omega only (hfr_pos0, hfr0)
                          | inr (inr hne29) ↦ hne29 hsrc29
                        ])
@@ -3763,7 +3814,7 @@ mod _ where
                 × Frame (λ i. eqb i 10 || eqb i 15) false false false before after) =
         elim known.if-dst_off-ge0.branch [
           | inl wpos ↦
-              let (ws, hw, hfr, _, hlb, hpa, hfx, hsb, run) = wpos.add_const.ensures.value in
+              let (ws, hw, hfr, _, hlb, hpa, hfx, hsb, _, run) = wpos.add_const.ensures.value in
               let hoff = from_signed_nonneg dst_off wpos.if-dst_off-ge0.is (grind_qf only known.ranges.dst_off) in
               (ws, ap (λ s. s.words) wpos.self-is ∙ hw,
                ap (λ s. s.labels) wpos.self-is ∙ hlb, ap (λ s. s.patches) wpos.self-is ∙ hpa,
@@ -3773,7 +3824,7 @@ mod _ where
                    (λ hlt. hvx omega hlt ∙ ap (λ k. trunc 64 (read_sp before.registers dst + k)) (sym hoff), fr))
                  run)
           | inr wneg ↦
-              let (ws, hw, hfr, _, hlb, hpa, hfx, hsb, run) = wneg.sub_const.ensures.value in
+              let (ws, hw, hfr, _, hlb, hpa, hfx, hsb, _, run) = wneg.sub_const.ensures.value in
               let hoff = from_signed_neg dst_off wneg.if-dst_off-ge0.is (grind_qf only known.ranges.dst_off) in
               (ws, ap (λ s. s.words) wneg.self-is ∙ hw,
                ap (λ s. s.labels) wneg.self-is ∙ hlb, ap (λ s. s.patches) wneg.self-is ∙ hpa,
@@ -3796,7 +3847,7 @@ mod _ where
                 × Frame (λ i. eqb i 11 || eqb i 15) false false false before after) =
         elim known.if-src_off-ge0.branch [
           | inl wpos ↦
-              let (ws, hw, hfr, _, hlb, hpa, hfx, hsb, run) = wpos.add_const-then-src_off-ge0.ensures.value in
+              let (ws, hw, hfr, _, hlb, hpa, hfx, hsb, _, run) = wpos.add_const-then-src_off-ge0.ensures.value in
               let hoff = from_signed_nonneg src_off wpos.if-src_off-ge0.is (grind_qf only known.ranges.src_off) in
               (ws, ap (λ s. s.words) wpos.self-is ∙ hw,
                ap (λ s. s.labels) wpos.self-is ∙ hlb, ap (λ s. s.patches) wpos.self-is ∙ hpa,
@@ -3806,7 +3857,7 @@ mod _ where
                    (λ hlt. hvx omega hlt ∙ ap (λ k. trunc 64 (read_sp before.registers src_reg + k)) (sym hoff), fr))
                  run)
           | inr wneg ↦
-              let (ws, hw, hfr, _, hlb, hpa, hfx, hsb, run) = wneg.sub_const-else-src_off-ge0.ensures.value in
+              let (ws, hw, hfr, _, hlb, hpa, hfx, hsb, _, run) = wneg.sub_const-else-src_off-ge0.ensures.value in
               let hoff = from_signed_neg src_off wneg.if-src_off-ge0.is (grind_qf only known.ranges.src_off) in
               (ws, ap (λ s. s.words) wneg.self-is ∙ hw,
                ap (λ s. s.labels) wneg.self-is ∙ hlb, ap (λ s. s.patches) wneg.self-is ∙ hpa,
@@ -3820,7 +3871,7 @@ mod _ where
         ] in
       let (ws3, hw3, hlb3, hpa3, hfr3, hfx3, hsb3, run3) = step3 in
       -- Step 4: `load_imm(12, size)`
-      let (ws4, hw4, hfr4, _, hlb4, hpa4, hfx4, hsb4, run4) = known.load_imm.ensures.value in
+      let (ws4, hw4, hfr4, _, hlb4, hpa4, hfx4, hsb4, _, run4) = known.load_imm.ensures.value in
       -- Step 5: `emit_memcpy_up(10, 11, 12)`
       let (hbuf_mem, _, _, hrun_mem) = known.emit_memcpy_up.ensures.value in
       -- Combine prelude `s0 -> s4`

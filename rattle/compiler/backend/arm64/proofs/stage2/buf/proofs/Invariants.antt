@@ -58,4 +58,5 @@ impl-CodeBuf-copy_fixed = record {
             let s = eff_addr before.registers it.args.src it.args.src_off in
             ((a : ℕ) → after.bytes a ≡ cond (in_range d it.done a) (before.bytes (s + (a - d)) % 256) (before.bytes a))
             × Frame (λ i. eqb i 9 || eqb i 15) false false true before after);
+  loop-done-measure = λ it. it.args.size - it.done;
 }

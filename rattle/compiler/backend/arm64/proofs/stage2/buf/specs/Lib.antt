@@ -46,6 +46,15 @@ EmittedBranch old new label kind =
     × (new.fixups ≡ old.fixups)
     × (new.short_branches ≡ old.short_branches)
 
+-- `buf` cannot trigger stack-store forwarding: if it has a word after `after_label`, that word is not a store.
+abbrev pub LastNotStore : CodeBuf → Type 0
+LastNotStore buf =
+    (last sz : ℕ) (mode : AddrMode) (rn rt' : ℕ)
+    → buf.after_label < length buf.words
+    → get_elem? buf.words (length buf.words - 1) ≡ some last
+    → decode last ≡ some (load_store (decode_atomic_size sz) store_m mode rn rt')
+    → ⊥
+
 -- `load_imm(rd, val)`: appends instructions that set `X[rd] = val` and preserve all other state.
 abbrev pub EmitsLoadImm : CodeBuf → CodeBuf → (rd val : ℕ) → Type 0
 EmitsLoadImm old new rd val =
@@ -57,6 +66,7 @@ EmitsLoadImm old new rd val =
     × (new.patches ≡ old.patches)
     × (new.fixups ≡ old.fixups)
     × (new.short_branches ≡ old.short_branches)
+    × LastNotStore new
     × Execs added (λ _ _. Unit)
         (λ before after.
           (after.registers.x rd ≡ val)
@@ -73,6 +83,7 @@ EmitsAddConst old new rd rn n =
     × (new.patches ≡ old.patches)
     × (new.fixups ≡ old.fixups)
     × (new.short_branches ≡ old.short_branches)
+    × (LastNotStore old → LastNotStore new)
     × Execs added (λ _ _. Unit)
         (λ before after.
           (read_sp after.registers rd ≡ trunc 64 (read_sp before.registers rn + n))
@@ -90,6 +101,7 @@ EmitsSubConst old new rd rn n =
     × (new.patches ≡ old.patches)
     × (new.fixups ≡ old.fixups)
     × (new.short_branches ≡ old.short_branches)
+    × (LastNotStore old → LastNotStore new)
     × Execs added (λ _ _. Unit)
         (λ before after.
           (read_sp after.registers rd ≡ trunc 64 (read_sp before.registers rn + (2 ^ 64 - n)))
@@ -103,6 +115,11 @@ EmitsAddIndex old new base index stride =
     × (new.words ≡ old.words ++ added)
     × (new.frame ≡ old.frame)
     × (new.after_label ≡ old.after_label)
+    × (new.labels ≡ old.labels)
+    × (new.patches ≡ old.patches)
+    × (new.fixups ≡ old.fixups)
+    × (new.short_branches ≡ old.short_branches)
+    × LastNotStore new
     × Execs added (λ _ _. Unit)
         (λ before after.
           (after.registers.x base ≡ trunc 64 (before.registers.x base + before.registers.x index * stride))
@@ -162,6 +179,7 @@ EmitsLoadAt old new w rt base off =
     × (
       ((added : List ℕ)
         × (new.words ≡ old.words ++ added)
+        × LastNotStore new
         × Execs added
             (λ rights cpu.
               HasFrame old.frame cpu.registers

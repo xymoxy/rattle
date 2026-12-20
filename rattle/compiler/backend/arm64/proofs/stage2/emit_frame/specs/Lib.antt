@@ -1,0 +1,484 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Specifications for verbatim frame & value helpers from `rattle/compiler/backend/arm64/src/emit.rt`:
+-- `neg_off`, `align_up`, `home`, `resolve_ty`, `operand_ty`, `load_word`, `load_128`,
+-- `store_word`, `store_128`, `write_operand_to`, and `eval_place`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Stage2.Exec use Execs
+from Arm64Stage2.LoopLemmas use PlainWrite, in_range
+from Arm64Stage2.StepLemmas use Frame
+from Rattle.arm64_buf.specs use
+    BufAppended, CopyFixedPost, CopyFixedPre, HasFrame, LastNotStore, PatchesInBounds,
+    ResolvedWindow, eff_addr
+from Rattle.arm64_buf.types use CodeBuf
+from Rattle.arm64_emit_frame.types use
+    Concrete, Environment, FnCtx, Home, Layout, Operand, Place, Projection, Shape, String, Ty,
+    TypeInfo, Types, View
+from Rattle.core.specs.Traits.Iterator use YieldsFirst
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleArm64.Step use Registers, all_read, all_write, read_xzr, sp_aligned
+from RattleArm64.Words use from_signed, read_le, trunc, write_le
+from RattleFunction.Processor use Cpu, Rights
+from RattleIntegers.Integer use pos, ℤ, ◌-ℤ◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ◌≡◌
+
+pub fewer_projs : {before after : List Projection} {item : Projection}
+    → YieldsFirst before (some item) after → length after < length before
+fewer_projs h = omega only (ap length h)
+
+-- ---- Oracle lookups on faithful `Environment` / `Types` / `Shape` boundary
+
+abbrev pub ty_idx : Ty → ℕ
+ty_idx Ty.Usize = 0
+ty_idx (Ty.Raw n) = n
+
+abbrev pub env_resolve : Environment → Ty → Option Concrete
+env_resolve env ty =
+    elim (get_elem? env.map (ty_idx ty)) [
+      | some opt ↦ opt
+      | none ↦ none
+    ]
+
+abbrev pub types_info : Types → Concrete → Option TypeInfo
+types_info types c = get_elem? types.info c.field-0
+
+abbrev pub types_layout : Types → Concrete → Option Layout
+types_layout types c =
+    elim (types_info types c) [
+      | some info ↦ info.layout
+      | none ↦ none
+    ]
+
+abbrev pub types_view : Types → Concrete → View
+types_view types c =
+    elim (types_info types c) [
+      | some info ↦ info.view
+      | none ↦ View.Scalar Ty.Usize
+    ]
+
+abbrev pub types_shape : Types → Concrete → Option Shape
+types_shape types c =
+    elim (types_info types c) [
+      | some info ↦ info.shape
+      | none ↦ none
+    ]
+
+abbrev pub shape_field : Shape → (variant idx : ℕ) → Option (ℕ × Concrete)
+shape_field shape variant idx =
+    elim (get_elem? shape.fields variant) [
+      | some fs ↦ get_elem? fs idx
+      | none ↦ none
+    ]
+
+abbrev pub default_home : Home
+default_home = record {
+  depth = 64;
+  size = 8;
+  align = 8;
+  ty = record { field-0 = 0 };
+  is_word = true;
+}
+
+abbrev pub home_of : List Home → ℕ → Home
+home_of homes local =
+    elim (get_elem? homes local) [
+      | some h ↦ h
+      | none ↦ default_home
+    ]
+
+abbrev pub operand_ty_spec : List Home → Environment → Operand → Option Concrete
+operand_ty_spec homes _ (Operand.Copy l) = some (home_of homes l).ty
+operand_ty_spec _ env (Operand.Constant ty _) = env_resolve env ty
+operand_ty_spec _ env (Operand.WideConstant ty _) = env_resolve env ty
+
+abbrev pub ResultMatches : {A : Type 0} → Option A → Result A String → Type 0
+ResultMatches (some a) res = res ≡ Ok a
+ResultMatches none res = (e : String) × (res ≡ Err e)
+
+-- ---- Stack slot addressing & alignment
+
+-- Effective address of `[FP - depth]` (matches `eff_addr r 29 (neg_off depth)`).
+abbrev pub fp_slot : Registers → (depth : ℕ) → ℕ
+fp_slot r depth = trunc 64 (trunc 64 (r.x 29) + (2 ^ 64 - depth))
+
+abbrev pub neg_off_spec : ℕ → ℤ
+neg_off_spec d = Rattle.core.specs.Numbers.Int.wrapped 64 (pos 0 -ℤ Rattle.core.specs.Numbers.Int.signed 64 d)
+
+abbrev pub AlignUpOk : (v align res : ℕ) → Type 0
+AlignUpOk v align res =
+    let a = cond (eqb align 0) 1 align in
+    (v ≤ res) × (res < v + a) × (res % a ≡ 0)
+
+-- ---- Scalar word and 128-bit operand semantics
+
+abbrev pub WordSizeOk : ℕ → Type 0
+WordSizeOk n = (n ≡ 0) ⊎ (n ≡ 1) ⊎ (n ≡ 2) ⊎ (n ≡ 4) ⊎ (n ≡ 8)
+
+abbrev pub WordOperandOk : List Home → Operand → Type 0
+WordOperandOk homes (Operand.Copy l) = WordSizeOk (home_of homes l).size
+WordOperandOk _ (Operand.Constant _ _) = Unit
+WordOperandOk _ (Operand.WideConstant _ _) = Unit
+
+abbrev pub eval_word_op : List Home → Cpu Registers → Operand → ℕ
+eval_word_op homes cpu (Operand.Copy l) =
+    let h = home_of homes l in
+    cond (eqb h.size 0) 0 (read_le h.size cpu.bytes (fp_slot cpu.registers h.depth))
+eval_word_op _ _ (Operand.Constant _ bits) = bits
+eval_word_op _ _ (Operand.WideConstant _ bits) = bits % 2 ^ 64
+
+abbrev pub LoadWordPre : (frame : ℕ) → List Home → Operand → Rights → Cpu Registers → Type 0
+LoadWordPre frame homes (Operand.Copy l) rights cpu =
+    let h = home_of homes l in
+    HasFrame frame cpu.registers
+    × (0 < h.size → all_read rights (fp_slot cpu.registers h.depth) h.size ≡ true)
+LoadWordPre _ _ (Operand.Constant _ _) _ _ = Unit
+LoadWordPre _ _ (Operand.WideConstant _ _) _ _ = Unit
+
+abbrev pub EmitsLoadWord : FnCtx → FnCtx → Operand → (rd : ℕ) → Type 0
+EmitsLoadWord old new op rd =
+    (new.homes ≡ old.homes)
+    × (new.types ≡ old.types)
+    × (new.env ≡ old.env)
+    × (added : List ℕ)
+    × (new.b.words ≡ old.b.words ++ added)
+    × (new.b.frame ≡ old.b.frame)
+    × (new.b.after_label ≡ old.b.after_label)
+    × (new.b.labels ≡ old.b.labels)
+    × (new.b.patches ≡ old.b.patches)
+    × (new.b.fixups ≡ old.b.fixups)
+    × (new.b.short_branches ≡ old.b.short_branches)
+    × LastNotStore new.b
+    × Execs added (LoadWordPre old.b.frame old.homes op)
+        (λ before after.
+          (after.registers.x rd ≡ eval_word_op old.homes before op)
+          × Frame (λ i. eqb i rd || eqb i 15) false false false before after)
+
+abbrev pub eval_128_lo : List Home → Cpu Registers → Operand → ℕ
+eval_128_lo homes cpu (Operand.Copy l) =
+    read_le 8 cpu.bytes (fp_slot cpu.registers (home_of homes l).depth)
+eval_128_lo _ _ (Operand.Constant _ bits) = bits
+eval_128_lo _ _ (Operand.WideConstant _ bits) = bits % 2 ^ 64
+
+abbrev pub eval_128_hi : List Home → Cpu Registers → Operand → ℕ
+eval_128_hi homes cpu (Operand.Copy l) =
+    read_le 8 cpu.bytes (trunc 64 (fp_slot cpu.registers (home_of homes l).depth + 8))
+eval_128_hi _ _ (Operand.Constant _ _) = 0
+eval_128_hi _ _ (Operand.WideConstant _ bits) = bits / 2 ^ 64
+
+abbrev pub Load128Pre : (frame : ℕ) → List Home → Operand → Rights → Cpu Registers → Type 0
+Load128Pre frame homes (Operand.Copy l) rights cpu =
+    let a = fp_slot cpu.registers (home_of homes l).depth in
+    HasFrame frame cpu.registers
+    × (all_read rights a 8 ≡ true)
+    × (all_read rights (trunc 64 (a + 8)) 8 ≡ true)
+Load128Pre _ _ (Operand.Constant _ _) _ _ = Unit
+Load128Pre _ _ (Operand.WideConstant _ _) _ _ = Unit
+
+abbrev pub EmitsLoad128 : FnCtx → FnCtx → Operand → (lo hi : ℕ) → Type 0
+EmitsLoad128 old new op lo hi =
+    (new.homes ≡ old.homes)
+    × (new.types ≡ old.types)
+    × (new.env ≡ old.env)
+    × (added : List ℕ)
+    × (new.b.words ≡ old.b.words ++ added)
+    × (new.b.frame ≡ old.b.frame)
+    × (new.b.after_label ≡ old.b.after_label)
+    × (new.b.labels ≡ old.b.labels)
+    × (new.b.patches ≡ old.b.patches)
+    × (new.b.fixups ≡ old.b.fixups)
+    × (new.b.short_branches ≡ old.b.short_branches)
+    × LastNotStore new.b
+    × Execs added (Load128Pre old.b.frame old.homes op)
+        (λ before after.
+          (after.registers.x lo ≡ eval_128_lo old.homes before op)
+          × (after.registers.x hi ≡ eval_128_hi old.homes before op)
+          × Frame (λ i. eqb i lo || eqb i hi || eqb i 15) false false false before after)
+
+abbrev pub StoreWordPre : (frame : ℕ) → List Home → (to : ℕ) → Rights → Cpu Registers → Type 0
+StoreWordPre frame homes to rights cpu =
+    let h = home_of homes to in
+    HasFrame frame cpu.registers
+    × (0 < h.size → all_write rights (fp_slot cpu.registers h.depth) h.size ≡ true)
+
+abbrev pub EmitsStoreWord : FnCtx → FnCtx → (to rs : ℕ) → Type 0
+EmitsStoreWord old new to rs =
+    let h = home_of old.homes to in
+    (new.homes ≡ old.homes)
+    × (new.types ≡ old.types)
+    × (new.env ≡ old.env)
+    × (added : List ℕ)
+    × (new.b.words ≡ old.b.words ++ added)
+    × (new.b.frame ≡ old.b.frame)
+    × (new.b.after_label ≡ old.b.after_label)
+    × (new.b.labels ≡ old.b.labels)
+    × (new.b.patches ≡ old.b.patches)
+    × (new.b.fixups ≡ old.b.fixups)
+    × (new.b.short_branches ≡ old.b.short_branches)
+    × Execs added (StoreWordPre old.b.frame old.homes to)
+        (λ before after.
+          (after.bytes ≡ cond (eqb h.size 0) before.bytes
+            (write_le h.size (trunc (cond (eqb h.size 8) 64 32) (read_xzr before.registers rs))
+              (fp_slot before.registers h.depth) before.bytes))
+          × Frame (λ i. eqb i 15) false false true before after)
+
+abbrev pub Store128Pre : (frame : ℕ) → List Home → (to : ℕ) → Rights → Cpu Registers → Type 0
+Store128Pre frame homes to rights cpu =
+    let a = fp_slot cpu.registers (home_of homes to).depth in
+    HasFrame frame cpu.registers
+    × (all_write rights a 8 ≡ true)
+    × (all_write rights (trunc 64 (a + 8)) 8 ≡ true)
+
+abbrev pub EmitsStore128 : FnCtx → FnCtx → (to lo hi : ℕ) → Type 0
+EmitsStore128 old new to lo hi =
+    let h = home_of old.homes to in
+    (new.homes ≡ old.homes)
+    × (new.types ≡ old.types)
+    × (new.env ≡ old.env)
+    × (added : List ℕ)
+    × (new.b.words ≡ old.b.words ++ added)
+    × (new.b.frame ≡ old.b.frame)
+    × (new.b.after_label ≡ old.b.after_label)
+    × (new.b.labels ≡ old.b.labels)
+    × (new.b.patches ≡ old.b.patches)
+    × (new.b.fixups ≡ old.b.fixups)
+    × (new.b.short_branches ≡ old.b.short_branches)
+    × Execs added (Store128Pre old.b.frame old.homes to)
+        (λ before after.
+          let a = fp_slot before.registers h.depth in
+          (after.bytes ≡ write_le 8 (read_xzr before.registers hi) (trunc 64 (a + 8))
+            (write_le 8 (read_xzr before.registers lo) a before.bytes))
+          × Frame (λ i. eqb i 15) false false true before after)
+
+-- ---- `write_operand_to`
+
+abbrev pub operand_size_spec : List Home → Environment → Types → Operand → Option ℕ
+operand_size_spec homes env types op =
+    elim (operand_ty_spec homes env op) [
+      | some ty ↦
+          elim (types_layout types ty) [
+            | some lay ↦ some lay.sz
+            | none ↦ none
+          ]
+      | none ↦ none
+    ]
+
+abbrev pub WriteOpSizeOk : List Home → Environment → Types → Operand → Type 0
+WriteOpSizeOk homes env types op =
+    (sz : ℕ) → operand_size_spec homes env types op ≡ some sz →
+    elim op [
+      | Operand.Copy _ ↦ Unit
+      | Operand.Constant _ _ ↦ (0 < sz → sz ≤ 8 → (sz ≡ 1) ⊎ (sz ≡ 2) ⊎ (sz ≡ 4) ⊎ (sz ≡ 8))
+      | Operand.WideConstant _ _ ↦ (0 < sz → sz ≡ 16)
+    ]
+
+abbrev pub WriteOpPre : (frame : ℕ) → List Home → Operand → (sz dst_reg : ℕ) → ℤ → Rights → Cpu Registers → Type 0
+WriteOpPre frame homes (Operand.Copy l) sz dst_reg dst_off rights cpu =
+    CopyFixedPre frame dst_reg dst_off 29 (neg_off_spec (home_of homes l).depth) sz rights cpu
+WriteOpPre frame _ (Operand.Constant _ _) sz dst_reg dst_off rights cpu =
+    let d = eff_addr cpu.registers dst_reg dst_off in
+    HasFrame frame cpu.registers
+    × (sp_aligned cpu.registers dst_reg ≡ true)
+    × (d + sz ≤ 2 ^ 64)
+    × PlainWrite rights d sz
+WriteOpPre frame _ (Operand.WideConstant _ _) sz dst_reg dst_off rights cpu =
+    let d = eff_addr cpu.registers dst_reg dst_off in
+    HasFrame frame cpu.registers
+    × (sp_aligned cpu.registers dst_reg ≡ true)
+    × (d + sz ≤ 2 ^ 64)
+    × PlainWrite rights d sz
+
+abbrev pub WriteOpPost : List Home → Operand → (sz dst_reg : ℕ) → ℤ → Cpu Registers → Cpu Registers → Type 0
+WriteOpPost homes (Operand.Copy l) sz dst_reg dst_off before after =
+    CopyFixedPost dst_reg dst_off 29 (neg_off_spec (home_of homes l).depth) sz before after
+WriteOpPost _ (Operand.Constant _ bits) sz dst_reg dst_off before after =
+    let d = eff_addr before.registers dst_reg dst_off in
+    ((a : ℕ) → after.bytes a ≡ cond (in_range d sz a) (cond (ltb (a - d) 8) ((bits / 256 ^ (a - d)) % 256) 0) (before.bytes a))
+    × Frame (λ i. eqb i 9 || eqb i 10 || eqb i 11 || eqb i 12 || eqb i 13 || eqb i 15) false true true before after
+WriteOpPost _ (Operand.WideConstant _ bits) sz dst_reg dst_off before after =
+    let d = eff_addr before.registers dst_reg dst_off in
+    ((a : ℕ) → after.bytes a ≡ cond (in_range d sz a) ((bits / 256 ^ (a - d)) % 256) (before.bytes a))
+    × Frame (λ i. eqb i 9 || eqb i 10 || eqb i 11 || eqb i 12 || eqb i 13 || eqb i 15) false true true before after
+
+abbrev pub EmitsWriteOperandTo : FnCtx → FnCtx → Operand → (dst_reg : ℕ) → ℤ → Result Unit String → Type 0
+EmitsWriteOperandTo old new op dst_reg dst_off res =
+    (new.homes ≡ old.homes)
+    × (new.types ≡ old.types)
+    × (new.env ≡ old.env)
+    × elim (operand_size_spec old.homes old.env old.types op) [
+        | none ↦ (e : String) × (res ≡ Err e)
+        | some sz ↦
+            (res ≡ Ok tt)
+            × (nwords : ℕ)
+            × BufAppended old.b new.b nwords
+            × ((resolved : List ℕ) → ResolvedWindow new.b (length old.b.words) nwords resolved
+                → Execs resolved (WriteOpPre old.b.frame old.homes op sz dst_reg dst_off) (WriteOpPost old.homes op sz dst_reg dst_off))
+      ]
+
+-- ---- `eval_place`
+
+abbrev pub projs_word_ok : List Home → List Projection → Type 0
+projs_word_ok _ [] = Unit
+projs_word_ok homes (Projection.Field _ _ ∷ rest) = projs_word_ok homes rest
+projs_word_ok homes (Projection.Element idx ∷ rest) = WordOperandOk homes idx × projs_word_ok homes rest
+projs_word_ok homes (Projection.Further idx ∷ rest) = WordOperandOk homes idx × projs_word_ok homes rest
+projs_word_ok homes (Projection.Unaligned ∷ rest) = projs_word_ok homes rest
+
+abbrev pub PlaceWordOk : List Home → Place → Type 0
+PlaceWordOk homes place = WordOperandOk homes place.pointer × projs_word_ok homes place.projections.slice.now
+
+-- Step a single projection's type and byte-offset contribution.
+abbrev pub field_step : Types → Concrete → (variant field_idx : ℕ) → Option (ℕ × Concrete)
+field_step types cur_ty variant field_idx =
+    elim (types_layout types cur_ty) [
+      | none ↦ none
+      | some _ ↦
+          elim (types_view types cur_ty) [
+            | View.MaybeUninit inner ↦ some (0, inner)
+            | _ ↦
+                elim (types_shape types cur_ty) [
+                  | some sh ↦ shape_field sh variant field_idx
+                  | none ↦ none
+                ]
+          ]
+    ]
+
+abbrev pub elem_step : Types → Concrete → Option (ℕ × Concrete)
+elem_step types cur_ty =
+    let ety_opt : Option Concrete =
+      elim (types_view types cur_ty) [
+        | View.Array e _ ↦ some e
+        | View.Simd e _ ↦ some e
+        | _ ↦ none
+      ] in
+    elim ety_opt [
+      | none ↦ none
+      | some e ↦
+          elim (types_layout types e) [
+            | none ↦ none
+            | some l ↦ some (l.sz, e)
+          ]
+    ]
+
+-- Resulting concrete type after walking projections (independent of CPU state).
+abbrev pub eval_projs_ty : Types → Concrete → List Projection → Option Concrete
+eval_projs_ty _ cur_ty [] = some cur_ty
+eval_projs_ty types cur_ty (Projection.Field v f ∷ rest) =
+    elim (field_step types cur_ty v f) [
+      | some (_, fty) ↦ eval_projs_ty types fty rest
+      | none ↦ none
+    ]
+eval_projs_ty types cur_ty (Projection.Element _ ∷ rest) =
+    elim (elem_step types cur_ty) [
+      | some (_, ety) ↦ eval_projs_ty types ety rest
+      | none ↦ none
+    ]
+eval_projs_ty types cur_ty (Projection.Further _ ∷ rest) =
+    elim (types_layout types cur_ty) [
+      | some _ ↦ eval_projs_ty types cur_ty rest
+      | none ↦ none
+    ]
+eval_projs_ty types cur_ty (Projection.Unaligned ∷ rest) =
+    eval_projs_ty types cur_ty rest
+
+-- Resulting address after walking projections from `cur_addr`.
+abbrev pub eval_projs_addr : List Home → Types → Cpu Registers → Concrete → ℕ → List Projection → ℕ
+eval_projs_addr _ _ _ _ cur_addr [] = cur_addr
+eval_projs_addr homes types cpu cur_ty cur_addr (Projection.Field v f ∷ rest) =
+    elim (field_step types cur_ty v f) [
+      | some (foff, fty) ↦ eval_projs_addr homes types cpu fty (trunc 64 (cur_addr + foff)) rest
+      | none ↦ cur_addr
+    ]
+eval_projs_addr homes types cpu cur_ty cur_addr (Projection.Element idx ∷ rest) =
+    elim (elem_step types cur_ty) [
+      | some (esz, ety) ↦
+          eval_projs_addr homes types cpu ety (trunc 64 (cur_addr + eval_word_op homes cpu idx * esz)) rest
+      | none ↦ cur_addr
+    ]
+eval_projs_addr homes types cpu cur_ty cur_addr (Projection.Further idx ∷ rest) =
+    elim (types_layout types cur_ty) [
+      | some l ↦
+          eval_projs_addr homes types cpu cur_ty (trunc 64 (cur_addr + eval_word_op homes cpu idx * l.sz)) rest
+      | none ↦ cur_addr
+    ]
+eval_projs_addr homes types cpu cur_ty cur_addr (Projection.Unaligned ∷ rest) =
+    eval_projs_addr homes types cpu cur_ty cur_addr rest
+
+-- Read-rights preconditions for all index operands along a projection list.
+abbrev pub EvalProjsPre : (frame : ℕ) → List Home → Types → Concrete → List Projection → Rights → Cpu Registers → Type 0
+EvalProjsPre _ _ _ _ [] _ _ = Unit
+EvalProjsPre frame homes types cur_ty (Projection.Field v f ∷ rest) rights cpu =
+    elim (field_step types cur_ty v f) [
+      | some (_, fty) ↦ EvalProjsPre frame homes types fty rest rights cpu
+      | none ↦ Unit
+    ]
+EvalProjsPre frame homes types cur_ty (Projection.Element idx ∷ rest) rights cpu =
+    elim (elem_step types cur_ty) [
+      | some (esz, ety) ↦
+          (0 < esz → LoadWordPre frame homes idx rights cpu)
+          × EvalProjsPre frame homes types ety rest rights cpu
+      | none ↦ Unit
+    ]
+EvalProjsPre frame homes types cur_ty (Projection.Further idx ∷ rest) rights cpu =
+    elim (types_layout types cur_ty) [
+      | some l ↦
+          (0 < l.sz → LoadWordPre frame homes idx rights cpu)
+          × EvalProjsPre frame homes types cur_ty rest rights cpu
+      | none ↦ Unit
+    ]
+EvalProjsPre frame homes types cur_ty (Projection.Unaligned ∷ rest) rights cpu =
+    EvalProjsPre frame homes types cur_ty rest rights cpu
+
+abbrev pub place_final_ty : Environment → Types → Place → Option Concrete
+place_final_ty env types place =
+    elim (env_resolve env place.ty) [
+      | some c ↦ eval_projs_ty types c place.projections.slice.now
+      | none ↦ none
+    ]
+
+abbrev pub EvalPlacePre : (frame : ℕ) → List Home → Environment → Types → Place → Rights → Cpu Registers → Type 0
+EvalPlacePre frame homes env types place rights cpu =
+    HasFrame frame cpu.registers
+    × LoadWordPre frame homes place.pointer rights cpu
+    × elim (env_resolve env place.ty) [
+        | some c ↦ EvalProjsPre frame homes types c place.projections.slice.now rights cpu
+        | none ↦ Unit
+      ]
+
+abbrev pub eval_place_addr : List Home → Environment → Types → Cpu Registers → Place → ℕ
+eval_place_addr homes env types cpu place =
+    elim (env_resolve env place.ty) [
+      | some c ↦ eval_projs_addr homes types cpu c (eval_word_op homes cpu place.pointer) place.projections.slice.now
+      | none ↦ eval_word_op homes cpu place.pointer
+    ]
+
+abbrev pub EmitsEvalPlace : FnCtx → FnCtx → Place → (dst_reg : ℕ) → Result Concrete String → Type 0
+EmitsEvalPlace old new place dst_reg res =
+    (new.homes ≡ old.homes)
+    × (new.types ≡ old.types)
+    × (new.env ≡ old.env)
+    × elim (place_final_ty old.env old.types place) [
+        | none ↦ (e : String) × (res ≡ Err e)
+        | some fty ↦
+            (res ≡ Ok fty)
+            × (added : List ℕ)
+            × (new.b.words ≡ old.b.words ++ added)
+            × (new.b.frame ≡ old.b.frame)
+            × (new.b.after_label ≡ old.b.after_label)
+            × (new.b.labels ≡ old.b.labels)
+            × (new.b.patches ≡ old.b.patches)
+            × (new.b.fixups ≡ old.b.fixups)
+            × (new.b.short_branches ≡ old.b.short_branches)
+            × LastNotStore new.b
+            × Execs added (EvalPlacePre old.b.frame old.homes old.env old.types place)
+                (λ before after.
+                  (after.registers.x dst_reg ≡ eval_place_addr old.homes old.env old.types before place)
+                  × Frame (λ i. eqb i dst_reg || eqb i 11 || eqb i 12 || eqb i 15) false false false before after)
+      ]

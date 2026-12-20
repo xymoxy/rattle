@@ -370,7 +370,7 @@ def build_buf_source(out_rt: Path) -> None:
         ("forwarded", "        requires { rt < 31 }\n        ensures { specs.ForwardedOk self.old self.new store w rt result }"),
         ("load_at", "        requires { rt < 31 × base < 32 × (base ≡ 15 → ⊥) }\n        ensures { specs.EmitsLoadAt self.old self.new w rt base off }"),
         ("store_at", "        requires { rt < 32 × (rt ≡ 15 → ⊥) × base < 32 × (base ≡ 15 → ⊥) }\n        ensures { specs.EmitsStoreAt self.old self.new w rt base off }"),
-        ("copy_fixed", "        requires { specs.PatchesInBounds self.old × dst < 32 × src < 32 × (dst ≡ 9 → ⊥) × (src ≡ 9 → ⊥) × (dst ≡ 15 → ⊥) × (src ≡ 15 → ⊥) × (src ≡ 10 → dst ≡ 13 → ⊥) × ((self.old.after_label ≡ length self.old.words) ⊎ (self.old.frame ≡ 0) ⊎ (src ≡ 29 → ⊥)) }\n        ensures { specs.EmitsCopyFixed self.old self.new dst dst_off src src_off size }"),
+        ("copy_fixed", "        requires { specs.PatchesInBounds self.old × dst < 32 × src < 32 × (dst ≡ 9 → ⊥) × (src ≡ 9 → ⊥) × (dst ≡ 15 → ⊥) × (src ≡ 15 → ⊥) × (src ≡ 10 → dst ≡ 13 → ⊥) × (specs.LastNotStore self.old ⊎ (self.old.frame ≡ 0) ⊎ (src ≡ 29 → ⊥)) }\n        ensures { specs.EmitsCopyFixed self.old self.new dst dst_off src src_off size }"),
         ("emit_memcpy_up", "        requires { specs.PatchesInBounds self.old × dst < 31 × src < 31 × count < 31 × (dst ≡ src → ⊥) × (dst ≡ count → ⊥) × (src ≡ count → ⊥) × (dst ≡ 9 → ⊥) × (src ≡ 9 → ⊥) × (count ≡ 9 → ⊥) }\n        ensures { specs.EmitsMemcpyUp self.old self.new dst src count }"),
         ("emit_memmove", "        requires { specs.PatchesInBounds self.old × dst < 31 × src < 31 × count < 31 × (dst ≡ src → ⊥) × (dst ≡ count → ⊥) × (src ≡ count → ⊥) × (dst ≡ 9 → ⊥) × (src ≡ 9 → ⊥) × (count ≡ 9 → ⊥) × (dst ≡ 14 → ⊥) × (src ≡ 14 → ⊥) × (count ≡ 14 → ⊥) }\n        ensures { specs.EmitsMemmove self.old self.new dst src count }"),
         ("emit_memset", "        requires { specs.PatchesInBounds self.old × dst < 31 × val < 31 × count < 31 × (dst ≡ count → ⊥) × (dst ≡ 9 → ⊥) × (count ≡ 9 → ⊥) × (dst ≡ 14 → ⊥) × (count ≡ 14 → ⊥) × (val ≡ 14 → ⊥) }\n        ensures { specs.EmitsMemset self.old self.new dst val count }"),
@@ -400,6 +400,270 @@ def build_buf_source(out_rt: Path) -> None:
         branch_patch,
         code_buf,
         "impl CodeBuf {\n" + "\n\n".join(method_blocks) + "\n}",
+    ]) + "\n"
+    out_rt.write_text(source, encoding="utf-8")
+
+
+def build_emit_frame_source(out_rt: Path) -> None:
+    """Extract frame & value methods verbatim from emit.rt with faithful MIR/layout boundaries."""
+    text = (ARM64_SRC / "emit.rt").read_text(encoding="utf-8")
+
+    home_struct = extract_block(text, r"(?m)^#\[derive\(Clone, Copy\)\]\nstruct Home\b")
+    neg_off_fn = attach_contract(
+        extract_block(text, r"(?m)^fn neg_off\b"),
+        "    ensures { result ≡ specs.neg_off_spec d }",
+    )
+    align_up_fn = attach_contract(
+        extract_block(text, r"(?m)^fn align_up\b"),
+        "    requires { v + align < 2 ^ 64 }\n    ensures { specs.AlignUpOk v align result }",
+    )
+
+    impl_raw = extract_block(text, r"(?m)^impl<'a, 'b> FnCtx<'a, 'b> \{")
+
+    methods: list[tuple[str, str]] = [
+        ("home", "        ensures { result ≡ specs.home_of self.now.homes local }"),
+        ("resolve_ty", "        ensures { specs.ResultMatches (specs.env_resolve self.now.env ty) result }"),
+        ("operand_ty", "        ensures { specs.ResultMatches (specs.operand_ty_spec self.now.homes self.now.env op) result }"),
+        ("load_word", "        requires { rd < 31 × (rd ≡ 15 → ⊥) × specs.WordOperandOk self.old.homes op × buf_specs.LastNotStore self.old.b }\n        ensures { specs.EmitsLoadWord self.old self.new op rd }"),
+        ("load_128", "        requires { lo < 31 × hi < 31 × (lo ≡ hi → ⊥) × (lo ≡ 15 → ⊥) × (hi ≡ 15 → ⊥) × (lo ≡ 29 → ⊥) × buf_specs.LastNotStore self.old.b }\n        ensures { specs.EmitsLoad128 self.old self.new op lo hi }"),
+        ("store_word", "        requires { rs < 32 × (rs ≡ 15 → ⊥) × specs.WordSizeOk (specs.home_of self.old.homes to).size }\n        ensures { specs.EmitsStoreWord self.old self.new to rs }"),
+        ("store_128", "        requires { lo < 32 × hi < 32 × (lo ≡ 15 → ⊥) × (hi ≡ 15 → ⊥) }\n        ensures { specs.EmitsStore128 self.old self.new to lo hi }"),
+        ("write_operand_to", "        requires { buf_specs.PatchesInBounds self.old.b × dst_reg < 32 × (dst_reg ≡ 9 → ⊥) × (dst_reg ≡ 15 → ⊥) × buf_specs.LastNotStore self.old.b × specs.WriteOpSizeOk self.old.homes self.old.env self.old.types op }\n        ensures { specs.EmitsWriteOperandTo self.old self.new op dst_reg dst_off result }"),
+        ("eval_place", "        requires { dst_reg < 31 × (dst_reg ≡ 11 → ⊥) × (dst_reg ≡ 12 → ⊥) × (dst_reg ≡ 15 → ⊥) × (dst_reg ≡ 29 → ⊥) × buf_specs.LastNotStore self.old.b × specs.PlaceWordOk self.old.homes place.now }\n        ensures { specs.EmitsEvalPlace self.old self.new place.now dst_reg result }"),
+    ]
+
+    method_blocks = []
+    for name, ctr in methods:
+        raw = extract_block(impl_raw, rf"(?m)^\s+(?:#\[partial\]\n\s+)?(?:pub )?fn {re.escape(name)}\b")
+        method_blocks.append(attach_contract(raw, ctr))
+
+    boundary = r'''
+pub type Local = u32;
+
+#[derive(Clone, Copy)]
+pub struct String;
+
+impl String {
+    pub fn from(_s: &str) -> Self {
+        String
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Ty {
+    Usize,
+    Raw(u64),
+}
+
+impl Ty {
+    fn idx(self) -> usize
+        ensures { result ≡ specs.ty_idx self }
+    {
+        match self {
+            Ty::Usize => 0,
+            Ty::Raw(n) => n as usize,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Concrete(pub u64);
+
+impl Concrete {
+    pub fn scalar(_t: Ty) -> Self
+        ensures { result.field-0 ≡ 0 }
+    {
+        Concrete(0)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Operand {
+    Copy(Local),
+    Constant(Ty, u64),
+    WideConstant(Ty, u128),
+}
+
+#[derive(Clone, Copy)]
+pub enum Projection {
+    Field(u32, u32),
+    Element(Operand),
+    Further(Operand),
+    Unaligned,
+}
+
+#[derive(Clone, Copy)]
+pub struct ProjList<'a> {
+    pub slice: &'a [Projection],
+}
+
+impl<'a, level l> core::iter::Iterator<l> for ProjList<'a> {
+    type Item = Projection;
+
+    ghost next_gives = {
+        λ before item after. Lift {0, l} (YieldsFirst before.slice.now item after.slice.now)
+    };
+
+    ghost remaining = {
+        record {
+            at_most = λ it. length it.slice.now;
+            shrinks = λ before item after step _. specs.fewer_projs step.lower;
+        }
+    };
+
+    fn next(&mut self) -> Option<Projection> {
+        let (first, rest) = self.slice.split_first()?;
+        self.slice = rest;
+        Some(*first)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Place<'a> {
+    pub pointer: Operand,
+    pub ty: Ty,
+    pub projections: ProjList<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Layout {
+    pub sz: u64,
+}
+
+impl Layout {
+    pub fn size(self) -> u64
+        ensures { result ≡ self.sz }
+    {
+        self.sz
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum View {
+    Scalar(Ty),
+    Array(Concrete, u64),
+    Simd(Concrete, u64),
+    MaybeUninit(Concrete),
+    Other,
+}
+
+#[derive(Drop)]
+pub struct Shape {
+    pub fields: Vec<Vec<(u64, Concrete)>>,
+}
+
+impl Shape {
+    pub fn field(&self, variant: u32, index: u64) -> Option<(u64, Concrete)>
+        ensures { result ≡ specs.shape_field self.now variant index }
+    {
+        self.fields.get(variant as usize)?.get(index as usize).copied()
+    }
+}
+
+#[derive(Drop)]
+pub struct TypeInfo {
+    pub layout: Option<Layout>,
+    pub view: View,
+    pub shape: Option<Shape>,
+}
+
+#[derive(Drop)]
+pub struct Types {
+    pub info: Vec<TypeInfo>,
+}
+
+impl Types {
+    pub fn layout(&mut self, ty: Concrete) -> Result<Layout, ()>
+        ensures {
+            (self.new ≡ self.old)
+            × elim (specs.types_layout self.old ty) [
+                | some l ↦ result ≡ Ok l
+                | none ↦ result ≡ Err tt
+              ]
+        }
+    {
+        match self.info.get(ty.0 as usize) {
+            Some(info) => match info.layout {
+                Some(l) => Ok(l),
+                None => Err(()),
+            },
+            None => Err(()),
+        }
+    }
+
+    pub fn view(&self, ty: Concrete) -> View
+        ensures { result ≡ specs.types_view self.now ty }
+    {
+        match self.info.get(ty.0 as usize) {
+            Some(info) => info.view,
+            None => View::Scalar(Ty::Usize),
+        }
+    }
+
+    pub fn try_shape(&self, ty: Concrete) -> Option<&Shape>
+        ensures {
+            elim (specs.types_shape self.now ty) [
+              | some sh ↦ (r : RefValue types.Shape) × (result ≡ some r) × (r.now ≡ sh)
+              | none ↦ result ≡ none
+            ]
+        }
+    {
+        match self.info.get(ty.0 as usize) {
+            Some(info) => info.shape.as_ref(),
+            None => None,
+        }
+    }
+}
+
+#[derive(Drop)]
+pub struct Environment {
+    pub map: Vec<Option<Concrete>>,
+}
+
+impl Environment {
+    pub fn resolve(&self, ty: Ty) -> Result<Concrete, ()>
+        ensures {
+            elim (specs.env_resolve self.now ty) [
+              | some c ↦ result ≡ Ok c
+              | none ↦ result ≡ Err tt
+            ]
+        }
+    {
+        match self.map.get(ty.idx()).copied().flatten() {
+            Some(c) => Ok(c),
+            None => Err(()),
+        }
+    }
+}
+
+#[derive(Drop)]
+struct FnCtx {
+    types: Types,
+    env: Environment,
+    homes: Vec<Home>,
+    b: CodeBuf,
+}
+'''.strip()
+
+    source = "\n\n".join([
+        "// Extracted verbatim from rattle/compiler/backend/arm64/src/emit.rt (frame & value helpers).",
+        "#![total]",
+        '#![targets("x86_64-linux")]',
+        "use alloc::vec::Vec;",
+        "use arm64_encoders::*;",
+        "use arm64_buf::*;",
+        "ghost { use Rattle.arm64_buf.specs as buf_specs };",
+        "ghost { from Rattle.core.specs.Traits.Iterator use YieldsFirst };",
+        "ghost { from RattleGenerated.Prelude use Err, Ok, Result };",
+        "ghost { from RattleOwnership.References use RefValue };",
+        "ghost { from native.List use length };",
+        "ghost { from std.Option use none, some };",
+        "ghost { from std.Path use ap };",
+        boundary,
+        home_struct,
+        neg_off_fn,
+        align_up_fn,
+        "impl FnCtx {\n" + "\n\n".join(method_blocks) + "\n}",
     ]) + "\n"
     out_rt.write_text(source, encoding="utf-8")
 
@@ -532,7 +796,7 @@ def main() -> None:
     ap.add_argument("--cache", type=Path, default=Path("/tmp/arm64-stage2-cache"))
     ap.add_argument("-j", "--threads", type=int, default=8)
     ap.add_argument("--only", default=None, help="Prove only functions with this prefix")
-    ap.add_argument("target", nargs="?", default="all", choices=["access", "encoders", "buf", "all"])
+    ap.add_argument("target", nargs="?", default="all", choices=["access", "encoders", "buf", "emit_frame", "all"])
     args = ap.parse_args()
 
     extra = ["--only", args.only] if args.only else []
@@ -552,7 +816,7 @@ def main() -> None:
 
     enc_iface: Path | None = None
     enc_ctr: Path | None = None
-    if args.target in ("encoders", "buf", "all"):
+    if args.target in ("encoders", "buf", "emit_frame", "all"):
         out_rt = gen / "encoders.rt"
         build_encoders_source(out_rt)
         enc_only = extra if args.target == "encoders" else []
@@ -572,17 +836,45 @@ def main() -> None:
                 extra_args=enc_only,
             )
 
-    if args.target in ("buf", "all"):
+    buf_iface: Path | None = None
+    buf_ctr: Path | None = None
+    if args.target in ("buf", "emit_frame", "all"):
         assert enc_iface is not None and enc_ctr is not None
         out_rt = gen / "buf.rt"
         build_buf_source(out_rt)
+        buf_only = extra if args.target == "buf" else []
+        buf_iface = cache / "work/arm64_buf/arm64_buf.interface"
+        buf_ctr = cache / "work/arm64_buf/arm64_buf.contracts"
+        hashes_file = cache / "arm64_logic.hashes"
+        stale = (
+            not (buf_iface.exists() and buf_ctr.exists())
+            or (hashes_file.exists() and buf_ctr.stat().st_mtime_ns < hashes_file.stat().st_mtime_ns)
+            or (enc_ctr.stat().st_mtime_ns > buf_ctr.stat().st_mtime_ns)
+        )
+        if args.target in ("buf", "all") or stale:
+            buf_iface, buf_ctr = prove_crate(
+                rattle, "arm64_buf", out_rt,
+                HERE / "buf/specs", HERE / "buf/proofs",
+                cache, args.threads,
+                need_alloc=True,
+                dep_ifaces=[enc_iface],
+                dep_contracts=[enc_ctr],
+                emit_interface_and_contracts=(not buf_only),
+                extra_args=buf_only,
+            )
+
+    if args.target in ("emit_frame", "all"):
+        assert enc_iface is not None and enc_ctr is not None
+        assert buf_iface is not None and buf_ctr is not None
+        out_rt = gen / "emit_frame.rt"
+        build_emit_frame_source(out_rt)
         prove_crate(
-            rattle, "arm64_buf", out_rt,
-            HERE / "buf/specs", HERE / "buf/proofs",
+            rattle, "arm64_emit_frame", out_rt,
+            HERE / "emit_frame/specs", HERE / "emit_frame/proofs",
             cache, args.threads,
             need_alloc=True,
-            dep_ifaces=[enc_iface],
-            dep_contracts=[enc_ctr],
+            dep_ifaces=[enc_iface, buf_iface],
+            dep_contracts=[enc_ctr, buf_ctr],
             emit_interface_and_contracts=(args.only is None),
             extra_args=extra,
         )

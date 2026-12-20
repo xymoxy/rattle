@@ -1,0 +1,2202 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Proofs for verbatim frame & value helpers from `rattle/compiler/backend/arm64/src/emit.rt`.
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Stage2.Bits use bit_and_mask
+from Arm64Stage2.Exec use Execs, and_then, arrived, exec_conseq, exec_nil, exec_seq, word_at
+from Arm64Stage2.LoopLemmas use PlainWrite, in_range
+from Arm64Stage2.StepLemmas use Frame, exec_movz, frame_refl, frame_trans, frame_weaken
+from Rattle.arm64_buf.specs use
+    BufAppended, CopyFixedPost, CopyFixedPre, EmitsAddConst, EmitsAddIndex, EmitsCopyFixed,
+    EmitsLoadAt, EmitsLoadImm, EmitsStoreAt, HasFrame, LastNotStore, PatchesInBounds,
+    ResolvedWindow, eff_addr
+from Rattle.arm64_buf.types use BranchPatch, CodeBuf
+from Rattle.arm64_emit_frame.specs use
+    EmitsEvalPlace, EmitsLoad128, EmitsLoadWord, EmitsStore128, EmitsStoreWord,
+    EmitsWriteOperandTo, EvalPlacePre, EvalProjsPre, Load128Pre, LoadWordPre, PlaceWordOk,
+    ResultMatches, Store128Pre, StoreWordPre, WordOperandOk, WordSizeOk, WriteOpPost, WriteOpPre,
+    WriteOpSizeOk, default_home, elem_step, env_resolve, eval_128_hi, eval_128_lo, eval_place_addr,
+    eval_projs_addr, eval_projs_ty, eval_word_op, field_step, fp_slot, home_of, neg_off_spec,
+    operand_size_spec, operand_ty_spec, place_final_ty, projs_word_ok, shape_field, ty_idx,
+    types_info, types_layout, types_shape, types_view
+from Rattle.arm64_emit_frame.types use
+    Concrete, Environment, FnCtx, Home, Layout, Operand, Place, Projection, Shape, String, Ty,
+    TypeInfo, Types, View
+from Rattle.arm64_encoders.specs use FromBytesOk, width_bits, width_bytes
+from Rattle.arm64_encoders.types use Width
+from RattleArm64.Decode use decode
+from RattleArm64.Step use Registers, all_read, all_write, read_sp, read_xzr, sp_aligned
+from RattleArm64.Syntax use AddrMode, Instr, decode_atomic_size, load_store, store_m
+from RattleArm64.Words use from_signed, read_le, trunc, write_le
+from RattleFunction.Processor use Cpu, Rights
+from RattleGenerated.Prelude use Err, Ok, Result, ThisTarget
+from RattleIntegers.Integer use difference, modulo, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleOwnership.References use RefValue
+from native.Bits use two-pow-pos
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from native.Nat use add-mul-mod_self_left, div-add-mod, mod-eq_of_lt, mod-lt, pow-add
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+-- ---- Basic list, option, and CodeBuf helpers
+
+app_nil : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+app_nil [] = refl
+app_nil (x ∷ xs) = ap (λ t. x ∷ t) (app_nil xs)
+
+app_assoc : {A : Type 0} (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+app_assoc [] _ _ = refl
+app_assoc (x ∷ xs) ys zs = ap (λ t. x ∷ t) (app_assoc xs ys zs)
+
+get_last_snoc : {A : Type 0} (xs : List A) (x : A)
+    → get_elem? (xs ++ [ x ]) (length (xs ++ [ x ]) - 1) ≡ some x
+get_last_snoc [] _ = refl
+get_last_snoc (y ∷ xs) x =
+    let hpos : 0 < length (xs ++ [ x ]) =
+      elim xs as (λ ys. 0 < length (ys ++ [ x ])) [ | [] ↦ omega | _ ∷ _ ↦ omega ] in
+    ap (get_elem? (y ∷ (xs ++ [ x ]))) {x = length ((y ∷ xs) ++ [ x ]) - 1} {y = suc (length (xs ++ [ x ]) - 1)} (omega only hpos)
+    ∙ get_last_snoc xs x
+
+get_app_left : {A : Type 0} (xs ys : List A) (i : ℕ) → i < length xs → get_elem? (xs ++ ys) i ≡ get_elem? xs i
+get_app_left [] _ _ h = absurd (omega only h)
+get_app_left (_ ∷ _) _ zero _ = refl
+get_app_left (_ ∷ xs) ys (suc i) h = get_app_left xs ys i (omega only h)
+
+get_app_right : {A : Type 0} (xs ys : List A) (i : ℕ) → get_elem? (xs ++ ys) (length xs + i) ≡ get_elem? ys i
+get_app_right [] ys i = ap (get_elem? ys) omega
+get_app_right (x ∷ xs) ys i =
+    ap (get_elem? (x ∷ (xs ++ ys))) {x = suc (length xs) + i} {y = suc (length xs + i)} omega
+    ∙ get_app_right xs ys i
+
+len_app : {A : Type 0} (xs ys : List A) → length (xs ++ ys) ≡ length xs + length ys
+len_app [] _ = omega
+len_app (_ ∷ xs) ys = omega only (len_app xs ys)
+
+get_some_lt : {A : Type 0} (xs : List A) (i : ℕ) (v : A) → get_elem? xs i ≡ some v → i < length xs
+get_some_lt [] _ v h = absurd (none-ne-some v h)
+get_some_lt (_ ∷ _) zero _ _ = omega
+get_some_lt (_ ∷ xs) (suc i) v h = omega only (get_some_lt xs i v h)
+
+get_none_of_ge : {A : Type 0} (xs : List A) (i : ℕ) → length xs ≤ i → get_elem? xs i ≡ none
+get_none_of_ge [] _ _ = refl
+get_none_of_ge (_ ∷ _) zero h = absurd (omega only h)
+get_none_of_ge (_ ∷ xs) (suc i) h = get_none_of_ge xs i (omega only h)
+
+word_at_eq_get : (xs : List ℕ) (i : ℕ) → word_at xs i ≡ get_elem? xs i
+word_at_eq_get [] zero = refl
+word_at_eq_get [] (suc _) = refl
+word_at_eq_get (_ ∷ _) zero = refl
+word_at_eq_get (_ ∷ xs) (suc i) = word_at_eq_get xs i
+
+list_eq_of_get : (xs ys : List ℕ) → length xs ≡ length ys
+    → ((i : ℕ) → i < length xs → get_elem? xs i ≡ get_elem? ys i) → xs ≡ ys
+list_eq_of_get [] [] _ _ = refl
+list_eq_of_get [] (_ ∷ _) h _ = absurd (omega only h)
+list_eq_of_get (_ ∷ _) [] h _ = absurd (omega only h)
+list_eq_of_get (x ∷ xs) (y ∷ ys) hlen hget =
+    let hx : x ≡ y = some_inj.0 (hget 0 omega) in
+    let hrest : xs ≡ ys = list_eq_of_get xs ys (omega only hlen) λ i hi. hget (suc i) (omega only hi) in
+    ap (λ a. a ∷ xs) hx ∙ ap (λ t. y ∷ t) hrest
+
+buf_app_of_words : (old new : CodeBuf) (added : List ℕ)
+    → new.words ≡ old.words ++ added
+    → new.labels ≡ old.labels → new.patches ≡ old.patches
+    → new.frame ≡ old.frame → new.fixups ≡ old.fixups → new.short_branches ≡ old.short_branches
+    → BufAppended old new (length added)
+buf_app_of_words old new added hw hlb hpa hfr hfx hsb =
+    (ap length hw ∙ len_app old.words added,
+     λ k hk. ap (λ xs. get_elem? xs k) hw ∙ get_app_left old.words added k hk,
+     omega only (ap length hlb),
+     λ i _. ap (λ xs. get_elem? xs i) hlb,
+     omega only (ap length hpa),
+     λ j _. ap (λ xs. get_elem? xs j) hpa,
+     λ j p hge hget.
+       let hlt : j < length new.patches = get_some_lt new.patches j p hget in
+       absurd (omega only (hge, hlt, ap length hpa)),
+     hfr, hfx, hsb)
+
+window_unpatched_eq : (old new : CodeBuf) (added resolved : List ℕ)
+    → PatchesInBounds old
+    → new.words ≡ old.words ++ added
+    → new.patches ≡ old.patches
+    → ResolvedWindow new (length old.words) (length added) resolved
+    → resolved ≡ added
+window_unpatched_eq old new added resolved hpib hw hpa (hrlen, hrget) =
+    list_eq_of_get resolved added hrlen λ i hi.
+      let hi' : i < length added = subst (λ n. i < n) hrlen hi in
+      let hno : (j : ℕ) (p : BranchPatch) (t : ℕ)
+          → get_elem? new.patches j ≡ some p → p.word_idx ≡ length old.words + i
+          → get_elem? new.labels p.label ≡ some (some t) → ⊥ =
+        λ j p _ hgp hwi _.
+          let hlt = hpib j p (subst (λ xs. get_elem? xs j ≡ some p) hpa hgp) in
+          omega only (hlt, hwi) in
+      sym (word_at_eq_get resolved i)
+      ∙ (hrget i hi').1 hno
+      ∙ ap (λ xs. get_elem? xs (length old.words + i)) hw
+      ∙ get_app_right old.words added i
+
+abbrev is_store_instr : Option Instr → Bool
+is_store_instr (some (load_store _ store_m _ _ _)) = true
+is_store_instr _ = false
+
+last_not_store_snoc : {ins : Instr} (old_w : List ℕ) (new : CodeBuf) (w : ℕ)
+    → new.words ≡ old_w ++ [ w ]
+    → decode w ≡ some ins
+    → is_store_instr (some ins) ≡ false
+    → LastNotStore new
+last_not_store_snoc old_w new w hw hdec hf last sz mode rn rt' _ hget hst =
+    let heq : last ≡ w =
+      some_inj.0 (sym hget ∙ subst (λ xs. get_elem? xs (length xs - 1) ≡ some w) (sym hw) (get_last_snoc old_w w)) in
+    std.Bool.true≢false (sym (ap is_store_instr (sym hdec ∙ ap decode (sym heq) ∙ hst)) ∙ hf)
+
+-- Extract `get_elem?` from `core` slice `Gets`.
+slice_get_eq : {A : Type 0} (xs : List A) (i : ℕ) (res : Option (RefValue A))
+    → Rattle.core.specs.Sequences.Slice.Gets (i < length xs) (λ it. get_elem? xs i ≡ some it.now) res
+    → elim res [ some r ↦ some r.now | none ↦ none ] ≡ get_elem? xs i
+slice_get_eq xs i none hge = sym (get_none_of_ge xs i (omega only hge))
+slice_get_eq xs i (some r) hgets = sym hgets.1
+
+-- Result injectivity / apartness helpers.
+ok_inj : {A E : Type 0} {x y : A} → Path (Result A E) (Ok x) (Ok y) → x ≡ y
+ok_inj {x} h = ap (λ r. elim r [ Ok v ↦ v | Err _ ↦ x ]) h
+
+ok_ne_err : {A E : Type 0} (x : A) (e : E) → Path (Result A E) (Ok x) (Err e) → ⊥
+ok_ne_err x e h = std.Bool.true≢false (ap (λ r. elim r [ Ok _ ↦ true | Err _ ↦ false ]) h)
+
+-- Polymorphic helpers for Result::map_err and Option::ok_or_else postconditions.
+map_err_not_ok_if_err {𝓁} : {A E F : Type 0} {D : Type 𝓁} {P : E → F → Type 𝓁} {r : Result A E} {res : Result A F} {v : A} {f : F}
+    → r ≡ Ok v → res ≡ Err f
+    → elim r [ Ok x ↦ (res ≡ Ok x) × D | Err e ↦ (m : F) × (res ≡ Err m) × P e m ]
+    → ⊥
+map_err_not_ok_if_err {F} {D} {P} {res} {v} {f} hr hres hpost =
+    let hm = subst (λ x. elim x [ Ok v0 ↦ (res ≡ Ok v0) × D | Err e ↦ (m : F) × (res ≡ Err m) × P e m ]) hr hpost in
+    ok_ne_err v f (sym hm.0 ∙ hres)
+
+map_err_val_of_ok {𝓁} : {A E F : Type 0} {D : Type 𝓁} {P : E → F → Type 𝓁} {r : Result A E} {res : Result A F} {v1 v2 : A}
+    → r ≡ Ok v1 → res ≡ Ok v2
+    → elim r [ Ok x ↦ (res ≡ Ok x) × D | Err e ↦ (m : F) × (res ≡ Err m) × P e m ]
+    → v1 ≡ v2
+map_err_val_of_ok {F} {D} {P} {res} hr hres hpost =
+    let hm = subst (λ x. elim x [ Ok v0 ↦ (res ≡ Ok v0) × D | Err e ↦ (m : F) × (res ≡ Err m) × P e m ]) hr hpost in
+    ok_inj (sym hm.0 ∙ hres)
+
+map_err_not_err_if_ok {𝓁} : {A E F : Type 0} {D : Type 𝓁} {P : E → F → Type 𝓁} {r : Result A E} {res : Result A F} {e0 : E} {v : A}
+    → r ≡ Err e0 → res ≡ Ok v
+    → elim r [ Ok x ↦ (res ≡ Ok x) × D | Err e ↦ (m : F) × (res ≡ Err m) × P e m ]
+    → ⊥
+map_err_not_err_if_ok {F} {D} {P} {res} {v} hr hres hpost =
+    let hm = subst (λ x. elim x [ Ok v0 ↦ (res ≡ Ok v0) × D | Err e ↦ (m : F) × (res ≡ Err m) × P e m ]) hr hpost in
+    ok_ne_err v hm.0 (sym hres ∙ hm.1)
+
+ok_or_else_none_of_err {𝓁} : {A E : Type 0} {D : Type 𝓁} {P : E → Type 𝓁} {o : Option A} {res : Result A E} {e0 : E}
+    → res ≡ Err e0
+    → elim o [ some v ↦ (res ≡ Ok v) × D | none ↦ (e : E) × (res ≡ Err e) × P e ]
+    → o ≡ none
+ok_or_else_none_of_err {o = none} _ _ = refl
+ok_or_else_none_of_err {o = some v} {e0} hres (hok, _) = absurd (ok_ne_err v e0 (sym hok ∙ hres))
+
+ok_or_else_some_of_ok {𝓁} : {A E : Type 0} {D : Type 𝓁} {P : E → Type 𝓁} {o : Option A} {res : Result A E} {v0 : A}
+    → res ≡ Ok v0
+    → elim o [ some v ↦ (res ≡ Ok v) × D | none ↦ (e : E) × (res ≡ Err e) × P e ]
+    → o ≡ some v0
+ok_or_else_some_of_ok {o = some _} hres (hok, _) = ap some (ok_inj (sym hok ∙ hres))
+ok_or_else_some_of_ok {o = none} {v0} hres (e, herr, _) = absurd (ok_ne_err v0 e (sym hres ∙ herr))
+
+and_then_some {𝓁} : {A B : Type 0} {P : A → Type 𝓁} {D : Type 𝓁} {o : Option A} {v : A} {res : Option B}
+    → o ≡ some v
+    → elim o [ some x ↦ P x | none ↦ (res ≡ none) × D ]
+    → P v
+and_then_some {P} {D} {res} ho hpost =
+    subst (λ opt. elim opt [ some x ↦ P x | none ↦ (res ≡ none) × D ]) ho hpost
+
+and_then_none {𝓁} : {A B : Type 0} {P : A → Type 𝓁} {D : Type 𝓁} {o : Option A} {res : Option B}
+    → o ≡ none
+    → elim o [ some x ↦ P x | none ↦ (res ≡ none) × D ]
+    → res ≡ none
+and_then_none {P} {D} {res} ho hpost =
+    (subst (λ opt. elim opt [ some x ↦ P x | none ↦ (res ≡ none) × D ]) ho hpost).0
+
+eval_place_err_ok : (s0 s1 : FnCtx) (place : Place) (dst : ℕ) (e : String)
+    → s1.homes ≡ s0.homes → s1.types ≡ s0.types → s1.env ≡ s0.env
+    → place_final_ty s0.env s0.types place ≡ none
+    → EmitsEvalPlace s0 s1 place dst (Err e)
+eval_place_err_ok s0 s1 place dst e hh ht he hpf =
+    (hh, ht, he,
+     subst (λ o. elim o [
+       | none ↦ (e' : String) × Path (Result Concrete String) (Err e) (Err e')
+       | some fty ↦ Path (Result Concrete String) (Err e) (Ok fty)
+           × (added : List ℕ)
+           × (s1.b.words ≡ s0.b.words ++ added)
+           × (s1.b.frame ≡ s0.b.frame)
+           × (s1.b.after_label ≡ s0.b.after_label)
+           × (s1.b.labels ≡ s0.b.labels)
+           × (s1.b.patches ≡ s0.b.patches)
+           × (s1.b.fixups ≡ s0.b.fixups)
+           × (s1.b.short_branches ≡ s0.b.short_branches)
+           × LastNotStore s1.b
+           × Execs added (EvalPlacePre s0.b.frame s0.homes s0.env s0.types place)
+               (λ before after.
+                 (after.registers.x dst ≡ eval_place_addr s0.homes s0.env s0.types before place)
+                 × Frame (λ i. eqb i dst || eqb i 11 || eqb i 12 || eqb i 15) false false false before after)
+     ]) (sym hpf) (e, refl))
+
+-- ---- Width / `FromBytesOk` helper
+
+from_bytes_exact : (n : ℕ) (w : Width)
+    → ((n ≡ 1) ⊎ (n ≡ 2) ⊎ (n ≡ 4) ⊎ (n ≡ 8))
+    → FromBytesOk n w → width_bytes w ≡ n
+from_bytes_exact n w hsz (h1, h2, h4, h8) =
+    elim hsz [
+      | inl e1 ↦ ap width_bytes (h1 (omega only e1)) ∙ sym e1
+      | inr (inl e2) ↦ ap width_bytes (h2 (omega only e2, omega only e2)) ∙ sym e2
+      | inr (inr (inl e4)) ↦ ap width_bytes (h4 (omega only e4, omega only e4)) ∙ sym e4
+      | inr (inr (inr e8)) ↦ ap width_bytes (h8 (omega only e8)) ∙ sym e8
+    ]
+
+-- ---- Signed/wrapped 64-bit arithmetic helpers
+
+from_signed_signed64 : (u : ℕ) → u < 2 ^ 64
+    → from_signed 64 (Rattle.core.specs.Numbers.Int.signed 64 u) ≡ u
+from_signed_signed64 u hu =
+    let hsp : (u < 2 ^ 63) ⊎ (2 ^ 63 ≤ u) = omega in
+    elim hsp [
+      | inl hlt ↦
+          let hb : ltb u (2 ^ 63) ≡ true = grind_qf only hlt in
+          grind_qf only (hb, mod-eq_of_lt hu)
+      | inr hge ↦
+          let hb : ltb u (2 ^ 63) ≡ false = grind_qf only hge in
+          let hd : difference u (2 ^ 64) ≡ negsuc (2 ^ 64 - 1 - u) = grind_qf only hu in
+          let hk_lt : 2 ^ 64 - 1 - u < 2 ^ 64 = omega only hge in
+          let hk_mod : (2 ^ 64 - 1 - u) % 2 ^ 64 ≡ 2 ^ 64 - 1 - u = mod-eq_of_lt hk_lt in
+          let hsub : 2 ^ 64 - suc (2 ^ 64 - 1 - u) ≡ u = omega only (hu, hge) in
+          grind_qf only (hb, hd, hk_mod, hsub, mod-eq_of_lt hu)
+    ]
+
+from_signed_neg_off : (d : ℕ) → d < 2 ^ 64 → from_signed 64 (neg_off_spec d) ≡ trunc 64 (2 ^ 64 - d)
+from_signed_neg_off d hd =
+    let hmod : modulo (pos 0 -ℤ Rattle.core.specs.Numbers.Int.signed 64 d) (2 ^ 64) ≡ trunc 64 (2 ^ 64 - d) =
+      let hsp : (d ≡ 0) ⊎ ((0 < d) × (d < 2 ^ 63)) ⊎ (2 ^ 63 ≤ d) = omega in
+      elim hsp [
+        | inl ez ↦ grind_qf only ez
+        | inr (inl (hpos, hlt)) ↦
+            let hb : ltb d (2 ^ 63) ≡ true = grind_qf only hlt in
+            let hsub : pos 0 -ℤ pos d ≡ negsuc (d - 1) = grind_qf only hpos in
+            let hm1 : (d - 1) % 2 ^ 64 ≡ d - 1 = mod-eq_of_lt (omega only hd) in
+            let hm2 : (2 ^ 64 - d) % 2 ^ 64 ≡ 2 ^ 64 - d = mod-eq_of_lt (omega only hpos) in
+            grind_qf only (hb, hsub, hm1, hm2, hpos)
+        | inr (inr hge) ↦
+            let hb : ltb d (2 ^ 63) ≡ false = grind_qf only hge in
+            let hdiff : difference d (2 ^ 64) ≡ negsuc (2 ^ 64 - 1 - d) = grind_qf only hd in
+            let hsub : pos 0 -ℤ negsuc (2 ^ 64 - 1 - d) ≡ pos (2 ^ 64 - d) = grind_qf only (hd, hge) in
+            grind_qf only (hb, hdiff, hsub)
+      ] in
+    let hu_lt : modulo (pos 0 -ℤ Rattle.core.specs.Numbers.Int.signed 64 d) (2 ^ 64) < 2 ^ 64 =
+      subst (λ x. x < 2 ^ 64) (sym hmod) (mod-lt _ (two-pow-pos 64)) in
+    from_signed_signed64 _ hu_lt ∙ hmod
+
+eff_addr_neg_off : (r : Registers) (d : ℕ) → d < 2 ^ 64
+    → eff_addr r 29 (neg_off_spec d) ≡ fp_slot r d
+eff_addr_neg_off r d hd =
+    ap (λ x. trunc 64 (trunc 64 (r.x 29) + x)) (from_signed_neg_off d hd) ∙ grind_qf
+
+modulo_add_pos64 : (off : ℤ) (done : ℕ)
+    → modulo (off +ℤ pos done) (2 ^ 64) ≡ (from_signed 64 off + done) % 2 ^ 64
+modulo_add_pos64 (pos n) done = grind_qf
+modulo_add_pos64 (negsuc n) done =
+    let q = n / 2 ^ 64 in let r = n % 2 ^ 64 in
+    let hnr : 2 ^ 64 * q + r ≡ n = div-add-mod n (2 ^ 64) in
+    let hr_lt : r < 2 ^ 64 = mod-lt n (two-pow-pos 64) in
+    let hfs : from_signed 64 (negsuc n) ≡ 2 ^ 64 - suc r = mod-eq_of_lt (omega only hr_lt) in
+    let hsp : (suc n ≤ done) ⊎ (done < suc n) = omega in
+    elim hsp [
+      | inl hle ↦
+          let hd : (negsuc n +ℤ pos done) ≡ pos (done - suc n) = grind_qf only hle in
+          let hsum : (done - suc n) + 2 ^ 64 * (q + 1) ≡ (2 ^ 64 - suc r) + done = omega only (hnr, hr_lt, hle) in
+          ap (λ z. modulo z (2 ^ 64)) hd
+          ∙ sym (add-mul-mod_self_left (done - suc n) (2 ^ 64) (q + 1))
+          ∙ ap (λ x. x % 2 ^ 64) hsum
+          ∙ ap (λ x. (x + done) % 2 ^ 64) (sym hfs)
+      | inr hlt ↦
+          let k = n - done in
+          let kq = k / 2 ^ 64 in let kr = k % 2 ^ 64 in
+          let hkr : 2 ^ 64 * kq + kr ≡ k = div-add-mod k (2 ^ 64) in
+          let hkr_lt : kr < 2 ^ 64 = mod-lt k (two-pow-pos 64) in
+          let hd : (negsuc n +ℤ pos done) ≡ negsuc k = grind_qf only hlt in
+          let hsum : (2 ^ 64 - suc kr) + 2 ^ 64 * q ≡ ((2 ^ 64 - suc r) + done) + 2 ^ 64 * kq =
+            omega only (hnr, hr_lt, hkr, hkr_lt, hlt) in
+          ap (λ z. modulo z (2 ^ 64)) hd
+          ∙ sym (mod-eq_of_lt (omega only hkr_lt))
+          ∙ sym (add-mul-mod_self_left (2 ^ 64 - suc kr) (2 ^ 64) q)
+          ∙ ap (λ x. x % 2 ^ 64) hsum
+          ∙ add-mul-mod_self_left ((2 ^ 64 - suc r) + done) (2 ^ 64) kq
+          ∙ ap (λ x. (x + done) % 2 ^ 64) (sym hfs)
+    ]
+
+eff_addr_wrap_add_pos : (r : Registers) (base : ℕ) (off : ℤ) (done : ℕ)
+    → eff_addr r base (Rattle.core.specs.Numbers.Int.wrapped 64 (off +ℤ pos done))
+      ≡ trunc 64 (eff_addr r base off + done)
+eff_addr_wrap_add_pos r base off done =
+    let u = modulo (off +ℤ pos done) (2 ^ 64) in
+    let hu_eq : u ≡ (from_signed 64 off + done) % 2 ^ 64 = modulo_add_pos64 off done in
+    let hu_lt : u < 2 ^ 64 = subst (λ x. x < 2 ^ 64) (sym hu_eq) (mod-lt _ (two-pow-pos 64)) in
+    ap (λ x. trunc 64 (read_sp r base + x)) (from_signed_signed64 u hu_lt ∙ hu_eq) ∙ grind_qf
+
+modulo_add_negsuc64 : (off : ℤ) (k : ℕ) → k < 2 ^ 64
+    → modulo (off +ℤ negsuc k) (2 ^ 64) ≡ (from_signed 64 off + (2 ^ 64 - suc k)) % 2 ^ 64
+modulo_add_negsuc64 (pos n) k hk =
+    let q = n / 2 ^ 64 in let r = n % 2 ^ 64 in
+    let hnr : 2 ^ 64 * q + r ≡ n = div-add-mod n (2 ^ 64) in
+    let hr_lt : r < 2 ^ 64 = mod-lt n (two-pow-pos 64) in
+    let hsp : (suc k ≤ n) ⊎ (n < suc k) = omega in
+    elim hsp [
+      | inl hle ↦
+          let hd : (pos n +ℤ negsuc k) ≡ pos (n - suc k) = grind_qf only hle in
+          let hsum : (n - suc k) + 2 ^ 64 * 1 ≡ (r + (2 ^ 64 - suc k)) + 2 ^ 64 * q = omega only (hnr, hr_lt, hk, hle) in
+          ap (λ z. modulo z (2 ^ 64)) hd
+          ∙ sym (add-mul-mod_self_left (n - suc k) (2 ^ 64) 1)
+          ∙ ap (λ x. x % 2 ^ 64) hsum
+          ∙ add-mul-mod_self_left (r + (2 ^ 64 - suc k)) (2 ^ 64) q
+      | inr hlt ↦
+          let m = k - n in
+          let hm_lt : m < 2 ^ 64 = omega only (hk, hlt) in
+          let hd : (pos n +ℤ negsuc k) ≡ negsuc m = grind_qf only hlt in
+          let hn_lt : n < 2 ^ 64 = omega only (hk, hlt) in
+          let hsum : 2 ^ 64 - suc m ≡ r + (2 ^ 64 - suc k) =
+            omega only (hnr, hr_lt, hk, hlt, mod-eq_of_lt hn_lt) in
+          ap (λ z. modulo z (2 ^ 64)) hd
+          ∙ ap (λ x. 2 ^ 64 - suc x) (mod-eq_of_lt hm_lt)
+          ∙ sym (mod-eq_of_lt (omega only hm_lt))
+          ∙ ap (λ x. x % 2 ^ 64) hsum
+    ]
+modulo_add_negsuc64 (negsuc n) k hk =
+    let q = n / 2 ^ 64 in let r = n % 2 ^ 64 in
+    let hnr : 2 ^ 64 * q + r ≡ n = div-add-mod n (2 ^ 64) in
+    let hr_lt : r < 2 ^ 64 = mod-lt n (two-pow-pos 64) in
+    let hfs : from_signed 64 (negsuc n) ≡ 2 ^ 64 - suc r = mod-eq_of_lt (omega only hr_lt) in
+    let s = n + suc k in
+    let sq = s / 2 ^ 64 in let sr = s % 2 ^ 64 in
+    let hsr : 2 ^ 64 * sq + sr ≡ s = div-add-mod s (2 ^ 64) in
+    let hsr_lt : sr < 2 ^ 64 = mod-lt s (two-pow-pos 64) in
+    let hd : (negsuc n +ℤ negsuc k) ≡ negsuc s = grind_qf in
+    let hsum : (2 ^ 64 - suc sr) + 2 ^ 64 * (q + 1) ≡ ((2 ^ 64 - suc r) + (2 ^ 64 - suc k)) + 2 ^ 64 * sq =
+      omega only (hnr, hr_lt, hsr, hsr_lt, hk) in
+    ap (λ z. modulo z (2 ^ 64)) hd
+    ∙ sym (mod-eq_of_lt (omega only hsr_lt))
+    ∙ sym (add-mul-mod_self_left (2 ^ 64 - suc sr) (2 ^ 64) (q + 1))
+    ∙ ap (λ x. x % 2 ^ 64) hsum
+    ∙ add-mul-mod_self_left ((2 ^ 64 - suc r) + (2 ^ 64 - suc k)) (2 ^ 64) sq
+    ∙ ap (λ x. (x + (2 ^ 64 - suc k)) % 2 ^ 64) (sym hfs)
+
+eff_addr_wrap_add_signed : (r : Registers) (base : ℕ) (off : ℤ) (done : ℕ) → done < 2 ^ 64
+    → eff_addr r base (Rattle.core.specs.Numbers.Int.wrapped 64 (off +ℤ Rattle.core.specs.Numbers.Int.signed 64 done))
+      ≡ trunc 64 (eff_addr r base off + done)
+eff_addr_wrap_add_signed r base off done hdone =
+    let hsp : (done < 2 ^ 63) ⊎ (2 ^ 63 ≤ done) = omega in
+    elim hsp [
+      | inl hlt ↦
+          let hb : ltb done (2 ^ 63) ≡ true = grind_qf only hlt in
+          let hs : Rattle.core.specs.Numbers.Int.signed 64 done ≡ pos done = grind_qf only hb in
+          ap (λ z. eff_addr r base (Rattle.core.specs.Numbers.Int.wrapped 64 (off +ℤ z))) hs
+          ∙ eff_addr_wrap_add_pos r base off done
+      | inr hge ↦
+          let hb : ltb done (2 ^ 63) ≡ false = grind_qf only hge in
+          let k = 2 ^ 64 - 1 - done in
+          let hk : k < 2 ^ 64 = omega only hge in
+          let hs : Rattle.core.specs.Numbers.Int.signed 64 done ≡ negsuc k = grind_qf only (hb, hdone) in
+          let u = modulo (off +ℤ negsuc k) (2 ^ 64) in
+          let hu_eq : u ≡ (from_signed 64 off + done) % 2 ^ 64 =
+            modulo_add_negsuc64 off k hk ∙ ap (λ x. (from_signed 64 off + x) % 2 ^ 64) (omega only (hdone, hge)) in
+          let hu_lt : u < 2 ^ 64 = subst (λ x. x < 2 ^ 64) (sym hu_eq) (mod-lt _ (two-pow-pos 64)) in
+          ap (λ z. eff_addr r base (Rattle.core.specs.Numbers.Int.wrapped 64 (off +ℤ z))) hs
+          ∙ ap (λ x. trunc 64 (read_sp r base + x)) (from_signed_signed64 u hu_lt ∙ hu_eq)
+          ∙ grind_qf
+    ]
+
+-- ---- `write_le` byte-level decomposition helpers
+
+pow256_pos : (m : ℕ) → 0 < 256 ^ m
+pow256_pos zero = omega
+pow256_pos (suc m) =
+    let ih = pow256_pos m in
+    omega only ih
+
+div_div_256 : (v m : ℕ) → (v / 256) / 256 ^ m ≡ v / 256 ^ suc m
+div_div_256 v m =
+    let hp = pow256_pos m in
+    let q1 = v / 256 in let r1 = v % 256 in
+    let h1 : 256 * q1 + r1 ≡ v = div-add-mod v 256 in
+    let hr1 : r1 < 256 = mod-lt v omega in
+    let q2 = q1 / 256 ^ m in let r2 = q1 % 256 ^ m in
+    let h2 : 256 ^ m * q2 + r2 ≡ q1 = div-add-mod q1 (256 ^ m) in
+    let hr2 : r2 < 256 ^ m = mod-lt q1 hp in
+    let hdecomp : v ≡ (256 ^ suc m) * q2 + (256 * r2 + r1) =
+      grind only (h1, h2) in
+    let hrem : 256 * r2 + r1 < 256 ^ suc m = grind only (hr1, hr2) in
+    sym (ap (λ x. x / 256 ^ suc m) hdecomp ∙ grind only (hrem, hp))
+
+write_le_byte : (k v d a : ℕ) (m : ℕ → ℕ)
+    → write_le k v d m a ≡ cond (in_range d k a) ((v / 256 ^ (a - d)) % 256) (m a)
+write_le_byte zero _ d a _ = grind_qf
+write_le_byte (suc k) v d a m =
+    let hcmp : (a ≡ d) ⊎ (a ≡ d → ⊥) = omega in
+    elim hcmp [
+      | inl heq ↦
+          let ht : eqb a d ≡ true = grind_qf only heq in
+          let hin : in_range d (suc k) a ≡ true = grind_qf only heq in
+          let hsub : a - d ≡ 0 = omega only heq in
+          grind_qf only (ht, hin, hsub)
+      | inr hne ↦
+          let hf : eqb a d ≡ false = grind_qf only hne in
+          let ih = write_le_byte k (v / 256) (suc d) a m in
+          let hrng : in_range (suc d) k a ≡ in_range d (suc k) a = grind_qf only hne in
+          let hcase : (in_range d (suc k) a ≡ true) ⊎ (in_range d (suc k) a ≡ false) = grind_qf in
+          elim hcase [
+            | inl hin ↦
+                let hsub : a - d ≡ suc (a - suc d) = grind_qf only (hin, hne) in
+                let hdiv : ((v / 256) / 256 ^ (a - suc d)) % 256 ≡ (v / 256 ^ (a - d)) % 256 =
+                  ap (λ x. x % 256) (div_div_256 v (a - suc d) ∙ ap (λ e. v / 256 ^ e) (sym hsub)) in
+                grind_qf only (hf, ih, hrng, hin, hdiv)
+            | inr hout ↦
+                grind_qf only (hf, ih, hrng, hout)
+          ]
+    ]
+
+write_le_trunc_byte : (sz bits a d : ℕ)
+    → ((sz ≡ 1) ⊎ (sz ≡ 2) ⊎ (sz ≡ 4) ⊎ (sz ≡ 8))
+    → in_range d sz a ≡ true
+    → ((trunc (cond (eqb sz 8) 64 32) (trunc 64 bits)) / 256 ^ (a - d)) % 256
+      ≡ (bits / 256 ^ (a - d)) % 256
+write_le_trunc_byte sz bits a d hsz hin =
+    elim hsz [
+      | inl e1 ↦
+          let h0 : a - d ≡ 0 = grind_qf only (e1, hin) in
+          grind_qf only (e1, h0)
+      | inr (inl e2) ↦
+          let h01 : (a - d ≡ 0) ⊎ (a - d ≡ 1) = grind_qf only (e2, hin) in
+          elim h01 [ | inl e ↦ grind_qf only (e2, e) | inr e ↦ grind_qf only (e2, e) ]
+      | inr (inr (inl e4)) ↦
+          let h03 : (a - d ≡ 0) ⊎ (a - d ≡ 1) ⊎ (a - d ≡ 2) ⊎ (a - d ≡ 3) = grind_qf only (e4, hin) in
+          elim h03 [
+            | inl e ↦ grind_qf only (e4, e)
+            | inr (inl e) ↦ grind_qf only (e4, e)
+            | inr (inr (inl e)) ↦ grind_qf only (e4, e)
+            | inr (inr (inr e)) ↦ grind_qf only (e4, e)
+          ]
+      | inr (inr (inr e8)) ↦
+          let h07 : (a - d ≡ 0) ⊎ (a - d ≡ 1) ⊎ (a - d ≡ 2) ⊎ (a - d ≡ 3) ⊎ (a - d ≡ 4) ⊎ (a - d ≡ 5) ⊎ (a - d ≡ 6) ⊎ (a - d ≡ 7) =
+            grind_qf only (e8, hin) in
+          elim h07 [
+            | inl e ↦ grind_qf only (e8, e)
+            | inr (inl e) ↦ grind_qf only (e8, e)
+            | inr (inr (inl e)) ↦ grind_qf only (e8, e)
+            | inr (inr (inr (inl e))) ↦ grind_qf only (e8, e)
+            | inr (inr (inr (inr (inl e)))) ↦ grind_qf only (e8, e)
+            | inr (inr (inr (inr (inr (inl e))))) ↦ grind_qf only (e8, e)
+            | inr (inr (inr (inr (inr (inr (inl e)))))) ↦ grind_qf only (e8, e)
+            | inr (inr (inr (inr (inr (inr (inr e)))))) ↦ grind_qf only (e8, e)
+          ]
+    ]
+
+write_le_wide_hi_byte : (bits a d : ℕ) → in_range (d + 8) 8 a ≡ true
+    → (((bits / 2 ^ 64) / 256 ^ (a - (d + 8))) % 256) ≡ (bits / 256 ^ (a - d)) % 256
+write_le_wide_hi_byte bits a d hin =
+    let h07 : (a - (d + 8) ≡ 0) ⊎ (a - (d + 8) ≡ 1) ⊎ (a - (d + 8) ≡ 2) ⊎ (a - (d + 8) ≡ 3)
+        ⊎ (a - (d + 8) ≡ 4) ⊎ (a - (d + 8) ≡ 5) ⊎ (a - (d + 8) ≡ 6) ⊎ (a - (d + 8) ≡ 7) =
+      grind_qf only hin in
+    let hsub : a - d ≡ 8 + (a - (d + 8)) = grind_qf only hin in
+    elim h07 [
+      | inl e ↦ grind_qf only (e, hsub)
+      | inr (inl e) ↦ grind_qf only (e, hsub)
+      | inr (inr (inl e)) ↦ grind_qf only (e, hsub)
+      | inr (inr (inr (inl e))) ↦ grind_qf only (e, hsub)
+      | inr (inr (inr (inr (inl e)))) ↦ grind_qf only (e, hsub)
+      | inr (inr (inr (inr (inr (inl e))))) ↦ grind_qf only (e, hsub)
+      | inr (inr (inr (inr (inr (inr (inl e)))))) ↦ grind_qf only (e, hsub)
+      | inr (inr (inr (inr (inr (inr (inr e)))))) ↦ grind_qf only (e, hsub)
+    ]
+
+-- Helper: refute `EmitsLoadAt`'s `inr` (forwarded) branch using `LastNotStore`.
+load_at_unforwarded : (old new : CodeBuf) → {w : Width} {rt base : ℕ} {off : ℤ}
+    → LastNotStore old
+    → EmitsLoadAt old new w rt base off
+    → (added : List ℕ)
+      × (new.words ≡ old.words ++ added)
+      × (new.frame ≡ old.frame)
+      × (new.after_label ≡ old.after_label)
+      × (new.labels ≡ old.labels)
+      × (new.patches ≡ old.patches)
+      × (new.fixups ≡ old.fixups)
+      × (new.short_branches ≡ old.short_branches)
+      × LastNotStore new
+      × Execs added
+          (λ rights cpu.
+            HasFrame old.frame cpu.registers
+            × (sp_aligned cpu.registers base ≡ true)
+            × (all_read rights (eff_addr cpu.registers base off) (width_bytes w) ≡ true))
+          (λ before after.
+            (after.registers.x rt ≡ read_le (width_bytes w) before.bytes (eff_addr before.registers base off))
+            × Frame (λ i. eqb i rt || eqb i 15) false false false before after)
+load_at_unforwarded old _ {w} hlns (hfr, hal, hlb, hpa, hfx, hsb, hor) =
+    elim hor [
+      | inl (added, hw, hlns', run) ↦ (added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns', run)
+      | inr (last, _, hal_lt, hget, _, _, _, hdec_fn, _) ↦
+          let k = (2 ^ 64 - old.frame) % 2 ^ 64 in
+          let r0 : Registers = record {
+            x = λ _. (2 ^ 64 - k) % 2 ^ 64;
+            sp = 0;
+            pc = 0;
+            nzcv = record { n = false; z = false; c = false; v = false };
+            v = λ _. 0;
+            fpcr = 0;
+            fpsr = 0;
+            tpidrro = 0;
+            exclusive = none;
+          } in
+          let hfr0 : HasFrame old.frame r0 =
+            λ _. (grind_qf only (mod-lt (2 ^ 64 - old.frame) (two-pow-pos 64)), refl) in
+          let (mode, rn, _, hdec, _) = hdec_fn r0 hfr0 in
+          absurd (hlns last (width_bits w) mode rn (last % 32) hal_lt hget hdec)
+    ]
+
+-- Helper: `HasFrame` preservation across `Frame _ false _ _`.
+frame_has_frame : {mx : ℕ → Bool} {mn mm : Bool} {frame : ℕ} {a b : Cpu Registers}
+    → mx 29 ≡ false → Frame mx false mn mm a b → HasFrame frame a.registers → HasFrame frame b.registers
+frame_has_frame {frame} h29 fr hfr hp =
+    let (h1, h2) = hfr hp in
+    let hsp = fr.other_sp refl in
+    let hfp = fr.other_x 29 h29 in
+    (ap (trunc 64) hsp ∙ h1 ∙ ap (λ x. trunc 64 (trunc 64 x + (2 ^ 64 - frame))) (sym hfp),
+     ap (λ x. x % 16) hsp ∙ h2)
+
+-- Helper: `LoadWordPre` and `eval_word_op` preservation across `Frame _ false _ false`.
+frame_load_word_pre : {mx : ℕ → Bool} {mn : Bool} {frame : ℕ} {homes : List Home} {rights : Rights} {a b : Cpu Registers}
+    (op : Operand) → mx 29 ≡ false → Frame mx false mn false a b
+    → LoadWordPre frame homes op rights a → LoadWordPre frame homes op rights b
+frame_load_word_pre {homes} {rights} (Operand.Copy l) h29 fr (hfr, hrd) =
+    let hfp = fr.other_x 29 h29 in
+    (frame_has_frame h29 fr hfr,
+     λ hpos. subst (λ x. all_read rights (trunc 64 (trunc 64 x + (2 ^ 64 - (home_of homes l).depth))) (home_of homes l).size ≡ true) (sym hfp) (hrd hpos))
+frame_load_word_pre (Operand.Constant _ _) _ _ _ = tt
+frame_load_word_pre (Operand.WideConstant _ _) _ _ _ = tt
+
+frame_eval_word_op : {mx : ℕ → Bool} {mn : Bool} {homes : List Home} {a b : Cpu Registers}
+    (op : Operand) → mx 29 ≡ false → Frame mx false mn false a b
+    → eval_word_op homes b op ≡ eval_word_op homes a op
+frame_eval_word_op {homes} {a} {b} (Operand.Copy l) h29 fr =
+    let hfp = fr.other_x 29 h29 in
+    let hmem = fr.other_mem refl in
+    ap (λ x. cond (eqb (home_of homes l).size 0) 0 (read_le (home_of homes l).size b.bytes (trunc 64 (trunc 64 x + (2 ^ 64 - (home_of homes l).depth))))) hfp
+    ∙ ap (λ m. cond (eqb (home_of homes l).size 0) 0 (read_le (home_of homes l).size m (fp_slot a.registers (home_of homes l).depth))) hmem
+frame_eval_word_op (Operand.Constant _ _) _ _ = refl
+frame_eval_word_op (Operand.WideConstant _ _) _ _ = refl
+
+-- Helper: `eval_word_op` is always `< 2^64` under `WordOperandOk`.
+eval_word_op_lt64 : (homes : List Home) (cpu : Cpu Registers) (op : Operand)
+    → WordOperandOk homes op
+    → elim op [ Operand.Copy _ ↦ Unit | Operand.Constant _ bits ↦ bits < 2 ^ 64 | Operand.WideConstant _ _ ↦ Unit ]
+    → eval_word_op homes cpu op < 2 ^ 64
+eval_word_op_lt64 homes cpu (Operand.Copy l) hsz _ =
+    elim hsz [
+      | inl e0 ↦ grind_qf only e0
+      | inr (inl e1) ↦ grind_qf only e1
+      | inr (inr (inl e2)) ↦ grind_qf only e2
+      | inr (inr (inr (inl e4))) ↦ grind_qf only e4
+      | inr (inr (inr (inr e8))) ↦ grind_qf only e8
+    ]
+eval_word_op_lt64 _ _ (Operand.Constant _ _) _ hlt = hlt
+eval_word_op_lt64 _ _ (Operand.WideConstant _ bits) _ _ = mod-lt bits (two-pow-pos 64)
+
+-- ---- Now answer all crate goals
+
+mod _ where
+  from Rattle.arm64_emit_frame.crate.needs use
+      impl-Environment-resolve-returns-goal, impl-FnCtx-eval_place-load_word-then-cur_sz-gt0-requires-goal,
+      impl-FnCtx-eval_place-load_word-then-elem_sz-gt0-requires-goal,
+      impl-FnCtx-eval_place-loop-proj-init-goal, impl-FnCtx-eval_place-loop-proj-preserved-goal,
+      impl-FnCtx-eval_place-returns-goal, impl-FnCtx-eval_place-returns-in-Element-goal,
+      impl-FnCtx-eval_place-returns-in_err-foff-goal,
+      impl-FnCtx-eval_place-returns-in_err-map_err-2-goal,
+      impl-FnCtx-eval_place-returns-in_err-map_err-3-goal,
+      impl-FnCtx-eval_place-returns-in_err-map_err-goal, impl-FnCtx-home-returns-goal,
+      impl-FnCtx-load_128-returns-goal, impl-FnCtx-load_word-returns-goal,
+      impl-FnCtx-store_128-returns-goal, impl-FnCtx-store_word-returns-goal,
+      impl-FnCtx-write_operand_to-loop-done-init-goal,
+      impl-FnCtx-write_operand_to-loop-done-preserved-goal,
+      impl-FnCtx-write_operand_to-returns-goal,
+      impl-FnCtx-write_operand_to-returns-then-sz-eq0-goal, impl-Shape-field-returns-goal,
+      impl-Shape-field-returns-in_err-get-goal, impl-Types-layout-returns-goal,
+      impl-Types-try_shape-returns-goal, impl-Types-view-returns-goal
+
+  -- ---- Boundary helpers (Shape, Types, Environment)
+
+  pub impl-Shape-field-returns-in_err-get {𝓁} : impl-Shape-field-returns-in_err-get-goal {𝓁}
+  impl-Shape-field-returns-in_err-get known =
+      let hget = slice_get_eq known.deref.result.now known.args.variant known.get.result known.get.ensures.value in
+      let h1 : get_elem? known.args.self.now.fields known.args.variant ≡ none =
+        ap (λ xs. get_elem? xs known.args.variant) (sym known.deref.ensures.value) ∙ sym hget
+        ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) known.in_err-get.is in
+      sym (ap (λ o. elim o [ some fs ↦ get_elem? fs known.args.index | none ↦ none ]) h1)
+
+  pub impl-Shape-field-returns {𝓁} : impl-Shape-field-returns-goal {𝓁}
+  impl-Shape-field-returns known =
+      let h1 : get_elem? known.args.self.now.fields known.args.variant ≡ some known.in_ok-get.field-0.now =
+        ap (λ xs. get_elem? xs known.args.variant) (sym known.deref.ensures.value)
+        ∙ sym (slice_get_eq known.deref.result.now known.args.variant known.get.result known.get.ensures.value)
+        ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) known.in_ok-get.is in
+      let h2 : known.copied.result ≡ get_elem? known.in_ok-get.field-0.now known.args.index =
+        known.copied.ensures.value
+        ∙ slice_get_eq known.deref-2.result.now known.args.index known.get-2.result known.get-2.ensures.value
+        ∙ ap (λ xs. get_elem? xs known.args.index) known.deref-2.ensures.value in
+      h2 ∙ sym (ap (λ o. elim o [ some fs ↦ get_elem? fs known.args.index | none ↦ none ]) h1)
+
+  pub impl-Types-layout-returns {𝓁} : impl-Types-layout-returns-goal {𝓁}
+  impl-Types-layout-returns known =
+      let hget = ap (λ xs. get_elem? xs known.args.ty.field-0) (sym known.deref.ensures.value)
+        ∙ sym (slice_get_eq known.deref.result.now known.args.ty.field-0 known.get.result known.get.ensures.value) in
+      (known.end-self,
+       elim known.match-get.branch [
+         | inl w ↦
+             let hi : types_info known.args.self.old known.args.ty ≡ some w.in-Some.field-0.now =
+               hget ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) w.in-Some.is in
+             subst (λ o. elim o [ some l ↦ known.match-get.value ≡ Ok l | none ↦ known.match-get.value ≡ Err tt ])
+               (sym (ap (λ o. elim o [ some info ↦ info.layout | none ↦ none ]) hi))
+               (elim w.match-layout.branch [
+                 | inl wl ↦
+                     subst (λ o. elim o [ some l ↦ known.match-get.value ≡ Ok l | none ↦ known.match-get.value ≡ Err tt ])
+                       (sym wl.in-Some-layout.is) (w.value-is ∙ wl.value-is)
+                 | inr wn ↦
+                     subst (λ o. elim o [ some l ↦ known.match-get.value ≡ Ok l | none ↦ known.match-get.value ≡ Err tt ])
+                       (sym wn.in-None.is) (w.value-is ∙ wn.value-is)
+               ])
+         | inr w ↦
+             let hi : types_info known.args.self.old known.args.ty ≡ none =
+               hget ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) w.in-None-get.is in
+             subst (λ o. elim o [ some l ↦ known.match-get.value ≡ Ok l | none ↦ known.match-get.value ≡ Err tt ])
+               (sym (ap (λ o. elim o [ some info ↦ info.layout | none ↦ none ]) hi)) w.value-is
+       ])
+
+  pub impl-Types-view-returns {𝓁} : impl-Types-view-returns-goal {𝓁}
+  impl-Types-view-returns known =
+      let hget = ap (λ xs. get_elem? xs known.args.ty.field-0) (sym known.deref.ensures.value)
+        ∙ sym (slice_get_eq known.deref.result.now known.args.ty.field-0 known.get.result known.get.ensures.value) in
+      elim known.match-get.branch [
+        | inl w ↦
+            let hi : types_info known.args.self.now known.args.ty ≡ some w.in-Some.field-0.now =
+              hget ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) w.in-Some.is in
+            w.value-is ∙ sym (ap (λ o. elim o [ some info ↦ info.view | none ↦ View.Scalar Ty.Usize ]) hi)
+        | inr w ↦
+            let hi : types_info known.args.self.now known.args.ty ≡ none =
+              hget ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) w.in-None.is in
+            w.value-is ∙ sym (ap (λ o. elim o [ some info ↦ info.view | none ↦ View.Scalar Ty.Usize ]) hi)
+      ]
+
+  pub impl-Types-try_shape-returns {𝓁} : impl-Types-try_shape-returns-goal {𝓁}
+  impl-Types-try_shape-returns known =
+      let hget = ap (λ xs. get_elem? xs known.args.ty.field-0) (sym known.deref.ensures.value)
+        ∙ sym (slice_get_eq known.deref.result.now known.args.ty.field-0 known.get.result known.get.ensures.value) in
+      elim known.match-get.branch [
+        | inl w ↦
+            let hi : types_info known.args.self.now known.args.ty ≡ some w.in-Some.field-0.now =
+              hget ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) w.in-Some.is in
+            subst (λ o. elim o [ some sh ↦ (r : RefValue Shape) × (known.match-get.value ≡ some r) × (r.now ≡ sh) | none ↦ known.match-get.value ≡ none ])
+              (sym (ap (λ o. elim o [ some info ↦ info.shape | none ↦ none ]) hi))
+              (elim w.as_ref.result as (λ ar. w.in-Some.field-0.now.shape ≡ elim ar [ some v ↦ some v.now | none ↦ none ] → known.match-get.value ≡ ar → elim w.in-Some.field-0.now.shape [ some sh ↦ (r : RefValue Shape) × (known.match-get.value ≡ some r) × (r.now ≡ sh) | none ↦ known.match-get.value ≡ none ]) [
+                | some r ↦ λ hsh hval. subst (λ o. elim o [ some sh ↦ (r' : RefValue Shape) × (known.match-get.value ≡ some r') × (r'.now ≡ sh) | none ↦ known.match-get.value ≡ none ]) (sym hsh) (r, hval, refl)
+                | none ↦ λ hsh hval. subst (λ o. elim o [ some sh ↦ (r' : RefValue Shape) × (known.match-get.value ≡ some r') × (r'.now ≡ sh) | none ↦ known.match-get.value ≡ none ]) (sym hsh) hval
+              ] w.as_ref.ensures.value w.value-is)
+        | inr w ↦
+            let hi : types_info known.args.self.now known.args.ty ≡ none =
+              hget ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) w.in-None.is in
+            subst (λ o. elim o [ some sh ↦ (r : RefValue Shape) × (known.match-get.value ≡ some r) × (r.now ≡ sh) | none ↦ known.match-get.value ≡ none ])
+              (sym (ap (λ o. elim o [ some info ↦ info.shape | none ↦ none ]) hi)) w.value-is
+      ]
+
+  pub impl-Environment-resolve-returns {𝓁} : impl-Environment-resolve-returns-goal {𝓁}
+  impl-Environment-resolve-returns known =
+      let hget : known.copied.result ≡ get_elem? known.args.self.now.map (ty_idx known.args.ty) =
+        known.copied.ensures.value
+        ∙ slice_get_eq known.deref.result.now known.idx.result known.get.result known.get.ensures.value
+        ∙ ap (λ xs. get_elem? xs known.idx.result) known.deref.ensures.value
+        ∙ ap (get_elem? known.args.self.now.map) known.idx.ensures.value in
+      let hflat : known.flatten.result ≡ env_resolve known.args.self.now known.args.ty =
+        known.flatten.ensures.value ∙ ap (λ o. elim o [ some inner ↦ inner | none ↦ none ]) hget in
+      elim known.match-flatten.branch [
+        | inl w ↦
+            subst (λ o. elim o [ some c ↦ known.match-flatten.value ≡ Ok c | none ↦ known.match-flatten.value ≡ Err tt ])
+              (sym w.in-Some.is ∙ hflat) w.value-is
+        | inr w ↦
+            subst (λ o. elim o [ some c ↦ known.match-flatten.value ≡ Ok c | none ↦ known.match-flatten.value ≡ Err tt ])
+              (sym w.in-None.is ∙ hflat) w.value-is
+      ]
+
+  -- ---- 1. home
+  pub impl-FnCtx-home-returns {𝓁} : impl-FnCtx-home-returns-goal {𝓁}
+  impl-FnCtx-home-returns known =
+      let hget : known.copied.result ≡ get_elem? known.args.self.now.homes known.args.local =
+        known.copied.ensures.value
+        ∙ slice_get_eq known.deref.result.now known.args.local known.get.result known.get.ensures.value
+        ∙ ap (λ xs. get_elem? xs known.args.local) known.deref.ensures.value in
+      let hdef : record { depth = 64; size = 8; align = 8; ty = known.scalar.result; is_word = true } ≡ default_home =
+        let hty : known.scalar.result ≡ record { field-0 = 0 } =
+          ap (λ v. record { field-0 = v }) known.scalar.ensures.value in
+        ap (λ t. record { depth = 64; size = 8; align = 8; ty = t; is_word = true }) hty in
+      known.unwrap_or.ensures.chooses
+      ∙ ap (λ d. elim known.copied.result [ some v ↦ v | none ↦ d ]) hdef
+      ∙ ap (λ o. elim o [ some v ↦ v | none ↦ default_home ]) hget
+
+  -- ---- 2. load_word
+  pub impl-FnCtx-load_word-returns {𝓁} : impl-FnCtx-load_word-returns-goal {𝓁}
+  impl-FnCtx-load_word-returns known =
+      let (hrd, _, hop_ok, hlns0) = known.requires in
+      let s0 = known.args.self.old in
+      let s1 = known.args.self.new in
+      let hend = known.end-self in
+      let hh = ap (λ s. s.homes) hend in
+      let ht = ap (λ s. s.types) hend in
+      let he = ap (λ s. s.env) hend in
+      let hb = ap (λ s. s.b) hend in
+      elim known.match-op.branch [
+        | inl wcopy ↦
+            let l = wcopy.in-Copy.field-0 in
+            let hop_eq = wcopy.in-Copy.is in
+            let hh_eq : wcopy.home-h.result ≡ home_of s0.homes l = wcopy.home-h.ensures.value in
+            let hsz_ok : WordSizeOk wcopy.home-h.result.size =
+              subst (λ h. WordSizeOk h.size) (sym hh_eq) (subst (WordOperandOk s0.homes) hop_eq hop_ok) in
+            elim wcopy.if-size-eq0.branch [
+              | inl wz ↦
+                  let (hw, hfr, hal, hlb, hpa, hfx, hsb) = wz.emit.ensures.value in
+                  let hb_eq : s1.b ≡ wz.borrow-emit.new = hb ∙ wcopy.self-b-is ∙ wz.self-b-is in
+                  let hlns1 = subst LastNotStore (sym hb_eq) (last_not_store_snoc s0.b.words wz.borrow-emit.new wz.movz.result hw wz.movz.ensures.value refl) in
+                  let hsz0 : (home_of s0.homes l).size ≡ 0 = ap (λ h. h.size) (sym hh_eq) ∙ wz.if-size-eq0.is in
+                  let run0 = exec_movz wz.movz.result known.args.rd 0 0 hrd omega omega wz.movz.ensures.value in
+                  let run : Execs [ wz.movz.result ] (LoadWordPre s0.b.frame s0.homes known.args.op)
+                      (λ before after. (after.registers.x known.args.rd ≡ eval_word_op s0.homes before known.args.op) × Frame (λ i. eqb i known.args.rd || eqb i 15) false false false before after) =
+                    exec_conseq [ wz.movz.result ] (λ _ _ _. tt)
+                      (λ before after (hv, fr).
+                        (hv ∙ grind_qf only (hop_eq, hsz0),
+                         frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
+                      run0 in
+                  (hh, ht, he, [ wz.movz.result ],
+                   ap (λ b. b.words) hb_eq ∙ hw,
+                   ap (λ b. b.frame) hb_eq ∙ hfr,
+                   ap (λ b. b.after_label) hb_eq ∙ hal,
+                   ap (λ b. b.labels) hb_eq ∙ hlb,
+                   ap (λ b. b.patches) hb_eq ∙ hpa,
+                   ap (λ b. b.fixups) hb_eq ∙ hfx,
+                   ap (λ b. b.short_branches) hb_eq ∙ hsb,
+                   hlns1, run)
+              | inr wnz ↦
+                  let (added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns_ld, run_ld) =
+                    load_at_unforwarded s0.b wnz.borrow-load_at.new hlns0 wnz.load_at.ensures.value in
+                  let hb_eq : s1.b ≡ wnz.borrow-load_at.new = hb ∙ wcopy.self-b-is ∙ wnz.self-b-is in
+                  let hsz_nz : (wcopy.home-h.result.size ≡ 1) ⊎ (wcopy.home-h.result.size ≡ 2) ⊎ (wcopy.home-h.result.size ≡ 4) ⊎ (wcopy.home-h.result.size ≡ 8) =
+                    elim hsz_ok [ | inl e0 ↦ absurd (wnz.if-size-eq0.is e0) | inr rest ↦ rest ] in
+                  let hw_eq : width_bytes wnz.from_bytes-w.result ≡ (home_of s0.homes l).size =
+                    from_bytes_exact wcopy.home-h.result.size wnz.from_bytes-w.result hsz_nz wnz.from_bytes-w.ensures.value
+                    ∙ ap (λ h. h.size) hh_eq in
+                  let hsz_pos : 0 < (home_of s0.homes l).size = omega only (wnz.if-size-eq0.is, ap (λ h. h.size) hh_eq) in
+                  let hsz_ne0 : eqb (home_of s0.homes l).size 0 ≡ false = grind_qf only hsz_pos in
+                  let run : Execs added (LoadWordPre s0.b.frame s0.homes known.args.op)
+                      (λ before after. (after.registers.x known.args.rd ≡ eval_word_op s0.homes before known.args.op) × Frame (λ i. eqb i known.args.rd || eqb i 15) false false false before after) =
+                    λ image rights cpu start code hpre.
+                      let (hfr_c, hrd_c) = subst (λ op. LoadWordPre s0.b.frame s0.homes op rights cpu) hop_eq hpre in
+                      let hea : eff_addr cpu.registers 29 wnz.neg_off.result ≡ fp_slot cpu.registers (home_of s0.homes l).depth =
+                        ap (eff_addr cpu.registers 29) wnz.neg_off.ensures.value
+                        ∙ eff_addr_neg_off cpu.registers wcopy.home-h.result.depth wcopy.home-h.range-depth
+                        ∙ ap (fp_slot cpu.registers) (ap (λ h. h.depth) hh_eq) in
+                      let hrd_ok : all_read rights (eff_addr cpu.registers 29 wnz.neg_off.result) (width_bytes wnz.from_bytes-w.result) ≡ true =
+                        subst (λ a. all_read rights a (width_bytes wnz.from_bytes-w.result) ≡ true) (sym hea)
+                          (subst (λ n. all_read rights (fp_slot cpu.registers (home_of s0.homes l).depth) n ≡ true) (sym hw_eq) (hrd_c hsz_pos)) in
+                      and_then
+                        (run_ld image rights cpu start code (hfr_c, refl, hrd_ok))
+                        λ after (pc_eq, (hv, fr)).
+                          let hval : after.registers.x known.args.rd ≡ eval_word_op s0.homes cpu known.args.op =
+                            hv ∙ ap (λ n. read_le n cpu.bytes (eff_addr cpu.registers 29 wnz.neg_off.result)) hw_eq
+                            ∙ ap (read_le (home_of s0.homes l).size cpu.bytes) hea
+                            ∙ grind_qf only (hop_eq, hsz_ne0) in
+                          arrived (pc_eq, (hval, fr)) in
+                  (hh, ht, he, added,
+                   ap (λ b. b.words) hb_eq ∙ hw,
+                   ap (λ b. b.frame) hb_eq ∙ hfr,
+                   ap (λ b. b.after_label) hb_eq ∙ hal,
+                   ap (λ b. b.labels) hb_eq ∙ hlb,
+                   ap (λ b. b.patches) hb_eq ∙ hpa,
+                   ap (λ b. b.fixups) hb_eq ∙ hfx,
+                   ap (λ b. b.short_branches) hb_eq ∙ hsb,
+                   subst LastNotStore (sym hb_eq) hlns_ld, run)
+            ]
+        | inr (inl wconst) ↦
+            let (added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns1, run1) = wconst.load_imm.ensures.value in
+            let hb_eq : s1.b ≡ wconst.borrow-load_imm.new = hb ∙ wconst.self-b-is in
+            (hh, ht, he, added,
+             ap (λ b. b.words) hb_eq ∙ hw,
+             ap (λ b. b.frame) hb_eq ∙ hfr,
+             ap (λ b. b.after_label) hb_eq ∙ hal,
+             ap (λ b. b.labels) hb_eq ∙ hlb,
+             ap (λ b. b.patches) hb_eq ∙ hpa,
+             ap (λ b. b.fixups) hb_eq ∙ hfx,
+             ap (λ b. b.short_branches) hb_eq ∙ hsb,
+             subst LastNotStore (sym hb_eq) hlns1,
+             exec_conseq added (λ _ _ _. tt)
+               (λ before after (hv, fr).
+                 (hv ∙ ap (eval_word_op s0.homes before) (sym wconst.in-Constant.is),
+                  frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
+               run1)
+        | inr (inr wwide) ↦
+            let (added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns1, run1) = wwide.load_imm-in-WideConstant.ensures.value in
+            let hb_eq : s1.b ≡ wwide.borrow-load_imm-in-WideConstant.new = hb ∙ wwide.self-b-is in
+            let hmask : bit_and wwide.in-WideConstant.field-1 18446744073709551615 ≡ wwide.in-WideConstant.field-1 % 2 ^ 64 =
+              bit_and_mask wwide.in-WideConstant.field-1 64 in
+            (hh, ht, he, added,
+             ap (λ b. b.words) hb_eq ∙ hw,
+             ap (λ b. b.frame) hb_eq ∙ hfr,
+             ap (λ b. b.after_label) hb_eq ∙ hal,
+             ap (λ b. b.labels) hb_eq ∙ hlb,
+             ap (λ b. b.patches) hb_eq ∙ hpa,
+             ap (λ b. b.fixups) hb_eq ∙ hfx,
+             ap (λ b. b.short_branches) hb_eq ∙ hsb,
+             subst LastNotStore (sym hb_eq) hlns1,
+             exec_conseq added (λ _ _ _. tt)
+               (λ before after (hv, fr).
+                 (hv ∙ hmask ∙ ap (eval_word_op s0.homes before) (sym wwide.in-WideConstant.is),
+                  frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
+               run1)
+      ]
+
+  -- ---- 3. load_128
+  pub impl-FnCtx-load_128-returns {𝓁} : impl-FnCtx-load_128-returns-goal {𝓁}
+  impl-FnCtx-load_128-returns known =
+      let (hlo, hhi, hlohi, hlo15, hhi15, hlo29, hlns0) = known.requires in
+      let s0 = known.args.self.old in
+      let s1 = known.args.self.new in
+      let lo = known.args.lo in let hi = known.args.hi in
+      let hend = known.end-self in
+      let hh = ap (λ s. s.homes) hend in
+      let ht = ap (λ s. s.types) hend in
+      let he = ap (λ s. s.env) hend in
+      let hb = ap (λ s. s.b) hend in
+      elim known.match-op.branch [
+        | inl wcopy ↦
+            let l = wcopy.in-Copy.field-0 in
+            let hop_eq = wcopy.in-Copy.is in
+            let hh_eq : wcopy.home-h.result ≡ home_of s0.homes l = wcopy.home-h.ensures.value in
+            let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, hlns1, run1) =
+              load_at_unforwarded s0.b wcopy.borrow-load_at.new {w = Width.B64} hlns0 wcopy.load_at.ensures.value in
+            let (ws2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, hlns2, run2) =
+              load_at_unforwarded wcopy.borrow-load_at.new wcopy.borrow-load_at-in-Copy.new {w = Width.B64} hlns1 wcopy.load_at-in-Copy.ensures.value in
+            let hb_eq : s1.b ≡ wcopy.borrow-load_at-in-Copy.new = hb ∙ wcopy.self-b-is in
+            let hw_all = ap (λ b. b.words) hb_eq ∙ hw2 ∙ ap (λ xs. xs ++ ws2) hw1 ∙ app_assoc s0.b.words ws1 ws2 in
+            let run : Execs (ws1 ++ ws2) (Load128Pre s0.b.frame s0.homes known.args.op)
+                (λ before after.
+                  (after.registers.x lo ≡ eval_128_lo s0.homes before known.args.op)
+                  × (after.registers.x hi ≡ eval_128_hi s0.homes before known.args.op)
+                  × Frame (λ i. eqb i lo || eqb i hi || eqb i 15) false false false before after) =
+              λ image rights before start code hpre.
+                let (hfr_b, hrd1, hrd2) = subst (λ op. Load128Pre s0.b.frame s0.homes op rights before) hop_eq hpre in
+                let d_dep = (home_of s0.homes l).depth in
+                let hea1 : eff_addr before.registers 29 wcopy.neg_off.result ≡ fp_slot before.registers d_dep =
+                  ap (eff_addr before.registers 29) wcopy.neg_off.ensures.value
+                  ∙ eff_addr_neg_off before.registers wcopy.home-h.result.depth wcopy.home-h.range-depth
+                  ∙ ap (fp_slot before.registers) (ap (λ h. h.depth) hh_eq) in
+                let step1 = exec_seq ws1 ws2
+                  (exec_conseq ws1 {P' = Load128Pre s0.b.frame s0.homes known.args.op}
+                    (λ r b hp.
+                      let (hfr_c, hr1, _) = subst (λ op. Load128Pre s0.b.frame s0.homes op r b) hop_eq hp in
+                      let ea1 : eff_addr b.registers 29 wcopy.neg_off.result ≡ fp_slot b.registers d_dep =
+                        ap (eff_addr b.registers 29) wcopy.neg_off.ensures.value
+                        ∙ eff_addr_neg_off b.registers wcopy.home-h.result.depth wcopy.home-h.range-depth
+                        ∙ ap (fp_slot b.registers) (ap (λ h. h.depth) hh_eq) in
+                      (hfr_c, refl, subst (λ a. all_read r a 8 ≡ true) (sym ea1) hr1))
+                    (λ _ _ q. q) run1)
+                  (λ r b m hp (_, fr1).
+                    let (hfr_c, _, hr2) = subst (λ op. Load128Pre s0.b.frame s0.homes op r b) hop_eq hp in
+                    let hfp_ne : (eqb 29 lo || eqb 29 15) ≡ false = grind_qf only hlo29 in
+                    let hfp_eq : m.registers.x 29 ≡ b.registers.x 29 = fr1.other_x 29 hfp_ne in
+                    let ea2 : eff_addr m.registers 29 wcopy.wrapping_add.result ≡ trunc 64 (fp_slot b.registers d_dep + 8) =
+                      ap (eff_addr m.registers 29) wcopy.wrapping_add.ensures.value
+                      ∙ eff_addr_wrap_add_pos m.registers 29 wcopy.neg_off-in-Copy.result 8
+                      ∙ ap (λ x. trunc 64 (x + 8))
+                          (ap (eff_addr m.registers 29) wcopy.neg_off-in-Copy.ensures.value
+                           ∙ eff_addr_neg_off m.registers wcopy.home-h.result.depth wcopy.home-h.range-depth
+                           ∙ ap (fp_slot m.registers) (ap (λ h. h.depth) hh_eq)
+                           ∙ ap (λ fp. trunc 64 (trunc 64 fp + (2 ^ 64 - d_dep))) hfp_eq) in
+                    (subst (λ f. HasFrame f m.registers) (sym hfr1) (frame_has_frame hfp_ne fr1 hfr_c),
+                     refl, subst (λ a. all_read r a 8 ≡ true) (sym ea2) hr2))
+                  run2 in
+                and_then (step1 image rights before start code hpre)
+                  λ after (pc_eq, (mid, (hv1, fr1), (hv2, fr2))).
+                    let hfp_ne : (eqb 29 lo || eqb 29 15) ≡ false = grind_qf only hlo29 in
+                    let hfp_eq : mid.registers.x 29 ≡ before.registers.x 29 = fr1.other_x 29 hfp_ne in
+                    let hlo_ne2 : (eqb lo hi || eqb lo 15) ≡ false = grind_qf only (hlohi, hlo15) in
+                    let ea2 : eff_addr mid.registers 29 wcopy.wrapping_add.result ≡ trunc 64 (fp_slot before.registers d_dep + 8) =
+                      ap (eff_addr mid.registers 29) wcopy.wrapping_add.ensures.value
+                      ∙ eff_addr_wrap_add_pos mid.registers 29 wcopy.neg_off-in-Copy.result 8
+                      ∙ ap (λ x. trunc 64 (x + 8))
+                          (ap (eff_addr mid.registers 29) wcopy.neg_off-in-Copy.ensures.value
+                           ∙ eff_addr_neg_off mid.registers wcopy.home-h.result.depth wcopy.home-h.range-depth
+                           ∙ ap (fp_slot mid.registers) (ap (λ h. h.depth) hh_eq)
+                           ∙ ap (λ fp. trunc 64 (trunc 64 fp + (2 ^ 64 - d_dep))) hfp_eq) in
+                    let hlo_val : after.registers.x lo ≡ eval_128_lo s0.homes before known.args.op =
+                      fr2.other_x lo hlo_ne2 ∙ hv1 ∙ ap (read_le 8 before.bytes) hea1
+                      ∙ ap (eval_128_lo s0.homes before) (sym hop_eq) in
+                    let hhi_val : after.registers.x hi ≡ eval_128_hi s0.homes before known.args.op =
+                      hv2 ∙ ap (λ m. read_le 8 m (eff_addr mid.registers 29 wcopy.wrapping_add.result)) (fr1.other_mem refl)
+                      ∙ ap (read_le 8 before.bytes) ea2
+                      ∙ ap (eval_128_hi s0.homes before) (sym hop_eq) in
+                    let fr1' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr1 in
+                    let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+                    arrived (pc_eq, (hlo_val, hhi_val, frame_trans fr1' fr2')) in
+            (hh, ht, he, ws1 ++ ws2, hw_all,
+             ap (λ b. b.frame) hb_eq ∙ hfr2 ∙ hfr1,
+             ap (λ b. b.after_label) hb_eq ∙ hal2 ∙ hal1,
+             ap (λ b. b.labels) hb_eq ∙ hlb2 ∙ hlb1,
+             ap (λ b. b.patches) hb_eq ∙ hpa2 ∙ hpa1,
+             ap (λ b. b.fixups) hb_eq ∙ hfx2 ∙ hfx1,
+             ap (λ b. b.short_branches) hb_eq ∙ hsb2 ∙ hsb1,
+             subst LastNotStore (sym hb_eq) hlns2, run)
+        | inr (inl wconst) ↦
+            let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = wconst.load_imm.ensures.value in
+            let (hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2) = wconst.emit.ensures.value in
+            let hb_eq : s1.b ≡ wconst.borrow-emit.new = hb ∙ wconst.self-b-is in
+            let hw_all = ap (λ b. b.words) hb_eq ∙ hw2 ∙ ap (λ xs. xs ++ [ wconst.movz.result ]) hw1 ∙ app_assoc s0.b.words ws1 [ wconst.movz.result ] in
+            let hlns2 = subst LastNotStore (sym hb_eq) (last_not_store_snoc _ wconst.borrow-emit.new wconst.movz.result hw2 wconst.movz.ensures.value refl) in
+            let run2 = exec_movz wconst.movz.result hi 0 0 hhi omega omega wconst.movz.ensures.value in
+            let run = exec_conseq (ws1 ++ [ wconst.movz.result ]) (λ _ _ _. tt)
+              (λ before after (mid, (hv1, fr1), (hv2, fr2)).
+                let hlo_val : after.registers.x lo ≡ eval_128_lo s0.homes before known.args.op =
+                  fr2.other_x lo (grind_qf only hlohi) ∙ hv1 ∙ ap (eval_128_lo s0.homes before) (sym wconst.in-Constant.is) in
+                let hhi_val : after.registers.x hi ≡ eval_128_hi s0.homes before known.args.op =
+                  hv2 ∙ ap (eval_128_hi s0.homes before) (sym wconst.in-Constant.is) in
+                let fr1' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr1 in
+                let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+                (hlo_val, hhi_val, frame_trans fr1' fr2'))
+              (exec_seq ws1 [ wconst.movz.result ] run1 (λ _ _ _ _ _. tt) run2) in
+            (hh, ht, he, ws1 ++ [ wconst.movz.result ], hw_all,
+             ap (λ b. b.frame) hb_eq ∙ hfr2 ∙ hfr1,
+             ap (λ b. b.after_label) hb_eq ∙ hal2 ∙ hal1,
+             ap (λ b. b.labels) hb_eq ∙ hlb2 ∙ hlb1,
+             ap (λ b. b.patches) hb_eq ∙ hpa2 ∙ hpa1,
+             ap (λ b. b.fixups) hb_eq ∙ hfx2 ∙ hfx1,
+             ap (λ b. b.short_branches) hb_eq ∙ hsb2 ∙ hsb1,
+             hlns2, run)
+        | inr (inr wwide) ↦
+            let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = wwide.load_imm-in-WideConstant.ensures.value in
+            let (ws2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, hlns2, run2) = wwide.load_imm-in-WideConstant-2.ensures.value in
+            let hb_eq : s1.b ≡ wwide.borrow-load_imm-in-WideConstant-2.new = hb ∙ wwide.self-b-is in
+            let hw_all = ap (λ b. b.words) hb_eq ∙ hw2 ∙ ap (λ xs. xs ++ ws2) hw1 ∙ app_assoc s0.b.words ws1 ws2 in
+            let hmask = bit_and_mask wwide.in-WideConstant.field-1 64 in
+            let run = exec_conseq (ws1 ++ ws2) (λ _ _ _. tt)
+              (λ before after (mid, (hv1, fr1), (hv2, fr2)).
+                let hlo_val : after.registers.x lo ≡ eval_128_lo s0.homes before known.args.op =
+                  fr2.other_x lo (grind_qf only hlohi) ∙ hv1 ∙ hmask ∙ ap (eval_128_lo s0.homes before) (sym wwide.in-WideConstant.is) in
+                let hhi_val : after.registers.x hi ≡ eval_128_hi s0.homes before known.args.op =
+                  hv2 ∙ ap (eval_128_hi s0.homes before) (sym wwide.in-WideConstant.is) in
+                let fr1' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr1 in
+                let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+                (hlo_val, hhi_val, frame_trans fr1' fr2'))
+              (exec_seq ws1 ws2 run1 (λ _ _ _ _ _. tt) run2) in
+            (hh, ht, he, ws1 ++ ws2, hw_all,
+             ap (λ b. b.frame) hb_eq ∙ hfr2 ∙ hfr1,
+             ap (λ b. b.after_label) hb_eq ∙ hal2 ∙ hal1,
+             ap (λ b. b.labels) hb_eq ∙ hlb2 ∙ hlb1,
+             ap (λ b. b.patches) hb_eq ∙ hpa2 ∙ hpa1,
+             ap (λ b. b.fixups) hb_eq ∙ hfx2 ∙ hfx1,
+             ap (λ b. b.short_branches) hb_eq ∙ hsb2 ∙ hsb1,
+             subst LastNotStore (sym hb_eq) hlns2, run)
+      ]
+
+  -- ---- 4. store_word
+  pub impl-FnCtx-store_word-returns {𝓁} : impl-FnCtx-store_word-returns-goal {𝓁}
+  impl-FnCtx-store_word-returns known =
+      let (_, _, hsz_ok) = known.requires in
+      let s0 = known.args.self.old in
+      let s1 = known.args.self.new in
+      let hend = known.end-self in
+      let hh = ap (λ s. s.homes) hend in
+      let ht = ap (λ s. s.types) hend in
+      let he = ap (λ s. s.env) hend in
+      let hb = ap (λ s. s.b) hend in
+      let hh_eq : known.home-h.result ≡ home_of s0.homes known.args.to = known.home-h.ensures.value in
+      let h = home_of s0.homes known.args.to in
+      elim known.if-size-gt0.branch [
+        | inl wpos ↦
+            let (added, hw, hfr, hal, hlb, hpa, hfx, hsb, _, run_st) = wpos.store_at.ensures.value in
+            let hb_eq : s1.b ≡ wpos.borrow-store_at.new = hb ∙ wpos.self-b-is in
+            let hsz_nz : (known.home-h.result.size ≡ 1) ⊎ (known.home-h.result.size ≡ 2) ⊎ (known.home-h.result.size ≡ 4) ⊎ (known.home-h.result.size ≡ 8) =
+              elim (subst (λ x. WordSizeOk x.size) (sym hh_eq) hsz_ok) [
+                | inl e0 ↦ absurd (omega only (e0, wpos.if-size-gt0.is))
+                | inr rest ↦ rest
+              ] in
+            let hw_eq : width_bytes wpos.from_bytes-w.result ≡ h.size =
+              from_bytes_exact known.home-h.result.size wpos.from_bytes-w.result hsz_nz wpos.from_bytes-w.ensures.value
+              ∙ ap (λ x. x.size) hh_eq in
+            let hpos : 0 < h.size = omega only (wpos.if-size-gt0.is, ap (λ x. x.size) hh_eq) in
+            let hne0 : eqb h.size 0 ≡ false = grind_qf only hpos in
+            let run : Execs added (StoreWordPre s0.b.frame s0.homes known.args.to)
+                (λ before after.
+                  (after.bytes ≡ cond (eqb h.size 0) before.bytes
+                    (write_le h.size (trunc (cond (eqb h.size 8) 64 32) (read_xzr before.registers known.args.rs))
+                      (fp_slot before.registers h.depth) before.bytes))
+                  × Frame (λ i. eqb i 15) false false true before after) =
+              λ image rights cpu start code (hfr_c, hwr_c).
+              let hea : eff_addr cpu.registers 29 wpos.neg_off.result ≡ fp_slot cpu.registers h.depth =
+                ap (eff_addr cpu.registers 29) wpos.neg_off.ensures.value
+                ∙ eff_addr_neg_off cpu.registers known.home-h.result.depth known.home-h.range-depth
+                ∙ ap (fp_slot cpu.registers) (ap (λ x. x.depth) hh_eq) in
+              let hwr_ok : all_write rights (eff_addr cpu.registers 29 wpos.neg_off.result) (width_bytes wpos.from_bytes-w.result) ≡ true =
+                subst (λ a. all_write rights a (width_bytes wpos.from_bytes-w.result) ≡ true) (sym hea)
+                  (subst (λ n. all_write rights (fp_slot cpu.registers h.depth) n ≡ true) (sym hw_eq) (hwr_c hpos)) in
+              and_then (run_st image rights cpu start code (hfr_c, refl, hwr_ok))
+                λ after (pc_eq, (hb_st, fr)).
+                  let hbytes : after.bytes ≡ cond (eqb h.size 0) cpu.bytes
+                      (write_le h.size (trunc (cond (eqb h.size 8) 64 32) (read_xzr cpu.registers known.args.rs))
+                        (fp_slot cpu.registers h.depth) cpu.bytes) =
+                    hb_st
+                    ∙ ap (λ n. write_le n (trunc (cond (eqb n 8) 64 32) (read_xzr cpu.registers known.args.rs)) (eff_addr cpu.registers 29 wpos.neg_off.result) cpu.bytes) hw_eq
+                    ∙ ap (λ a. write_le h.size (trunc (cond (eqb h.size 8) 64 32) (read_xzr cpu.registers known.args.rs)) a cpu.bytes) hea
+                    ∙ grind_qf only hne0 in
+                  arrived (pc_eq, (hbytes, fr)) in
+            (hh, ht, he, added,
+             ap (λ b. b.words) hb_eq ∙ hw,
+             ap (λ b. b.frame) hb_eq ∙ hfr,
+             ap (λ b. b.after_label) hb_eq ∙ hal,
+             ap (λ b. b.labels) hb_eq ∙ hlb,
+             ap (λ b. b.patches) hb_eq ∙ hpa,
+             ap (λ b. b.fixups) hb_eq ∙ hfx,
+             ap (λ b. b.short_branches) hb_eq ∙ hsb,
+             run)
+        | inr wz ↦
+            let hb_eq : s1.b ≡ s0.b = hb ∙ wz.self-b-is in
+            let hz : h.size ≡ 0 = omega only (wz.if-size-gt0.is, ap (λ x. x.size) hh_eq) in
+            (hh, ht, he, [],
+             ap (λ b. b.words) hb_eq ∙ sym (app_nil s0.b.words),
+             ap (λ b. b.frame) hb_eq, ap (λ b. b.after_label) hb_eq,
+             ap (λ b. b.labels) hb_eq, ap (λ b. b.patches) hb_eq,
+             ap (λ b. b.fixups) hb_eq, ap (λ b. b.short_branches) hb_eq,
+             exec_conseq [] (λ _ _ _. tt)
+               (λ before after ha.
+                 (ap (λ c. c.bytes) ha ∙ grind_qf only hz,
+                  subst (Frame (λ i. eqb i 15) false false true before) (sym ha) (frame_refl before)))
+               exec_nil)
+      ]
+
+  -- ---- 5. store_128
+  pub impl-FnCtx-store_128-returns {𝓁} : impl-FnCtx-store_128-returns-goal {𝓁}
+  impl-FnCtx-store_128-returns known =
+      let (_, _, hlo15, hhi15) = known.requires in
+      let s0 = known.args.self.old in
+      let s1 = known.args.self.new in
+      let lo = known.args.lo in let hi = known.args.hi in
+      let hend = known.end-self in
+      let hh_eq : known.home-h.result ≡ home_of s0.homes known.args.to = known.home-h.ensures.value in
+      let h = home_of s0.homes known.args.to in
+      let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = known.store_at.ensures.value in
+      let (ws2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, _, run2) = known.store_at-2.ensures.value in
+      let hb_eq : s1.b ≡ known.borrow-store_at-2.new = ap (λ s. s.b) hend in
+      let hw_all = ap (λ b. b.words) hb_eq ∙ hw2 ∙ ap (λ xs. xs ++ ws2) hw1 ∙ app_assoc s0.b.words ws1 ws2 in
+      let run : Execs (ws1 ++ ws2) (Store128Pre s0.b.frame s0.homes known.args.to)
+          (λ before after.
+            let a = fp_slot before.registers h.depth in
+            (after.bytes ≡ write_le 8 (read_xzr before.registers hi) (trunc 64 (a + 8))
+              (write_le 8 (read_xzr before.registers lo) a before.bytes))
+            × Frame (λ i. eqb i 15) false false true before after) =
+        λ image rights before start code hpre.
+          let step12 = exec_seq ws1 ws2
+            (exec_conseq ws1 {P' = Store128Pre s0.b.frame s0.homes known.args.to}
+              (λ r b (hfr_c, hw_1, _).
+                let ea1 : eff_addr b.registers 29 known.neg_off.result ≡ fp_slot b.registers h.depth =
+                  ap (eff_addr b.registers 29) known.neg_off.ensures.value
+                  ∙ eff_addr_neg_off b.registers known.home-h.result.depth known.home-h.range-depth
+                  ∙ ap (fp_slot b.registers) (ap (λ x. x.depth) hh_eq) in
+                (hfr_c, refl, subst (λ a. all_write r a 8 ≡ true) (sym ea1) hw_1))
+              (λ _ _ q. q) run1)
+            (λ r b m (hfr_c, _, hw_2) (_, fr1).
+              let hfp_eq : m.registers.x 29 ≡ b.registers.x 29 = fr1.other_x 29 refl in
+              let ea2 : eff_addr m.registers 29 known.wrapping_add.result ≡ trunc 64 (fp_slot b.registers h.depth + 8) =
+                ap (eff_addr m.registers 29) known.wrapping_add.ensures.value
+                ∙ eff_addr_wrap_add_pos m.registers 29 known.neg_off-2.result 8
+                ∙ ap (λ x. trunc 64 (x + 8))
+                    (ap (eff_addr m.registers 29) known.neg_off-2.ensures.value
+                     ∙ eff_addr_neg_off m.registers known.home-h.result.depth known.home-h.range-depth
+                     ∙ ap (fp_slot m.registers) (ap (λ x. x.depth) hh_eq)
+                     ∙ ap (λ fp. trunc 64 (trunc 64 fp + (2 ^ 64 - h.depth))) hfp_eq) in
+              (subst (λ f. HasFrame f m.registers) (sym hfr1) (frame_has_frame refl fr1 hfr_c),
+               refl, subst (λ a. all_write r a 8 ≡ true) (sym ea2) hw_2))
+            run2 in
+          and_then (step12 image rights before start code hpre)
+            λ after (pc_eq, (mid, (hb1, fr1), (hb2, fr2))).
+              let ea1 : eff_addr before.registers 29 known.neg_off.result ≡ fp_slot before.registers h.depth =
+                ap (eff_addr before.registers 29) known.neg_off.ensures.value
+                ∙ eff_addr_neg_off before.registers known.home-h.result.depth known.home-h.range-depth
+                ∙ ap (fp_slot before.registers) (ap (λ x. x.depth) hh_eq) in
+              let hfp_eq : mid.registers.x 29 ≡ before.registers.x 29 = fr1.other_x 29 refl in
+              let ea2 : eff_addr mid.registers 29 known.wrapping_add.result ≡ trunc 64 (fp_slot before.registers h.depth + 8) =
+                ap (eff_addr mid.registers 29) known.wrapping_add.ensures.value
+                ∙ eff_addr_wrap_add_pos mid.registers 29 known.neg_off-2.result 8
+                ∙ ap (λ x. trunc 64 (x + 8))
+                    (ap (eff_addr mid.registers 29) known.neg_off-2.ensures.value
+                     ∙ eff_addr_neg_off mid.registers known.home-h.result.depth known.home-h.range-depth
+                     ∙ ap (fp_slot mid.registers) (ap (λ x. x.depth) hh_eq)
+                     ∙ ap (λ fp. trunc 64 (trunc 64 fp + (2 ^ 64 - h.depth))) hfp_eq) in
+              let hhi_same : read_xzr mid.registers hi ≡ read_xzr before.registers hi =
+                ap (λ x. cond (eqb hi 31) 0 (trunc 64 x)) (fr1.other_x hi (grind_qf only hhi15)) in
+              let htrunc_lo : trunc 64 (read_xzr before.registers lo) ≡ read_xzr before.registers lo =
+                mod-eq_of_lt (grind_qf only (mod-lt (before.registers.x lo) (two-pow-pos 64))) in
+              let htrunc_hi : trunc 64 (read_xzr before.registers hi) ≡ read_xzr before.registers hi =
+                mod-eq_of_lt (grind_qf only (mod-lt (before.registers.x hi) (two-pow-pos 64))) in
+              let hb1' : mid.bytes ≡ write_le 8 (read_xzr before.registers lo) (fp_slot before.registers h.depth) before.bytes =
+                hb1 ∙ ap (λ v. write_le 8 v (eff_addr before.registers 29 known.neg_off.result) before.bytes) htrunc_lo
+                ∙ ap (λ a. write_le 8 (read_xzr before.registers lo) a before.bytes) ea1 in
+              let hb_all : after.bytes ≡ write_le 8 (read_xzr before.registers hi) (trunc 64 (fp_slot before.registers h.depth + 8)) (write_le 8 (read_xzr before.registers lo) (fp_slot before.registers h.depth) before.bytes) =
+                hb2
+                ∙ ap (λ v. write_le 8 (trunc 64 v) (eff_addr mid.registers 29 known.wrapping_add.result) mid.bytes) hhi_same
+                ∙ ap (λ v. write_le 8 v (eff_addr mid.registers 29 known.wrapping_add.result) mid.bytes) htrunc_hi
+                ∙ ap (λ a. write_le 8 (read_xzr before.registers hi) a mid.bytes) ea2
+                ∙ ap (write_le 8 (read_xzr before.registers hi) (trunc 64 (fp_slot before.registers h.depth + 8))) hb1' in
+              arrived (pc_eq, (hb_all, frame_trans fr1 fr2)) in
+      (ap (λ s. s.homes) hend, ap (λ s. s.types) hend, ap (λ s. s.env) hend,
+       ws1 ++ ws2, hw_all,
+       ap (λ b. b.frame) hb_eq ∙ hfr2 ∙ hfr1,
+       ap (λ b. b.after_label) hb_eq ∙ hal2 ∙ hal1,
+       ap (λ b. b.labels) hb_eq ∙ hlb2 ∙ hlb1,
+       ap (λ b. b.patches) hb_eq ∙ hpa2 ∙ hpa1,
+       ap (λ b. b.fixups) hb_eq ∙ hfx2 ∙ hfx1,
+       ap (λ b. b.short_branches) hb_eq ∙ hsb2 ∙ hsb1,
+       run)
+
+  -- ---- 6. write_operand_to (4 goals)
+
+  -- Helper: extract `operand_size_spec ≡ some sz` from `operand_ty-ty`, `layout`, `map_err`, `size-sz`.
+  pub impl-FnCtx-write_operand_to-returns-then-sz-eq0 {𝓁} : impl-FnCtx-write_operand_to-returns-then-sz-eq0-goal {𝓁}
+  impl-FnCtx-write_operand_to-returns-then-sz-eq0 known =
+      let (hpib, _, _, _, _, _) = known.requires in
+      let s0 = known.args.self.old in
+      let s1 = known.args.self.new in
+      let (ht_eq, hlay_spec) = known.layout.ensures.value in
+      let hty_spec : operand_ty_spec s0.homes s0.env known.args.op ≡ some known.in_ok-ty.field-0 =
+        elim (operand_ty_spec s0.homes s0.env known.args.op) as (λ o. ResultMatches o known.operand_ty-ty.result → o ≡ some known.in_ok-ty.field-0) [
+          | some c ↦ λ h. ap some (ok_inj (sym h ∙ known.in_ok-ty.is))
+          | none ↦ λ (e, h). absurd (ok_ne_err known.in_ok-ty.field-0 e (sym known.in_ok-ty.is ∙ h))
+        ] known.operand_ty-ty.ensures.value in
+      let hlay_eq : types_layout s0.types known.in_ok-ty.field-0 ≡ some known.in_ok-map_err.field-0 =
+        elim (types_layout s0.types known.in_ok-ty.field-0) as (λ o. elim o [ some l ↦ known.layout.result ≡ Ok l | none ↦ known.layout.result ≡ Err tt ] → o ≡ some known.in_ok-map_err.field-0) [
+          | some _ ↦ λ h. ap some (map_err_val_of_ok h known.in_ok-map_err.is known.map_err.ensures.value)
+          | none ↦ λ h. absurd (map_err_not_err_if_ok h known.in_ok-map_err.is known.map_err.ensures.value)
+        ] hlay_spec in
+      let hsz_spec : operand_size_spec s0.homes s0.env s0.types known.args.op ≡ some 0 =
+        ap (λ o. elim o [ some ty ↦ elim (types_layout s0.types ty) [ some l ↦ some l.sz | none ↦ none ] | none ↦ none ]) hty_spec
+        ∙ ap (λ o. elim o [ some l ↦ some l.sz | none ↦ none ]) hlay_eq
+        ∙ ap some (sym known.size-sz.ensures.value ∙ known.if-sz-eq0.is) in
+      let hend = known.end-self in
+      let hb_eq : s1.b ≡ s0.b = ap (λ s. s.b) hend in
+      let hw0 : s1.b.words ≡ s0.b.words ++ [] = ap (λ b. b.words) hb_eq ∙ sym (app_nil s0.b.words) in
+      let hbuf = buf_app_of_words s0.b s1.b [] hw0
+          (ap (λ b. b.labels) hb_eq) (ap (λ b. b.patches) hb_eq)
+          (ap (λ b. b.frame) hb_eq) (ap (λ b. b.fixups) hb_eq) (ap (λ b. b.short_branches) hb_eq) in
+      (ap (λ s. s.homes) hend, ap (λ s. s.types) hend ∙ ht_eq, ap (λ s. s.env) hend,
+       subst (λ o. elim o [ none ↦ (e : String) × Path (Result Unit String) (Ok tt) (Err e) | some sz ↦ Path (Result Unit String) (Ok tt) (Ok tt) × (nwords : ℕ) × BufAppended s0.b s1.b nwords × ((resolved : List ℕ) → ResolvedWindow s1.b (length s0.b.words) nwords resolved → Execs resolved (WriteOpPre s0.b.frame s0.homes known.args.op sz known.args.dst_reg known.args.dst_off) (WriteOpPost s0.homes known.args.op sz known.args.dst_reg known.args.dst_off)) ])
+         (sym hsz_spec)
+         (refl, 0, hbuf, λ resolved hwin.
+           let hnil : resolved ≡ [] = window_unpatched_eq s0.b s1.b [] resolved hpib hw0 (ap (λ b. b.patches) hb_eq) hwin in
+           subst (λ xs. Execs xs (WriteOpPre s0.b.frame s0.homes known.args.op 0 known.args.dst_reg known.args.dst_off) (WriteOpPost s0.homes known.args.op 0 known.args.dst_reg known.args.dst_off))
+             (sym hnil)
+             (elim known.args.op as (λ op. Execs [] (WriteOpPre s0.b.frame s0.homes op 0 known.args.dst_reg known.args.dst_off) (WriteOpPost s0.homes op 0 known.args.dst_reg known.args.dst_off)) [
+               | Operand.Copy _ ↦
+                   exec_conseq [] (λ _ _ p. p)
+                     (λ before after ha.
+                       (λ a. ap (λ c. c.bytes a) ha ∙ grind_qf only tt,
+                        subst (Frame (λ i. eqb i 9 || eqb i 10 || eqb i 11 || eqb i 12 || eqb i 13 || eqb i 15) false true true before) (sym ha) (frame_refl before)))
+                     exec_nil
+               | Operand.Constant _ _ ↦
+                   exec_conseq [] (λ _ _ p. p)
+                     (λ before after ha.
+                       (λ a. ap (λ c. c.bytes a) ha ∙ grind_qf only tt,
+                        subst (Frame (λ i. eqb i 9 || eqb i 10 || eqb i 11 || eqb i 12 || eqb i 13 || eqb i 15) false true true before) (sym ha) (frame_refl before)))
+                     exec_nil
+               | Operand.WideConstant _ _ ↦
+                   exec_conseq [] (λ _ _ p. p)
+                     (λ before after ha.
+                       (λ a. ap (λ c. c.bytes a) ha ∙ grind_qf only tt,
+                        subst (Frame (λ i. eqb i 9 || eqb i 10 || eqb i 11 || eqb i 12 || eqb i 13 || eqb i 15) false true true before) (sym ha) (frame_refl before)))
+                     exec_nil
+             ])))
+
+  pub impl-FnCtx-write_operand_to-loop-done-init {𝓁} : impl-FnCtx-write_operand_to-loop-done-init-goal {𝓁}
+  impl-FnCtx-write_operand_to-loop-done-init known =
+      let (_, _, hdst9, hdst15, _, _) = known.requires in
+      let s0 = known.args.self.old in
+      let dst = known.args.dst_reg in let dst_off = known.args.dst_off in
+      let sz = known.size-sz.result in let bits = known.in-Constant.field-1 in
+      let (ht_eq, _) = known.layout.ensures.value in
+      let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = known.load_imm-else-sz-le8.ensures.value in
+      let (ws2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, _, run2) = known.store_at-else-sz-le8.ensures.value in
+      let hw_all = hw2 ∙ ap (λ xs. xs ++ ws2) hw1 ∙ app_assoc s0.b.words ws1 ws2 in
+      let run : Execs (ws1 ++ ws2) (WriteOpPre s0.b.frame s0.homes known.args.op sz dst dst_off)
+          (λ before after.
+            let d = eff_addr before.registers dst dst_off in
+            ((a : ℕ) → after.bytes a ≡ cond (in_range d 8 a) (cond (ltb (a - d) 8) ((bits / 256 ^ (a - d)) % 256) 0) (before.bytes a))
+            × Frame (λ i. eqb i 9 || eqb i 15) false false true before after) =
+        λ image rights before start code hpre.
+          let step12 = exec_seq ws1 ws2
+            (exec_conseq ws1 (λ _ _ _. tt) (λ _ _ q. q) run1)
+            (λ r b m hp (_, fr1).
+              let (hfr_b, hsp_d, _, hpw) = subst (λ op. WriteOpPre s0.b.frame s0.homes op sz dst dst_off r b) known.in-Constant.is hp in
+              let hdst_x : m.registers.x dst ≡ b.registers.x dst = fr1.other_x dst (grind_qf only hdst9) in
+              let hsp_eq : m.registers.sp ≡ b.registers.sp = fr1.other_sp refl in
+              let hea_same : eff_addr m.registers dst dst_off ≡ eff_addr b.registers dst dst_off = grind_qf only (hsp_eq, hdst_x) in
+              let hwr8 : all_write r (eff_addr b.registers dst dst_off) 8 ≡ true =
+                subst (λ a. all_write r a 8 ≡ true) {x = eff_addr b.registers dst dst_off + 0} {y = eff_addr b.registers dst dst_off} omega
+                  (hpw 0 8 (omega only known.if-sz-le8.is)) in
+              (subst (λ f. HasFrame f m.registers) (sym hfr1) (frame_has_frame refl fr1 hfr_b),
+               grind_qf only (hsp_eq, hsp_d),
+               subst (λ a. all_write r a 8 ≡ true) (sym hea_same) hwr8))
+            run2 in
+          and_then (step12 image rights before start code hpre)
+            λ after (pc_eq, (mid, (hv1, fr1), (hb2, fr2))).
+              let hdst_x : mid.registers.x dst ≡ before.registers.x dst = fr1.other_x dst (grind_qf only hdst9) in
+              let hsp_eq : mid.registers.sp ≡ before.registers.sp = fr1.other_sp refl in
+              let hea_same : eff_addr mid.registers dst dst_off ≡ eff_addr before.registers dst dst_off = grind_qf only (hsp_eq, hdst_x) in
+              let hmem_same : mid.bytes ≡ before.bytes = fr1.other_mem refl in
+              let hv9 : trunc 64 (read_xzr mid.registers 9) ≡ bits =
+                ap (λ x. trunc 64 (trunc 64 x)) hv1 ∙ grind_qf only (mod-eq_of_lt known.ranges-bits.bits) in
+              let d = eff_addr before.registers dst dst_off in
+              let hbytes : (a : ℕ) → after.bytes a ≡ cond (in_range d 8 a) (cond (ltb (a - d) 8) ((bits / 256 ^ (a - d)) % 256) 0) (before.bytes a) =
+                λ a.
+                  ap (λ f. f a) (hb2 ∙ ap (λ v. write_le 8 v (eff_addr mid.registers dst dst_off) mid.bytes) hv9
+                    ∙ ap (λ addr. write_le 8 bits addr mid.bytes) hea_same
+                    ∙ ap (write_le 8 bits d) hmem_same)
+                  ∙ write_le_byte 8 bits d a before.bytes
+                  ∙ grind_qf only tt in
+              let fr1' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) fr1 in
+              let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+              arrived (pc_eq, (hbytes, frame_trans fr1' fr2')) in
+      (omega, omega only known.if-sz-le8.is, refl, ht_eq, refl,
+       ws1 ++ ws2, hw_all, hfr2 ∙ hfr1, hal2 ∙ hal1, hlb2 ∙ hlb1, hpa2 ∙ hpa1, hfx2 ∙ hfx1, hsb2 ∙ hsb1, run)
+
+  pub impl-FnCtx-write_operand_to-loop-done-preserved {𝓁} : impl-FnCtx-write_operand_to-loop-done-preserved-goal {𝓁}
+  impl-FnCtx-write_operand_to-loop-done-preserved known =
+      let (_, _, hdst9, hdst15, _, _) = known.requires in
+      let s0 = known.args.self.old in
+      let dst = known.args.dst_reg in let dst_off = known.args.dst_off in
+      let sz = known.size-sz.result in let bits = known.in-Constant.field-1 in
+      let done = known.loop-done.done in let w = known.if-left-ge8.w in
+      let k = width_bytes w in
+      let (h8_le, hdone_le, _, ht_eq, _, prev_ws, hw_prev, hfr_prev, hal_prev, hlb_prev, hpa_prev, hfx_prev, hsb_prev, run_prev) = known.loop-done.invariant in
+      let hdone_lt : done < sz = known.loop-done-test.is in
+      let hleft_eq : known.wrapping_sub-left.result ≡ sz - done = known.wrapping_sub-left.ensures.exact hdone_le in
+      let hk_le_left : k ≤ sz - done =
+        elim known.if-left-ge8.branch [
+          | inl w8 ↦ omega only (ap width_bytes w8.w-is, w8.if-left-ge8.is, hleft_eq)
+          | inr w4 ↦
+              elim w4.if-left-ge4.branch [
+                | inl w4t ↦ omega only (ap width_bytes (w4.w-is ∙ w4t.w-is), w4t.if-left-ge4.is, hleft_eq)
+                | inr w2 ↦
+                    elim w2.if-left-ge2.branch [
+                      | inl w2t ↦ omega only (ap width_bytes (w4.w-is ∙ w2.w-is ∙ w2t.w-is), w2t.if-left-ge2.is, hleft_eq)
+                      | inr w1t ↦ omega only (ap width_bytes (w4.w-is ∙ w2.w-is ∙ w1t.w-is), hdone_lt)
+                    ]
+              ]
+        ] in
+      let hstep_le : done + k ≤ sz = omega only (hdone_le, hk_le_left) in
+      let hnext_done : known.wrapping_add-done.result ≡ done + k =
+        let hlt64 : done + known.bytes.result < 2 ^ 64 = omega only (hstep_le, known.bytes.ensures.value, known.size-sz.range) in
+        known.wrapping_add-done.ensures.value ∙ mod-eq_of_lt hlt64 ∙ ap (λ x. done + x) known.bytes.ensures.value in
+      let (ws_st, hw_st, hfr_st, hal_st, hlb_st, hpa_st, hfx_st, hsb_st, _, run_st) = known.store_at-else-sz-le8-2.ensures.value in
+      let hw_all = hw_st ∙ ap (λ xs. xs ++ ws_st) hw_prev ∙ app_assoc s0.b.words prev_ws ws_st in
+      let hdst_ne : (eqb dst 9 || eqb dst 15) ≡ false = grind_qf only (hdst9, hdst15) in
+      let run : Execs (prev_ws ++ ws_st) (WriteOpPre s0.b.frame s0.homes known.args.op sz dst dst_off)
+          (λ before after.
+            let d = eff_addr before.registers dst dst_off in
+            ((a : ℕ) → after.bytes a ≡ cond (in_range d known.wrapping_add-done.result a) (cond (ltb (a - d) 8) ((bits / 256 ^ (a - d)) % 256) 0) (before.bytes a))
+            × Frame (λ i. eqb i 9 || eqb i 15) false false true before after) =
+        λ image rights before start code hpre.
+          let step12 = exec_seq prev_ws ws_st run_prev
+            (λ r b m hp (_, fr1).
+              let (hfr_b, hsp_d, hd_le, hpw) = subst (λ op. WriteOpPre s0.b.frame s0.homes op sz dst dst_off r b) known.in-Constant.is hp in
+              let hdst_x : m.registers.x dst ≡ b.registers.x dst = fr1.other_x dst hdst_ne in
+              let hsp_eq : m.registers.sp ≡ b.registers.sp = fr1.other_sp refl in
+              let hea_m : eff_addr m.registers dst known.wrapping_add.result ≡ eff_addr b.registers dst dst_off + done =
+                ap (eff_addr m.registers dst) (known.wrapping_add.ensures.value ∙ ap (λ z. Rattle.core.specs.Numbers.Int.wrapped 64 (dst_off +ℤ z)) known.cast_signed.ensures.value)
+                ∙ eff_addr_wrap_add_signed m.registers dst dst_off done known.ranges-loop-done.done
+                ∙ ap (λ x. trunc 64 (x + done)) (grind_qf only (hsp_eq, hdst_x))
+                ∙ mod-eq_of_lt (omega only (hd_le, hdone_lt)) in
+              (subst (λ f. HasFrame f m.registers) (sym hfr_prev) (frame_has_frame refl fr1 hfr_b),
+               grind_qf only (hsp_eq, hsp_d),
+               subst (λ a. all_write r a k ≡ true) (sym hea_m) (hpw done k hstep_le)))
+            run_st in
+          and_then (step12 image rights before start code hpre)
+            λ after (pc_eq, (mid, (hb_prev, fr1), (hb_st, fr2))).
+              let (_, _, hd_le, _) = subst (λ op. WriteOpPre s0.b.frame s0.homes op sz dst dst_off rights before) known.in-Constant.is hpre in
+              let d = eff_addr before.registers dst dst_off in
+              let hdst_x : mid.registers.x dst ≡ before.registers.x dst = fr1.other_x dst hdst_ne in
+              let hsp_eq : mid.registers.sp ≡ before.registers.sp = fr1.other_sp refl in
+              let hea_m : eff_addr mid.registers dst known.wrapping_add.result ≡ d + done =
+                ap (eff_addr mid.registers dst) (known.wrapping_add.ensures.value ∙ ap (λ z. Rattle.core.specs.Numbers.Int.wrapped 64 (dst_off +ℤ z)) known.cast_signed.ensures.value)
+                ∙ eff_addr_wrap_add_signed mid.registers dst dst_off done known.ranges-loop-done.done
+                ∙ ap (λ x. trunc 64 (x + done)) (grind_qf only (hsp_eq, hdst_x))
+                ∙ mod-eq_of_lt (omega only (hd_le, hdone_lt)) in
+              let hzero : trunc (cond (eqb k 8) 64 32) (read_xzr mid.registers 31) ≡ 0 =
+                elim w as (λ ww. trunc (cond (eqb (width_bytes ww) 8) 64 32) 0 ≡ 0) [ | Width.B8 ↦ refl | Width.B16 ↦ refl | Width.B32 ↦ refl | Width.B64 ↦ refl ] in
+              let hbytes : (a : ℕ) → after.bytes a ≡ cond (in_range d known.wrapping_add-done.result a) (cond (ltb (a - d) 8) ((bits / 256 ^ (a - d)) % 256) 0) (before.bytes a) =
+                λ a.
+                  let hst_a : after.bytes a ≡ cond (in_range (d + done) k a) ((0 / 256 ^ (a - (d + done))) % 256) (mid.bytes a) =
+                    ap (λ f. f a) (hb_st ∙ ap (λ v. write_le k v (eff_addr mid.registers dst known.wrapping_add.result) mid.bytes) hzero
+                      ∙ ap (λ addr. write_le k 0 addr mid.bytes) hea_m)
+                    ∙ write_le_byte k 0 (d + done) a mid.bytes in
+                  let h0div : (0 / 256 ^ (a - (d + done))) % 256 ≡ 0 =
+                    let hp = pow256_pos (a - (d + done)) in
+                    grind only hp in
+                  let hcase : (in_range (d + done) k a ≡ true) ⊎ (in_range (d + done) k a ≡ false) = grind_qf in
+                  elim hcase [
+                    | inl hin ↦ hst_a ∙ grind_qf only (hin, h0div, h8_le, hnext_done)
+                    | inr hout ↦ hst_a ∙ grind_qf only (hout, hb_prev a, hnext_done)
+                  ] in
+              let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+              arrived (pc_eq, (hbytes, frame_trans fr1 fr2')) in
+      (omega only (h8_le, hnext_done), subst (λ x. x ≤ sz) (sym hnext_done) hstep_le,
+       refl, ht_eq, refl, prev_ws ++ ws_st, hw_all,
+       hfr_st ∙ hfr_prev, hal_st ∙ hal_prev, hlb_st ∙ hlb_prev, hpa_st ∙ hpa_prev, hfx_st ∙ hfx_prev, hsb_st ∙ hsb_prev, run)
+
+  pub impl-FnCtx-write_operand_to-returns {𝓁} : impl-FnCtx-write_operand_to-returns-goal {𝓁}
+  impl-FnCtx-write_operand_to-returns known =
+      let (hpib, hdst_lt, hdst9, hdst15, hlns0, hsz_ok_fn) = known.requires in
+      let s0 = known.args.self.old in
+      let s1 = known.args.self.new in
+      let dst = known.args.dst_reg in let dst_off = known.args.dst_off in
+      let sz = known.size-sz.result in
+      let (ht_eq, hlay_spec) = known.layout.ensures.value in
+      let hty_spec : operand_ty_spec s0.homes s0.env known.args.op ≡ some known.in_ok-ty.field-0 =
+        elim (operand_ty_spec s0.homes s0.env known.args.op) as (λ o. ResultMatches o known.operand_ty-ty.result → o ≡ some known.in_ok-ty.field-0) [
+          | some c ↦ λ h. ap some (ok_inj (sym h ∙ known.in_ok-ty.is))
+          | none ↦ λ (e, h). absurd (ok_ne_err known.in_ok-ty.field-0 e (sym known.in_ok-ty.is ∙ h))
+        ] known.operand_ty-ty.ensures.value in
+      let hlay_eq : types_layout s0.types known.in_ok-ty.field-0 ≡ some known.in_ok-map_err.field-0 =
+        elim (types_layout s0.types known.in_ok-ty.field-0) as (λ o. elim o [ some l ↦ known.layout.result ≡ Ok l | none ↦ known.layout.result ≡ Err tt ] → o ≡ some known.in_ok-map_err.field-0) [
+          | some _ ↦ λ h. ap some (map_err_val_of_ok h known.in_ok-map_err.is known.map_err.ensures.value)
+          | none ↦ λ h. absurd (map_err_not_err_if_ok h known.in_ok-map_err.is known.map_err.ensures.value)
+        ] hlay_spec in
+      let hsz_spec : operand_size_spec s0.homes s0.env s0.types known.args.op ≡ some sz =
+        ap (λ o. elim o [ some ty ↦ elim (types_layout s0.types ty) [ some l ↦ some l.sz | none ↦ none ] | none ↦ none ]) hty_spec
+        ∙ ap (λ o. elim o [ some l ↦ some l.sz | none ↦ none ]) hlay_eq
+        ∙ ap some (sym known.size-sz.ensures.value) in
+      let hsz_ok = hsz_ok_fn sz hsz_spec in
+      let hsz_pos : 0 < sz = omega only known.if-sz-eq0.is in
+      let hend = known.end-self in
+      let hb = ap (λ s. s.b) hend in
+      let body : (nwords : ℕ) × BufAppended s0.b s1.b nwords
+          × ((resolved : List ℕ) → ResolvedWindow s1.b (length s0.b.words) nwords resolved
+              → Execs resolved (WriteOpPre s0.b.frame s0.homes known.args.op sz dst dst_off) (WriteOpPost s0.homes known.args.op sz dst dst_off)) =
+        elim known.match-op.branch [
+          | inl wcopy ↦
+              let l = wcopy.in-Copy.field-0 in
+              let hop_eq = wcopy.in-Copy.is in
+              let hh_eq = wcopy.home-h.ensures.value in
+              let (nwords, hbuf, hrun) = wcopy.copy_fixed.ensures.value in
+              let hb_eq : s1.b ≡ wcopy.borrow-copy_fixed.new = hb ∙ wcopy.self-b-is in
+              let hnoff : wcopy.neg_off.result ≡ neg_off_spec (home_of s0.homes l).depth =
+                wcopy.neg_off.ensures.value ∙ ap neg_off_spec (ap (λ h. h.depth) hh_eq) in
+              (nwords, subst (λ b. BufAppended s0.b b nwords) (sym hb_eq) hbuf,
+               λ resolved hwin.
+                 let hwin' = subst (λ b. ResolvedWindow b (length s0.b.words) nwords resolved) hb_eq hwin in
+                 let run0 = hrun resolved hwin' in
+                 subst (λ op. Execs resolved (WriteOpPre s0.b.frame s0.homes op sz dst dst_off) (WriteOpPost s0.homes op sz dst dst_off))
+                   (sym hop_eq)
+                   (subst (λ off. Execs resolved (CopyFixedPre s0.b.frame dst dst_off 29 off sz) (CopyFixedPost dst dst_off 29 off sz)) hnoff run0))
+          | inr (inl wconst) ↦
+              let hop_eq = wconst.in-Constant.is in
+              let bits = wconst.in-Constant.field-1 in
+              elim wconst.if-sz-le8.branch [
+                | inl wle8 ↦
+                    let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = wle8.load_imm.ensures.value in
+                    let (ws2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, _, run2) = wle8.store_at.ensures.value in
+                    let hb_eq : s1.b ≡ wle8.borrow-store_at.new = hb ∙ wconst.self-b-is ∙ wle8.self-b-is in
+                    let hw_all : s1.b.words ≡ s0.b.words ++ (ws1 ++ ws2) =
+                      ap (λ b. b.words) hb_eq ∙ hw2 ∙ ap (λ xs. xs ++ ws2) hw1 ∙ app_assoc s0.b.words ws1 ws2 in
+                    let hpa_all : s1.b.patches ≡ s0.b.patches = ap (λ b. b.patches) hb_eq ∙ hpa2 ∙ hpa1 in
+                    let hbuf = buf_app_of_words s0.b s1.b (ws1 ++ ws2) hw_all
+                        (ap (λ b. b.labels) hb_eq ∙ hlb2 ∙ hlb1) hpa_all
+                        (ap (λ b. b.frame) hb_eq ∙ hfr2 ∙ hfr1)
+                        (ap (λ b. b.fixups) hb_eq ∙ hfx2 ∙ hfx1)
+                        (ap (λ b. b.short_branches) hb_eq ∙ hsb2 ∙ hsb1) in
+                    let hsz_1248 : (sz ≡ 1) ⊎ (sz ≡ 2) ⊎ (sz ≡ 4) ⊎ (sz ≡ 8) =
+                      (subst (λ op. elim op [ Operand.Copy _ ↦ Unit | Operand.Constant _ _ ↦ (0 < sz → sz ≤ 8 → (sz ≡ 1) ⊎ (sz ≡ 2) ⊎ (sz ≡ 4) ⊎ (sz ≡ 8)) | Operand.WideConstant _ _ ↦ (0 < sz → sz ≡ 16) ]) hop_eq hsz_ok) hsz_pos wle8.if-sz-le8.is in
+                    let hw_eq : width_bytes wle8.from_bytes.result ≡ sz =
+                      from_bytes_exact sz wle8.from_bytes.result hsz_1248 wle8.from_bytes.ensures.value in
+                    (length (ws1 ++ ws2), hbuf, λ resolved hwin.
+                      let hres_eq = window_unpatched_eq s0.b s1.b (ws1 ++ ws2) resolved hpib hw_all hpa_all hwin in
+                      subst (λ xs. Execs xs (WriteOpPre s0.b.frame s0.homes known.args.op sz dst dst_off) (WriteOpPost s0.homes known.args.op sz dst dst_off))
+                        (sym hres_eq)
+                        (subst (λ op. Execs (ws1 ++ ws2) (WriteOpPre s0.b.frame s0.homes op sz dst dst_off) (WriteOpPost s0.homes op sz dst dst_off))
+                          (sym hop_eq)
+                          (λ image rights before start code hpre.
+                            let step12 = exec_seq ws1 ws2
+                              (exec_conseq ws1 {P' = WriteOpPre s0.b.frame s0.homes (Operand.Constant wconst.in-Constant.field-0 bits) sz dst dst_off} (λ _ _ _. tt) (λ _ _ q. q) run1)
+                              (λ r b m (hfr_b, hsp_d, _, hpw) (_, fr1).
+                                let hdst_x : m.registers.x dst ≡ b.registers.x dst = fr1.other_x dst (grind_qf only hdst9) in
+                                let hsp_eq : m.registers.sp ≡ b.registers.sp = fr1.other_sp refl in
+                                let hea_same : eff_addr m.registers dst dst_off ≡ eff_addr b.registers dst dst_off = grind_qf only (hsp_eq, hdst_x) in
+                                let hwr_sz : all_write r (eff_addr b.registers dst dst_off) sz ≡ true =
+                                  subst (λ a. all_write r a sz ≡ true) {x = eff_addr b.registers dst dst_off + 0} {y = eff_addr b.registers dst dst_off} omega (hpw 0 sz omega) in
+                                (subst (λ f. HasFrame f m.registers) (sym hfr1) (frame_has_frame refl fr1 hfr_b),
+                                 grind_qf only (hsp_eq, hsp_d),
+                                 subst (λ a. all_write r a (width_bytes wle8.from_bytes.result) ≡ true) (sym hea_same)
+                                   (subst (λ n. all_write r (eff_addr b.registers dst dst_off) n ≡ true) (sym hw_eq) hwr_sz)))
+                              run2 in
+                            and_then (step12 image rights before start code hpre)
+                              λ after (pc_eq, (mid, (hv1, fr1), (hb2, fr2))).
+                                let d = eff_addr before.registers dst dst_off in
+                                let hdst_x : mid.registers.x dst ≡ before.registers.x dst = fr1.other_x dst (grind_qf only hdst9) in
+                                let hsp_eq : mid.registers.sp ≡ before.registers.sp = fr1.other_sp refl in
+                                let hea_same : eff_addr mid.registers dst dst_off ≡ d = grind_qf only (hsp_eq, hdst_x) in
+                                let hmem_same : mid.bytes ≡ before.bytes = fr1.other_mem refl in
+                                let hbytes : (a : ℕ) → after.bytes a ≡ cond (in_range d sz a) (cond (ltb (a - d) 8) ((bits / 256 ^ (a - d)) % 256) 0) (before.bytes a) =
+                                  λ a.
+                                    let h1 = ap (λ f. f a) (hb2
+                                      ∙ ap (λ n. write_le n (trunc (cond (eqb n 8) 64 32) (read_xzr mid.registers 9)) (eff_addr mid.registers dst dst_off) mid.bytes) hw_eq
+                                      ∙ ap (λ v. write_le sz (trunc (cond (eqb sz 8) 64 32) (trunc 64 v)) (eff_addr mid.registers dst dst_off) mid.bytes) hv1
+                                      ∙ ap (λ addr. write_le sz (trunc (cond (eqb sz 8) 64 32) (trunc 64 bits)) addr mid.bytes) hea_same
+                                      ∙ ap (write_le sz (trunc (cond (eqb sz 8) 64 32) (trunc 64 bits)) d) hmem_same)
+                                      ∙ write_le_byte sz (trunc (cond (eqb sz 8) 64 32) (trunc 64 bits)) d a before.bytes in
+                                    let hcase : (in_range d sz a ≡ true) ⊎ (in_range d sz a ≡ false) = grind_qf in
+                                    elim hcase [
+                                      | inl hin ↦
+                                          let htb = write_le_trunc_byte sz bits a d hsz_1248 hin in
+                                          h1 ∙ grind_qf only (hin, htb, wle8.if-sz-le8.is)
+                                      | inr hout ↦ h1 ∙ grind_qf only hout
+                                    ] in
+                                let fr1' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. absurd (std.Bool.true≢false h)) fr1 in
+                                let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr2 in
+                                arrived (pc_eq, (hbytes, frame_trans fr1' fr2')))))
+                | inr wgt8 ↦
+                    let (_, hdone_le, _, _, _, added, hw_inv, hfr_inv, _, hlb_inv, hpa_inv, hfx_inv, hsb_inv, run_inv) = wgt8.loop-done.invariant in
+                    let hdone_eq : wgt8.loop-done.done ≡ sz = omega only (hdone_le, wgt8.loop-done-test.is) in
+                    let hb_eq : s1.b ≡ wgt8.loop-done.self-b = hb ∙ wconst.self-b-is ∙ wgt8.self-b-is in
+                    let hw_all : s1.b.words ≡ s0.b.words ++ added = ap (λ b. b.words) hb_eq ∙ hw_inv in
+                    let hpa_all : s1.b.patches ≡ s0.b.patches = ap (λ b. b.patches) hb_eq ∙ hpa_inv in
+                    let hbuf = buf_app_of_words s0.b s1.b added hw_all
+                        (ap (λ b. b.labels) hb_eq ∙ hlb_inv) hpa_all
+                        (ap (λ b. b.frame) hb_eq ∙ hfr_inv)
+                        (ap (λ b. b.fixups) hb_eq ∙ hfx_inv)
+                        (ap (λ b. b.short_branches) hb_eq ∙ hsb_inv) in
+                    (length added, hbuf, λ resolved hwin.
+                      let hres_eq = window_unpatched_eq s0.b s1.b added resolved hpib hw_all hpa_all hwin in
+                      subst (λ xs. Execs xs (WriteOpPre s0.b.frame s0.homes known.args.op sz dst dst_off) (WriteOpPost s0.homes known.args.op sz dst dst_off))
+                        (sym hres_eq)
+                        (exec_conseq added (λ _ _ p. p)
+                          (λ before after (hbytes, fr).
+                            subst (λ op. WriteOpPost s0.homes op sz dst dst_off before after) (sym hop_eq)
+                              (λ a. hbytes a ∙ ap (λ n. cond (in_range (eff_addr before.registers dst dst_off) n a) (cond (ltb (a - eff_addr before.registers dst dst_off) 8) ((bits / 256 ^ (a - eff_addr before.registers dst dst_off)) % 256) 0) (before.bytes a)) hdone_eq,
+                               frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr))
+                          run_inv))
+              ]
+          | inr (inr wwide) ↦
+              let hop_eq = wwide.in-WideConstant.is in
+              let bits = wwide.in-WideConstant.field-1 in
+              let hsz16 : sz ≡ 16 =
+                (subst (λ op. elim op [ Operand.Copy _ ↦ Unit | Operand.Constant _ _ ↦ (0 < sz → sz ≤ 8 → (sz ≡ 1) ⊎ (sz ≡ 2) ⊎ (sz ≡ 4) ⊎ (sz ≡ 8)) | Operand.WideConstant _ _ ↦ (0 < sz → sz ≡ 16) ]) hop_eq hsz_ok) hsz_pos in
+              let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = wwide.load_imm-in-WideConstant.ensures.value in
+              let (ws2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, _, run2) = wwide.store_at-in-WideConstant.ensures.value in
+              let (ws3, hw3, hfr3, hal3, hlb3, hpa3, hfx3, hsb3, _, run3) = wwide.load_imm-in-WideConstant-2.ensures.value in
+              let (ws4, hw4, hfr4, hal4, hlb4, hpa4, hfx4, hsb4, _, run4) = wwide.store_at-in-WideConstant-2.ensures.value in
+              let hb_eq : s1.b ≡ wwide.borrow-store_at-in-WideConstant-2.new = hb ∙ wwide.self-b-is in
+              let added = ws1 ++ (ws2 ++ (ws3 ++ ws4)) in
+              let hw_all : s1.b.words ≡ s0.b.words ++ added =
+                ap (λ b. b.words) hb_eq ∙ hw4
+                ∙ ap (λ xs. xs ++ ws4) (hw3 ∙ ap (λ xs. xs ++ ws3) (hw2 ∙ ap (λ xs. xs ++ ws2) hw1 ∙ app_assoc s0.b.words ws1 ws2) ∙ app_assoc s0.b.words (ws1 ++ ws2) ws3)
+                ∙ app_assoc s0.b.words ((ws1 ++ ws2) ++ ws3) ws4
+                ∙ ap (λ ys. s0.b.words ++ ys) (ap (λ z. z ++ ws4) (app_assoc ws1 ws2 ws3) ∙ app_assoc ws1 (ws2 ++ ws3) ws4 ∙ ap (λ z. ws1 ++ z) (app_assoc ws2 ws3 ws4)) in
+              let hpa_all : s1.b.patches ≡ s0.b.patches = ap (λ b. b.patches) hb_eq ∙ hpa4 ∙ hpa3 ∙ hpa2 ∙ hpa1 in
+              let hbuf = buf_app_of_words s0.b s1.b added hw_all
+                  (ap (λ b. b.labels) hb_eq ∙ hlb4 ∙ hlb3 ∙ hlb2 ∙ hlb1) hpa_all
+                  (ap (λ b. b.frame) hb_eq ∙ hfr4 ∙ hfr3 ∙ hfr2 ∙ hfr1)
+                  (ap (λ b. b.fixups) hb_eq ∙ hfx4 ∙ hfx3 ∙ hfx2 ∙ hfx1)
+                  (ap (λ b. b.short_branches) hb_eq ∙ hsb4 ∙ hsb3 ∙ hsb2 ∙ hsb1) in
+              let hmask = bit_and_mask bits 64 in
+              let hdst_ne : (eqb dst 9 || eqb dst 15) ≡ false = grind_qf only (hdst9, hdst15) in
+              let P_wide = WriteOpPre s0.b.frame s0.homes (Operand.WideConstant wwide.in-WideConstant.field-0 bits) sz dst dst_off in
+              let run_34 = exec_seq ws3 ws4
+                (exec_conseq ws3 {P' = P_wide} (λ _ _ _. tt) (λ _ _ q. q) run3)
+                (λ r b m (hfr_b, hsp_d, hd_le, hpw) (_, fr3).
+                  let hdst_x : m.registers.x dst ≡ b.registers.x dst = fr3.other_x dst (grind_qf only hdst9) in
+                  let hsp_eq : m.registers.sp ≡ b.registers.sp = fr3.other_sp refl in
+                  let hea_m : eff_addr m.registers dst wwide.wrapping_add-in-WideConstant.result ≡ eff_addr b.registers dst dst_off + 8 =
+                    ap (eff_addr m.registers dst) wwide.wrapping_add-in-WideConstant.ensures.value
+                    ∙ eff_addr_wrap_add_pos m.registers dst dst_off 8
+                    ∙ ap (λ x. trunc 64 (x + 8)) (grind_qf only (hsp_eq, hdst_x))
+                    ∙ mod-eq_of_lt (omega only (hd_le, hsz16)) in
+                  (subst (λ f. HasFrame f m.registers) (sym (hfr3 ∙ hfr2 ∙ hfr1)) (frame_has_frame refl fr3 hfr_b),
+                   grind_qf only (hsp_eq, hsp_d),
+                   subst (λ a. all_write r a 8 ≡ true) (sym hea_m) (hpw 8 8 (omega only hsz16))))
+                run4 in
+              let run_234 = exec_seq ws2 (ws3 ++ ws4)
+                (exec_conseq ws2 {P' = P_wide}
+                  (λ r b (hfr_b, hsp_d, _, hpw).
+                    let hwr0 : all_write r (eff_addr b.registers dst dst_off) 8 ≡ true =
+                      subst (λ a. all_write r a 8 ≡ true) {x = eff_addr b.registers dst dst_off + 0} {y = eff_addr b.registers dst dst_off} omega (hpw 0 8 (omega only hsz16)) in
+                    (subst (λ f. HasFrame f b.registers) (sym hfr1) hfr_b, hsp_d, hwr0))
+                  (λ _ _ q. q) run2)
+                (λ r b m (hfr_b, hsp_d, hd_le, hpw) (_, fr2).
+                  let hdst_x : m.registers.x dst ≡ b.registers.x dst = fr2.other_x dst (grind_qf only hdst15) in
+                  let hsp_eq : m.registers.sp ≡ b.registers.sp = fr2.other_sp refl in
+                  let hea_same : eff_addr m.registers dst dst_off ≡ eff_addr b.registers dst dst_off = grind_qf only (hsp_eq, hdst_x) in
+                  (frame_has_frame refl fr2 hfr_b, grind_qf only (hsp_eq, hsp_d),
+                   subst (λ a. a + sz ≤ 2 ^ 64) (sym hea_same) hd_le,
+                   subst (λ a. PlainWrite r a sz) (sym hea_same) hpw))
+                run_34 in
+              (length added, hbuf, λ resolved hwin.
+                let hres_eq = window_unpatched_eq s0.b s1.b added resolved hpib hw_all hpa_all hwin in
+                subst (λ xs. Execs xs (WriteOpPre s0.b.frame s0.homes known.args.op sz dst dst_off) (WriteOpPost s0.homes known.args.op sz dst dst_off))
+                  (sym hres_eq)
+                  (subst (λ op. Execs added (WriteOpPre s0.b.frame s0.homes op sz dst dst_off) (WriteOpPost s0.homes op sz dst dst_off))
+                    (sym hop_eq)
+                    (λ image rights before start code hpre.
+                      let step_all = exec_seq ws1 (ws2 ++ (ws3 ++ ws4))
+                        (exec_conseq ws1 {P' = P_wide} (λ _ _ _. tt) (λ _ _ q. q) run1)
+                        (λ r b m (hfr_b, hsp_d, hd_le, hpw) (_, fr1).
+                          let hdst_x : m.registers.x dst ≡ b.registers.x dst = fr1.other_x dst (grind_qf only hdst9) in
+                          let hsp_eq : m.registers.sp ≡ b.registers.sp = fr1.other_sp refl in
+                          let hea_same : eff_addr m.registers dst dst_off ≡ eff_addr b.registers dst dst_off = grind_qf only (hsp_eq, hdst_x) in
+                          (frame_has_frame refl fr1 hfr_b, grind_qf only (hsp_eq, hsp_d),
+                           subst (λ a. a + sz ≤ 2 ^ 64) (sym hea_same) hd_le,
+                           subst (λ a. PlainWrite r a sz) (sym hea_same) hpw))
+                        run_234 in
+                      and_then (step_all image rights before start code hpre)
+                        λ after (pc_eq, (m1, (hv1, fr1), (m2, (hb2, fr2), (m3, (hv3, fr3), (hb4, fr4))))).
+                          let (_, _, hd_le, _) = hpre in
+                          let d = eff_addr before.registers dst dst_off in
+                          let hd1 : eff_addr m1.registers dst dst_off ≡ d = grind_qf only (fr1.other_sp refl, fr1.other_x dst (grind_qf only hdst9)) in
+                          let hd2 : eff_addr m2.registers dst dst_off ≡ d = grind_qf only (fr2.other_sp refl, fr2.other_x dst (grind_qf only hdst15)) ∙ hd1 in
+                          let hd3 : eff_addr m3.registers dst dst_off ≡ d = grind_qf only (fr3.other_sp refl, fr3.other_x dst (grind_qf only hdst9)) ∙ hd2 in
+                          let hea4 : eff_addr m3.registers dst wwide.wrapping_add-in-WideConstant.result ≡ d + 8 =
+                            ap (eff_addr m3.registers dst) wwide.wrapping_add-in-WideConstant.ensures.value
+                            ∙ eff_addr_wrap_add_pos m3.registers dst dst_off 8
+                            ∙ ap (λ x. trunc 64 (x + 8)) hd3
+                            ∙ mod-eq_of_lt (omega only (hd_le, hsz16)) in
+                          let hlo_val : trunc 64 (read_xzr m1.registers 9) ≡ bits % 2 ^ 64 =
+                            ap (λ x. trunc 64 (trunc 64 x)) (hv1 ∙ hmask) ∙ grind_qf only (mod-lt bits (two-pow-pos 64)) in
+                          let hhi_lt : bits / 2 ^ 64 < 2 ^ 64 = omega only wwide.ranges-bits.bits in
+                          let hhi_val : trunc 64 (read_xzr m3.registers 9) ≡ bits / 2 ^ 64 =
+                            ap (λ x. trunc 64 (trunc 64 x)) hv3 ∙ grind_qf only (mod-eq_of_lt hhi_lt) in
+                          let hb2' : (a : ℕ) → m2.bytes a ≡ cond (in_range d 8 a) (((bits % 2 ^ 64) / 256 ^ (a - d)) % 256) (before.bytes a) =
+                            λ a. ap (λ f. f a) (hb2 ∙ ap (λ v. write_le 8 v (eff_addr m1.registers dst dst_off) m1.bytes) hlo_val
+                              ∙ ap (λ addr. write_le 8 (bits % 2 ^ 64) addr m1.bytes) hd1
+                              ∙ ap (write_le 8 (bits % 2 ^ 64) d) (fr1.other_mem refl))
+                              ∙ write_le_byte 8 (bits % 2 ^ 64) d a before.bytes in
+                          let hbytes : (a : ℕ) → after.bytes a ≡ cond (in_range d sz a) ((bits / 256 ^ (a - d)) % 256) (before.bytes a) =
+                            λ a.
+                              let h4 = ap (λ f. f a) (hb4 ∙ ap (λ v. write_le 8 v (eff_addr m3.registers dst wwide.wrapping_add-in-WideConstant.result) m3.bytes) hhi_val
+                                ∙ ap (λ addr. write_le 8 (bits / 2 ^ 64) addr m3.bytes) hea4
+                                ∙ ap (write_le 8 (bits / 2 ^ 64) (d + 8)) (fr3.other_mem refl))
+                                ∙ write_le_byte 8 (bits / 2 ^ 64) (d + 8) a m2.bytes in
+                              let hcase : (in_range (d + 8) 8 a ≡ true) ⊎ (in_range (d + 8) 8 a ≡ false) = grind_qf in
+                              elim hcase [
+                                | inl hin_hi ↦
+                                    let hhi_b = write_le_wide_hi_byte bits a d hin_hi in
+                                    h4 ∙ grind_qf only (hin_hi, hhi_b, hsz16)
+                                | inr hout_hi ↦
+                                    let hcase_lo : (in_range d 8 a ≡ true) ⊎ (in_range d 8 a ≡ false) = grind_qf in
+                                    elim hcase_lo [
+                                      | inl hin_lo ↦
+                                          let hlo_b : ((bits % 2 ^ 64) / 256 ^ (a - d)) % 256 ≡ (bits / 256 ^ (a - d)) % 256 =
+                                            ap (λ x. (x / 256 ^ (a - d)) % 256) (sym (mod-eq_of_lt (mod-lt bits (two-pow-pos 64))))
+                                            ∙ write_le_trunc_byte 8 bits a d (inr (inr (inr refl))) hin_lo in
+                                          h4 ∙ grind_qf only (hout_hi, hb2' a, hin_lo, hlo_b, hsz16)
+                                      | inr hout_lo ↦
+                                          h4 ∙ grind_qf only (hout_hi, hb2' a, hout_lo, hsz16)
+                                    ]
+                              ] in
+                          let f1' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. absurd (std.Bool.true≢false h)) fr1 in
+                          let f2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr2 in
+                          let f3' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. absurd (std.Bool.true≢false h)) fr3 in
+                          let f4' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr4 in
+                          arrived (pc_eq, (hbytes, frame_trans (frame_trans f1' f2') (frame_trans f3' f4'))))))
+        ] in
+      let (nw, hbuf, hrun) = body in
+      (ap (λ s. s.homes) hend, ap (λ s. s.types) hend ∙ ht_eq, ap (λ s. s.env) hend,
+       subst (λ o. elim o [ none ↦ (e : String) × Path (Result Unit String) (Ok tt) (Err e) | some sz' ↦ Path (Result Unit String) (Ok tt) (Ok tt) × (nwords : ℕ) × BufAppended s0.b s1.b nwords × ((resolved : List ℕ) → ResolvedWindow s1.b (length s0.b.words) nwords resolved → Execs resolved (WriteOpPre s0.b.frame s0.homes known.args.op sz' dst dst_off) (WriteOpPost s0.homes known.args.op sz' dst dst_off)) ])
+         (sym hsz_spec)
+         (refl, nw, hbuf, hrun))
+
+  -- ---- 7. eval_place (10 goals)
+
+  pub impl-FnCtx-eval_place-loop-proj-init {𝓁} : impl-FnCtx-eval_place-loop-proj-init-goal {𝓁}
+  impl-FnCtx-eval_place-loop-proj-init known =
+      let (hdst, _, _, _, _, _, (hptr_ok, hprojs_ok)) = known.requires in
+      let s0 = known.args.self.old in
+      let place = known.args.place.now in
+      let dst = known.args.dst_reg in
+      let (hh, ht, he, added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns, run_ptr) = known.load_word.ensures.value in
+      let hc0 : env_resolve s0.env place.ty ≡ some known.in_ok-cur_ty.field-0 =
+        elim (env_resolve s0.env place.ty) as (λ o. ResultMatches o known.resolve_ty-cur_ty.result → o ≡ some known.in_ok-cur_ty.field-0) [
+          | some c ↦ λ h. ap some (ok_inj (sym h ∙ known.in_ok-cur_ty.is))
+          | none ↦ λ (e, h). absurd (ok_ne_err known.in_ok-cur_ty.field-0 e (sym known.in_ok-cur_ty.is ∙ h))
+        ] (subst (λ e. ResultMatches (env_resolve e place.ty) known.resolve_ty-cur_ty.result) he known.resolve_ty-cur_ty.ensures.value) in
+      let hslice : known.clone.result.slice.now ≡ place.projections.slice.now =
+        ap (λ p. p.slice.now) known.clone.ensures.value in
+      let hptr_lt : elim place.pointer [ Operand.Copy _ ↦ Unit | Operand.Constant _ bits ↦ bits < 2 ^ 64 | Operand.WideConstant _ _ ↦ Unit ] =
+        elim place.pointer as (λ op. place.pointer ≡ op → elim op [ Operand.Copy _ ↦ Unit | Operand.Constant _ bits ↦ bits < 2 ^ 64 | Operand.WideConstant _ _ ↦ Unit ]) [
+          | Operand.Copy _ ↦ λ _. tt
+          | Operand.Constant ty bits ↦ λ e. known.ranges.place-pointer-variants.Constant ty bits e
+          | Operand.WideConstant _ _ ↦ λ _. tt
+        ] refl in
+      (hh, ht, he,
+       subst (projs_word_ok s0.homes) (sym hslice) hprojs_ok,
+       ap (eval_projs_ty s0.types known.in_ok-cur_ty.field-0) hslice
+       ∙ sym (ap (λ o. elim o [ some c ↦ eval_projs_ty s0.types c place.projections.slice.now | none ↦ none ]) hc0),
+       added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns,
+       exec_conseq added
+         (λ _ _ (_, hpre_ptr, _). hpre_ptr)
+         (λ before after (hv, fr).
+           (ap (λ a. eval_projs_addr s0.homes s0.types before known.in_ok-cur_ty.field-0 a known.clone.result.slice.now) hv
+            ∙ ap (eval_projs_addr s0.homes s0.types before known.in_ok-cur_ty.field-0 (eval_word_op s0.homes before place.pointer)) hslice
+            ∙ sym (ap (λ o. elim o [ some c ↦ eval_projs_addr s0.homes s0.types before c (eval_word_op s0.homes before place.pointer) place.projections.slice.now | none ↦ eval_word_op s0.homes before place.pointer ]) hc0),
+            subst (λ x. x < 2 ^ 64) (sym hv) (eval_word_op_lt64 s0.homes before place.pointer hptr_ok hptr_lt),
+            λ rights (_, _, hprojs_pre).
+              subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.in_ok-cur_ty.field-0 ps rights before) (sym hslice)
+                (subst (λ o. elim o [ some c ↦ EvalProjsPre s0.b.frame s0.homes s0.types c place.projections.slice.now rights before | none ↦ Unit ]) hc0 hprojs_pre),
+            frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
+         run_ptr)
+
+  pub impl-FnCtx-eval_place-returns-in_err-map_err {𝓁} : impl-FnCtx-eval_place-returns-in_err-map_err-goal {𝓁}
+  impl-FnCtx-eval_place-returns-in_err-map_err known =
+      let s0 = known.args.self.old in
+      let (hh, ht, he, _, hty_inv, _, _, _, _, _, _, _, _, _, _) = known.loop-proj.invariant in
+      let (ht_l, hlay_spec) = known.layout.ensures.value in
+      let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Field known.in-Field.field-0 known.in-Field.field-1 ∷ known.borrow-next.new.slice.now =
+        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
+          (known.in-Some.is ∙ ap some known.in-Field.is) known.next.ensures.value.lower in
+      let hnone : types_layout s0.types known.loop-proj.cur_ty ≡ none =
+        elim (types_layout s0.types known.loop-proj.cur_ty) as (λ o. elim o [ some l ↦ known.layout.result ≡ Ok l | none ↦ known.layout.result ≡ Err tt ] → o ≡ none) [
+          | some _ ↦ λ h. absurd (map_err_not_ok_if_err h known.in_err-map_err.is known.map_err.ensures.value)
+          | none ↦ λ _. refl
+        ] (subst (λ t. elim (types_layout t known.loop-proj.cur_ty) [ some l ↦ known.layout.result ≡ Ok l | none ↦ known.layout.result ≡ Err tt ]) ht hlay_spec) in
+      let hpf : place_final_ty s0.env s0.types known.args.place.now ≡ none =
+        sym hty_inv
+        ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) hstep
+        ∙ ap (λ o. elim (elim o as (λ _. Option (ℕ × Concrete)) [ none ↦ none | some _ ↦ elim (types_view s0.types known.loop-proj.cur_ty) [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ] ]) [ some (_, fty) ↦ eval_projs_ty s0.types fty known.borrow-next.new.slice.now | none ↦ none ]) hnone in
+      let hend = known.end-self in
+      eval_place_err_ok s0 known.args.self.new known.args.place.now known.args.dst_reg known.in_err-map_err.field-0
+        (ap (λ s. s.homes) hend ∙ hh) (ap (λ s. s.types) hend ∙ ht_l ∙ ht) (ap (λ s. s.env) hend ∙ he) hpf
+
+  pub impl-FnCtx-eval_place-returns-in_err-foff {𝓁} : impl-FnCtx-eval_place-returns-in_err-foff-goal {𝓁}
+  impl-FnCtx-eval_place-returns-in_err-foff known =
+      let s0 = known.args.self.old in
+      let (hh, ht, he, _, hty_inv, _, _, _, _, _, _, _, _, _, _) = known.loop-proj.invariant in
+      let (ht_l, hlay_spec) = known.layout.ensures.value in
+      let ht_now : known.borrow-layout.new ≡ s0.types = ht_l ∙ ht in
+      let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Field known.in-Field.field-0 known.in-Field.field-1 ∷ known.borrow-next.new.slice.now =
+        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
+          (known.in-Some.is ∙ ap some known.in-Field.is) known.next.ensures.value.lower in
+      let hview_eq : known.view.result ≡ types_view s0.types known.loop-proj.cur_ty =
+        known.view.ensures.value ∙ ap (λ t. types_view t known.loop-proj.cur_ty) ht_now in
+      let hfnone : field_step s0.types known.loop-proj.cur_ty known.in-Field.field-0 known.in-Field.field-1 ≡ none =
+        let hand_none : known.and_then.result ≡ none =
+          ok_or_else_none_of_err known.in_err-foff.is known.ok_or_else-foff.ensures.value in
+        let hsh_none : elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ≡ none =
+          elim (types_shape s0.types known.loop-proj.cur_ty) as (λ o.
+              elim o [ some sh ↦ (r : RefValue Shape) × (known.try_shape.result ≡ some r) × (r.now ≡ sh) | none ↦ known.try_shape.result ≡ none ]
+              → elim o [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ≡ none) [
+            | some sh ↦ λ (r, htr, hrnow).
+                let hp = and_then_some htr known.and_then.ensures.value in
+                let heq : known.and_then.result ≡ shape_field r.now known.in-Field.field-0 known.in-Field.field-1 =
+                  hp.lower.self-returns ∙ hp.lower.field.ensures in
+                ap (λ s. shape_field s known.in-Field.field-0 known.in-Field.field-1) (sym hrnow) ∙ sym heq ∙ hand_none
+            | none ↦ λ _. refl
+          ] (subst (λ t. elim (types_shape t known.loop-proj.cur_ty) [ some sh ↦ (r : RefValue Shape) × (known.try_shape.result ≡ some r) × (r.now ≡ sh) | none ↦ known.try_shape.result ≡ none ]) ht_now known.try_shape.ensures.value) in
+        let hv_not_mu : elim (types_view s0.types known.loop-proj.cur_ty) [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ] ≡ none =
+          elim known.in_default.is [
+            | inl w ↦ ap (λ v. elim v [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ]) (sym hview_eq ∙ w.is) ∙ hsh_none
+            | inr (inl w) ↦ ap (λ v. elim v [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ]) (sym hview_eq ∙ w.is) ∙ hsh_none
+            | inr (inr (inl w)) ↦ ap (λ v. elim v [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ]) (sym hview_eq ∙ w.is) ∙ hsh_none
+            | inr (inr (inr w)) ↦ ap (λ v. elim v [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ]) (sym hview_eq ∙ w.is) ∙ hsh_none
+          ] in
+        elim (types_layout s0.types known.loop-proj.cur_ty) as (λ o. elim o [ none ↦ none | some _ ↦ elim (types_view s0.types known.loop-proj.cur_ty) [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ] ] ≡ none) [
+          | none ↦ refl
+          | some _ ↦ hv_not_mu
+        ] in
+      let hpf : place_final_ty s0.env s0.types known.args.place.now ≡ none =
+        sym hty_inv ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) hstep
+        ∙ ap (λ o. elim o [ some (_, fty) ↦ eval_projs_ty s0.types fty known.borrow-next.new.slice.now | none ↦ none ]) hfnone in
+      let hend = known.end-self in
+      eval_place_err_ok s0 known.args.self.new known.args.place.now known.args.dst_reg known.in_err-foff.field-0
+        (ap (λ s. s.homes) hend ∙ hh) (ap (λ s. s.types) hend ∙ ht_now) (ap (λ s. s.env) hend ∙ he) hpf
+
+  pub impl-FnCtx-eval_place-returns-in-Element {𝓁} : impl-FnCtx-eval_place-returns-in-Element-goal {𝓁}
+  impl-FnCtx-eval_place-returns-in-Element known =
+      let s0 = known.args.self.old in
+      let (hh, ht, he, _, hty_inv, _, _, _, _, _, _, _, _, _, _) = known.loop-proj.invariant in
+      let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Element known.in-Element.field-0 ∷ known.borrow-next.new.slice.now =
+        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
+          (known.in-Some.is ∙ ap some known.in-Element.is) known.next.ensures.value.lower in
+      let hview_eq : known.view-in-Element.result ≡ types_view s0.types known.loop-proj.cur_ty =
+        known.view-in-Element.ensures.value ∙ ap (λ t. types_view t known.loop-proj.cur_ty) ht in
+      let henone : elem_step s0.types known.loop-proj.cur_ty ≡ none =
+        elim known.in_default-view.is [
+          | inl w ↦ ap (λ v. elim (elim v as (λ _. Option Concrete) [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ]) [ none ↦ none | some e ↦ elim (types_layout s0.types e) [ none ↦ none | some l ↦ some (l.sz, e) ] ]) (sym hview_eq ∙ w.is)
+          | inr (inl w) ↦ ap (λ v. elim (elim v as (λ _. Option Concrete) [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ]) [ none ↦ none | some e ↦ elim (types_layout s0.types e) [ none ↦ none | some l ↦ some (l.sz, e) ] ]) (sym hview_eq ∙ w.is)
+          | inr (inr w) ↦ ap (λ v. elim (elim v as (λ _. Option Concrete) [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ]) [ none ↦ none | some e ↦ elim (types_layout s0.types e) [ none ↦ none | some l ↦ some (l.sz, e) ] ]) (sym hview_eq ∙ w.is)
+        ] in
+      let hpf : place_final_ty s0.env s0.types known.args.place.now ≡ none =
+        sym hty_inv ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) hstep
+        ∙ ap (λ o. elim o [ some (_, ety) ↦ eval_projs_ty s0.types ety known.borrow-next.new.slice.now | none ↦ none ]) henone in
+      let hend = known.end-self in
+      eval_place_err_ok s0 known.args.self.new known.args.place.now known.args.dst_reg known.from.result
+        (ap (λ s. s.homes) hend ∙ hh) (ap (λ s. s.types) hend ∙ ht) (ap (λ s. s.env) hend ∙ he) hpf
+
+  pub impl-FnCtx-eval_place-returns-in_err-map_err-2 {𝓁} : impl-FnCtx-eval_place-returns-in_err-map_err-2-goal {𝓁}
+  impl-FnCtx-eval_place-returns-in_err-map_err-2 known =
+      let s0 = known.args.self.old in
+      let (hh, ht, he, _, hty_inv, _, _, _, _, _, _, _, _, _, _) = known.loop-proj.invariant in
+      let (ht_l, hlay_spec) = known.layout-in-Element.ensures.value in
+      let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Element known.in-Element.field-0 ∷ known.borrow-next.new.slice.now =
+        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
+          (known.in-Some.is ∙ ap some known.in-Element.is) known.next.ensures.value.lower in
+      let hview_eq : known.view-in-Element.result ≡ types_view s0.types known.loop-proj.cur_ty =
+        known.view-in-Element.ensures.value ∙ ap (λ t. types_view t known.loop-proj.cur_ty) ht in
+      let hety : elim (types_view s0.types known.loop-proj.cur_ty) [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ] ≡ some known.after-match-view-in-Element-3.e =
+        elim known.after-match-view-in-Element-3.branch [
+          | inl w ↦ ap (λ v. elim v [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ]) (sym hview_eq ∙ w.in-Array.is) ∙ ap some (sym w.e-is)
+          | inr w ↦ ap (λ v. elim v [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ]) (sym hview_eq ∙ w.in-Simd.is) ∙ ap some (sym w.e-is)
+        ] in
+      let hnone : types_layout s0.types known.after-match-view-in-Element-3.e ≡ none =
+        elim (types_layout s0.types known.after-match-view-in-Element-3.e) as (λ o. elim o [ some l ↦ known.layout-in-Element.result ≡ Ok l | none ↦ known.layout-in-Element.result ≡ Err tt ] → o ≡ none) [
+          | some _ ↦ λ h. absurd (map_err_not_ok_if_err h known.in_err-map_err-2.is known.map_err-in-Element.ensures.value)
+          | none ↦ λ _. refl
+        ] (subst (λ t. elim (types_layout t known.after-match-view-in-Element-3.e) [ some l ↦ known.layout-in-Element.result ≡ Ok l | none ↦ known.layout-in-Element.result ≡ Err tt ]) ht hlay_spec) in
+      let henone : elem_step s0.types known.loop-proj.cur_ty ≡ none =
+        ap (λ o. elim o [ none ↦ none | some e ↦ elim (types_layout s0.types e) [ none ↦ none | some l ↦ some (l.sz, e) ] ]) hety
+        ∙ ap (λ o. elim o [ none ↦ none | some l ↦ some (l.sz, known.after-match-view-in-Element-3.e) ]) hnone in
+      let hpf : place_final_ty s0.env s0.types known.args.place.now ≡ none =
+        sym hty_inv ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) hstep
+        ∙ ap (λ o. elim o [ some (_, ety) ↦ eval_projs_ty s0.types ety known.borrow-next.new.slice.now | none ↦ none ]) henone in
+      let hend = known.end-self in
+      eval_place_err_ok s0 known.args.self.new known.args.place.now known.args.dst_reg known.in_err-map_err-2.field-0
+        (ap (λ s. s.homes) hend ∙ hh) (ap (λ s. s.types) hend ∙ ht_l ∙ ht) (ap (λ s. s.env) hend ∙ he) hpf
+
+  pub impl-FnCtx-eval_place-load_word-then-elem_sz-gt0-requires {𝓁} : impl-FnCtx-eval_place-load_word-then-elem_sz-gt0-requires-goal {𝓁}
+  impl-FnCtx-eval_place-load_word-then-elem_sz-gt0-requires known =
+      let (hh, _, _, hprojs_ok, _, _, _, _, _, _, _, _, _, hlns, _) = known.loop-proj.invariant in
+      let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Element known.in-Element.field-0 ∷ known.borrow-next.new.slice.now =
+        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
+          (known.in-Some.is ∙ ap some known.in-Element.is) known.next.ensures.value.lower in
+      let (hidx_ok, _) = subst (projs_word_ok known.args.self.old.homes) hstep hprojs_ok in
+      (omega, omega, subst (λ hs. WordOperandOk hs known.in-Element.field-0) (sym hh) hidx_ok, hlns)
+
+  pub impl-FnCtx-eval_place-returns-in_err-map_err-3 {𝓁} : impl-FnCtx-eval_place-returns-in_err-map_err-3-goal {𝓁}
+  impl-FnCtx-eval_place-returns-in_err-map_err-3 known =
+      let s0 = known.args.self.old in
+      let (hh, ht, he, _, hty_inv, _, _, _, _, _, _, _, _, _, _) = known.loop-proj.invariant in
+      let (ht_l, hlay_spec) = known.layout-in-Further.ensures.value in
+      let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Further known.in-Further.field-0 ∷ known.borrow-next.new.slice.now =
+        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
+          (known.in-Some.is ∙ ap some known.in-Further.is) known.next.ensures.value.lower in
+      let hnone : types_layout s0.types known.loop-proj.cur_ty ≡ none =
+        elim (types_layout s0.types known.loop-proj.cur_ty) as (λ o. elim o [ some l ↦ known.layout-in-Further.result ≡ Ok l | none ↦ known.layout-in-Further.result ≡ Err tt ] → o ≡ none) [
+          | some _ ↦ λ h. absurd (map_err_not_ok_if_err h known.in_err-map_err-3.is known.map_err-in-Further.ensures.value)
+          | none ↦ λ _. refl
+        ] (subst (λ t. elim (types_layout t known.loop-proj.cur_ty) [ some l ↦ known.layout-in-Further.result ≡ Ok l | none ↦ known.layout-in-Further.result ≡ Err tt ]) ht hlay_spec) in
+      let hpf : place_final_ty s0.env s0.types known.args.place.now ≡ none =
+        sym hty_inv ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) hstep
+        ∙ ap (λ o. elim o [ some _ ↦ eval_projs_ty s0.types known.loop-proj.cur_ty known.borrow-next.new.slice.now | none ↦ none ]) hnone in
+      let hend = known.end-self in
+      eval_place_err_ok s0 known.args.self.new known.args.place.now known.args.dst_reg known.in_err-map_err-3.field-0
+        (ap (λ s. s.homes) hend ∙ hh) (ap (λ s. s.types) hend ∙ ht_l ∙ ht) (ap (λ s. s.env) hend ∙ he) hpf
+
+  pub impl-FnCtx-eval_place-load_word-then-cur_sz-gt0-requires {𝓁} : impl-FnCtx-eval_place-load_word-then-cur_sz-gt0-requires-goal {𝓁}
+  impl-FnCtx-eval_place-load_word-then-cur_sz-gt0-requires known =
+      let (hh, _, _, hprojs_ok, _, _, _, _, _, _, _, _, _, hlns, _) = known.loop-proj.invariant in
+      let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Further known.in-Further.field-0 ∷ known.borrow-next.new.slice.now =
+        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
+          (known.in-Some.is ∙ ap some known.in-Further.is) known.next.ensures.value.lower in
+      let (hidx_ok, _) = subst (projs_word_ok known.args.self.old.homes) hstep hprojs_ok in
+      (omega, omega, subst (λ hs. WordOperandOk hs known.in-Further.field-0) (sym hh) hidx_ok, hlns)
+
+  pub impl-FnCtx-eval_place-loop-proj-preserved {𝓁} : impl-FnCtx-eval_place-loop-proj-preserved-goal {𝓁}
+  impl-FnCtx-eval_place-loop-proj-preserved known =
+      let (hdst, hdst11, hdst12, hdst15, hdst29, _, _) = known.requires in
+      let s0 = known.args.self.old in
+      let dst = known.args.dst_reg in
+      let place = known.args.place.now in
+      let (hh_p, ht_p, he_p, hprojs_p, hty_p, prev_ws, hw_p, hfr_p, hal_p, hlb_p, hpa_p, hfx_p, hsb_p, hlns_p, run_p) = known.loop-proj.invariant in
+      let hstep_gen : known.loop-proj.proj-iterator.slice.now ≡ known.in-Some.field-0 ∷ known.borrow-next.new.slice.now =
+        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
+          known.in-Some.is known.next.ensures.value.lower in
+      let hdst_ne11 : eqb dst 11 ≡ false = grind_qf only hdst11 in
+      let hdst_ne15 : eqb dst 15 ≡ false = grind_qf only hdst15 in
+      let hfp_ne_all : (eqb 29 dst || eqb 29 11 || eqb 29 12 || eqb 29 15) ≡ false = grind_qf only hdst29 in
+      elim known.match-proj.branch [
+        | inl wf ↦
+            let v = wf.in-Field.field-0 in let f = wf.in-Field.field-1 in
+            let foff = wf.after-match-view.value-field-0 in
+            let fty = wf.after-match-view.value-field-1 in
+            let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Field v f ∷ known.borrow-next.new.slice.now =
+              hstep_gen ∙ ap (λ p. p ∷ known.borrow-next.new.slice.now) wf.in-Field.is in
+            let (ht_l, hlay_spec) = wf.layout.ensures.value in
+            let ht_now : wf.borrow-layout.new ≡ s0.types = ht_l ∙ ht_p in
+            let hlay_some : types_layout s0.types known.loop-proj.cur_ty ≡ some wf.in_ok-map_err.field-0 =
+              elim (types_layout s0.types known.loop-proj.cur_ty) as (λ o. elim o [ some l ↦ wf.layout.result ≡ Ok l | none ↦ wf.layout.result ≡ Err tt ] → o ≡ some wf.in_ok-map_err.field-0) [
+                | some _ ↦ λ h. ap some (map_err_val_of_ok h wf.in_ok-map_err.is wf.map_err.ensures.value)
+                | none ↦ λ h. absurd (map_err_not_err_if_ok h wf.in_ok-map_err.is wf.map_err.ensures.value)
+              ] (subst (λ t. elim (types_layout t known.loop-proj.cur_ty) [ some l ↦ wf.layout.result ≡ Ok l | none ↦ wf.layout.result ≡ Err tt ]) ht_p hlay_spec) in
+            let hview_eq : wf.view.result ≡ types_view s0.types known.loop-proj.cur_ty =
+              wf.view.ensures.value ∙ ap (λ t. types_view t known.loop-proj.cur_ty) ht_now in
+            let hfstep : field_step s0.types known.loop-proj.cur_ty v f ≡ some (foff, fty) =
+              let hv_pair : elim (types_view s0.types known.loop-proj.cur_ty) [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ] ≡ some (foff, fty) =
+                elim wf.after-match-view.branch [
+                  | inl wmu ↦
+                      ap (λ vw. elim vw [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ]) (sym hview_eq ∙ wmu.in-MaybeUninit.is)
+                      ∙ ap (λ a. some (a, wmu.in-MaybeUninit.field-0)) (sym wmu.value-field-0-is)
+                      ∙ ap (λ b. some (foff, b)) (sym wmu.value-field-1-is)
+                  | inr wsh ↦
+                      let hand_some : wsh.and_then.result ≡ some wsh.in_ok-foff.field-0 =
+                        ok_or_else_some_of_ok wsh.in_ok-foff.is wsh.ok_or_else-foff.ensures.value in
+                      let hsf : elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ≡ some (foff, fty) =
+                        elim (types_shape s0.types known.loop-proj.cur_ty) as (λ o.
+                            elim o [ some sh ↦ (r : RefValue Shape) × (wsh.try_shape.result ≡ some r) × (r.now ≡ sh) | none ↦ wsh.try_shape.result ≡ none ]
+                            → elim o [ some sh ↦ shape_field sh v f | none ↦ none ] ≡ some (foff, fty)) [
+                          | some sh ↦ λ (r, htr, hrnow).
+                              let hp = and_then_some htr wsh.and_then.ensures.value in
+                              let heq : wsh.and_then.result ≡ shape_field r.now v f =
+                                hp.lower.self-returns ∙ hp.lower.field.ensures in
+                              let pr = wsh.in_ok-foff.field-0 in
+                              ap (λ s. shape_field s v f) (sym hrnow) ∙ sym heq ∙ hand_some
+                              ∙ ap some (ap (λ x. (x, pr.1)) (sym wsh.value-field-0-is) ∙ ap (λ y. (foff, y)) (sym wsh.value-field-1-is))
+                          | none ↦ λ htr.
+                              let hn = and_then_none htr wsh.and_then.ensures.value in
+                              absurd (none-ne-some wsh.in_ok-foff.field-0 (sym hn ∙ hand_some))
+                        ] (subst (λ t. elim (types_shape t known.loop-proj.cur_ty) [ some sh ↦ (r : RefValue Shape) × (wsh.try_shape.result ≡ some r) × (r.now ≡ sh) | none ↦ wsh.try_shape.result ≡ none ]) ht_now wsh.try_shape.ensures.value) in
+                      elim wsh.in_default.is [
+                        | inl wd ↦ ap (λ vw. elim vw [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ]) (sym hview_eq ∙ wd.is) ∙ hsf
+                        | inr (inl wd) ↦ ap (λ vw. elim vw [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ]) (sym hview_eq ∙ wd.is) ∙ hsf
+                        | inr (inr (inl wd)) ↦ ap (λ vw. elim vw [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ]) (sym hview_eq ∙ wd.is) ∙ hsf
+                        | inr (inr (inr wd)) ↦ ap (λ vw. elim vw [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ]) (sym hview_eq ∙ wd.is) ∙ hsf
+                      ]
+                ] in
+              ap (λ o. elim o [ none ↦ none | some _ ↦ elim (types_view s0.types known.loop-proj.cur_ty) [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ] ]) hlay_some ∙ hv_pair in
+            let hty_next : eval_projs_ty s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now ≡ place_final_ty s0.env s0.types place =
+              ap (λ t. eval_projs_ty s0.types t known.borrow-next.new.slice.now) wf.cur_ty-is
+              ∙ sym (ap (λ o. elim o [ some (_, ft) ↦ eval_projs_ty s0.types ft known.borrow-next.new.slice.now | none ↦ none ]) hfstep)
+              ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) (sym hstep) ∙ hty_p in
+            let hprojs_next : projs_word_ok s0.homes known.borrow-next.new.slice.now =
+              subst (projs_word_ok s0.homes) hstep hprojs_p in
+            let hb_f = ap (λ s. s.b) wf.self-is in
+            elim wf.if-foff-ne0.branch [
+              | inl wadd ↦
+                  let (ws_a, hw_a, hfr_a, hal_a, hlb_a, hpa_a, hfx_a, hsb_a, hlns_fn, run_a) = wadd.add_const.ensures.value in
+                  let hb_eq : known.match-proj.self.b ≡ wadd.borrow-add_const.new = hb_f ∙ wadd.self-b-is in
+                  let hw_all = ap (λ b. b.words) hb_eq ∙ hw_a ∙ ap (λ xs. xs ++ ws_a) hw_p ∙ app_assoc s0.b.words prev_ws ws_a in
+                  let run_next = exec_conseq (prev_ws ++ ws_a) (λ _ _ p. p)
+                    (λ before after (mid, (haddr_m, hlt_m, hpre_m, fr1), (_, hvx_a, fr2)).
+                      let hx_after : after.registers.x dst ≡ trunc 64 (mid.registers.x dst + foff) =
+                        hvx_a hdst (λ _. hlt_m)
+                        ∙ ap (λ x. trunc 64 (x + foff)) (grind_qf only (hdst, mod-eq_of_lt hlt_m)) in
+                      let haddr_after : eval_projs_addr s0.homes s0.types before known.match-proj.cur_ty (after.registers.x dst) known.borrow-next.new.slice.now ≡ eval_place_addr s0.homes s0.env s0.types before place =
+                        ap (λ t. eval_projs_addr s0.homes s0.types before t (after.registers.x dst) known.borrow-next.new.slice.now) wf.cur_ty-is
+                        ∙ ap (λ a. eval_projs_addr s0.homes s0.types before fty a known.borrow-next.new.slice.now) hx_after
+                        ∙ sym (ap (λ o. elim o [ some (fo, ft) ↦ eval_projs_addr s0.homes s0.types before ft (trunc 64 (mid.registers.x dst + fo)) known.borrow-next.new.slice.now | none ↦ mid.registers.x dst ]) hfstep)
+                        ∙ ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (mid.registers.x dst)) (sym hstep)
+                        ∙ haddr_m in
+                      let hpre_next : (rights : Rights) → EvalPlacePre s0.b.frame s0.homes s0.env s0.types place rights before → EvalProjsPre s0.b.frame s0.homes s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now rights before =
+                        λ r hp.
+                          subst (λ t. EvalProjsPre s0.b.frame s0.homes s0.types t known.borrow-next.new.slice.now r before) (sym wf.cur_ty-is)
+                            (subst (λ o. elim o [ some (_, ft) ↦ EvalProjsPre s0.b.frame s0.homes s0.types ft known.borrow-next.new.slice.now r before | none ↦ Unit ]) hfstep
+                              (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r before) hstep (hpre_m r hp))) in
+                      let fr2' = frame_weaken (λ i h. grind_qf only h) (λ _. grind_qf only hdst) (λ h. h) (λ h. h) fr2 in
+                      (haddr_after, subst (λ x. x < 2 ^ 64) (sym hx_after) (mod-lt _ (two-pow-pos 64)), hpre_next, frame_trans fr1 fr2'))
+                    (exec_seq prev_ws ws_a run_p (λ _ _ _ _ _. tt) run_a) in
+                  (ap (λ s. s.homes) wf.self-is ∙ hh_p, ap (λ s. s.types) wf.self-is ∙ ht_now, ap (λ s. s.env) wf.self-is ∙ he_p,
+                   hprojs_next, hty_next, prev_ws ++ ws_a, hw_all,
+                   ap (λ b. b.frame) hb_eq ∙ hfr_a ∙ hfr_p,
+                   ap (λ b. b.after_label) hb_eq ∙ hal_a ∙ hal_p,
+                   ap (λ b. b.labels) hb_eq ∙ hlb_a ∙ hlb_p,
+                   ap (λ b. b.patches) hb_eq ∙ hpa_a ∙ hpa_p,
+                   ap (λ b. b.fixups) hb_eq ∙ hfx_a ∙ hfx_p,
+                   ap (λ b. b.short_branches) hb_eq ∙ hsb_a ∙ hsb_p,
+                   subst LastNotStore (sym hb_eq) (hlns_fn hlns_p), run_next)
+              | inr wz ↦
+                  let hb_eq : known.match-proj.self.b ≡ known.loop-proj.self.b = hb_f ∙ wz.self-b-is in
+                  let run_next = exec_conseq prev_ws (λ _ _ p. p)
+                    (λ before after (haddr_m, hlt_m, hpre_m, fr1).
+                      let htr0 : after.registers.x dst ≡ trunc 64 (after.registers.x dst + foff) =
+                        sym (mod-eq_of_lt hlt_m) ∙ ap (trunc 64) (omega only wz.if-foff-ne0.is) in
+                      let haddr_after : eval_projs_addr s0.homes s0.types before known.match-proj.cur_ty (after.registers.x dst) known.borrow-next.new.slice.now ≡ eval_place_addr s0.homes s0.env s0.types before place =
+                        ap (λ t. eval_projs_addr s0.homes s0.types before t (after.registers.x dst) known.borrow-next.new.slice.now) wf.cur_ty-is
+                        ∙ ap (λ a. eval_projs_addr s0.homes s0.types before fty a known.borrow-next.new.slice.now) htr0
+                        ∙ sym (ap (λ o. elim o [ some (fo, ft) ↦ eval_projs_addr s0.homes s0.types before ft (trunc 64 (after.registers.x dst + fo)) known.borrow-next.new.slice.now | none ↦ after.registers.x dst ]) hfstep)
+                        ∙ ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (after.registers.x dst)) (sym hstep)
+                        ∙ haddr_m in
+                      let hpre_next : (rights : Rights) → EvalPlacePre s0.b.frame s0.homes s0.env s0.types place rights before → EvalProjsPre s0.b.frame s0.homes s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now rights before =
+                        λ r hp.
+                          subst (λ t. EvalProjsPre s0.b.frame s0.homes s0.types t known.borrow-next.new.slice.now r before) (sym wf.cur_ty-is)
+                            (subst (λ o. elim o [ some (_, ft) ↦ EvalProjsPre s0.b.frame s0.homes s0.types ft known.borrow-next.new.slice.now r before | none ↦ Unit ]) hfstep
+                              (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r before) hstep (hpre_m r hp))) in
+                      (haddr_after, hlt_m, hpre_next, fr1))
+                    run_p in
+                  (ap (λ s. s.homes) wf.self-is ∙ hh_p, ap (λ s. s.types) wf.self-is ∙ ht_now, ap (λ s. s.env) wf.self-is ∙ he_p,
+                   hprojs_next, hty_next, prev_ws, ap (λ b. b.words) hb_eq ∙ hw_p,
+                   ap (λ b. b.frame) hb_eq ∙ hfr_p, ap (λ b. b.after_label) hb_eq ∙ hal_p,
+                   ap (λ b. b.labels) hb_eq ∙ hlb_p, ap (λ b. b.patches) hb_eq ∙ hpa_p,
+                   ap (λ b. b.fixups) hb_eq ∙ hfx_p, ap (λ b. b.short_branches) hb_eq ∙ hsb_p,
+                   subst LastNotStore (sym hb_eq) hlns_p, run_next)
+            ]
+        | inr (inl we) ↦
+            let idx = we.in-Element.field-0 in
+            let ety = we.after-match-view-in-Element-3.e in
+            let esz = we.size-elem_sz.result in
+            let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Element idx ∷ known.borrow-next.new.slice.now =
+              hstep_gen ∙ ap (λ p. p ∷ known.borrow-next.new.slice.now) we.in-Element.is in
+            let (_, hprojs_next) = subst (projs_word_ok s0.homes) hstep hprojs_p in
+            let (ht_l, hlay_spec) = we.layout-in-Element.ensures.value in
+            let ht_now : we.borrow-layout-in-Element.new ≡ s0.types = ht_l ∙ ht_p in
+            let hview_eq : we.view-in-Element.result ≡ types_view s0.types known.loop-proj.cur_ty =
+              we.view-in-Element.ensures.value ∙ ap (λ t. types_view t known.loop-proj.cur_ty) ht_p in
+            let hety_opt : elim (types_view s0.types known.loop-proj.cur_ty) [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ] ≡ some ety =
+              elim we.after-match-view-in-Element-3.branch [
+                | inl wa ↦ ap (λ vw. elim vw [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ]) (sym hview_eq ∙ wa.in-Array.is) ∙ ap some (sym wa.e-is)
+                | inr ws ↦ ap (λ vw. elim vw [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ]) (sym hview_eq ∙ ws.in-Simd.is) ∙ ap some (sym ws.e-is)
+              ] in
+            let hlay_some : types_layout s0.types ety ≡ some we.in_ok-map_err-2.field-0 =
+              elim (types_layout s0.types ety) as (λ o. elim o [ some l ↦ we.layout-in-Element.result ≡ Ok l | none ↦ we.layout-in-Element.result ≡ Err tt ] → o ≡ some we.in_ok-map_err-2.field-0) [
+                | some _ ↦ λ h. ap some (map_err_val_of_ok h we.in_ok-map_err-2.is we.map_err-in-Element.ensures.value)
+                | none ↦ λ h. absurd (map_err_not_err_if_ok h we.in_ok-map_err-2.is we.map_err-in-Element.ensures.value)
+              ] (subst (λ t. elim (types_layout t ety) [ some l ↦ we.layout-in-Element.result ≡ Ok l | none ↦ we.layout-in-Element.result ≡ Err tt ]) ht_p hlay_spec) in
+            let hestep : elem_step s0.types known.loop-proj.cur_ty ≡ some (esz, ety) =
+              ap (λ o. elim o [ none ↦ none | some e ↦ elim (types_layout s0.types e) [ none ↦ none | some l ↦ some (l.sz, e) ] ]) hety_opt
+              ∙ ap (λ o. elim o [ none ↦ none | some l ↦ some (l.sz, ety) ]) hlay_some
+              ∙ ap (λ x. some (x, ety)) (sym we.size-elem_sz.ensures.value) in
+            let hty_next : eval_projs_ty s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now ≡ place_final_ty s0.env s0.types place =
+              ap (λ t. eval_projs_ty s0.types t known.borrow-next.new.slice.now) we.cur_ty-is
+              ∙ sym (ap (λ o. elim o [ some (_, e) ↦ eval_projs_ty s0.types e known.borrow-next.new.slice.now | none ↦ none ]) hestep)
+              ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) (sym hstep) ∙ hty_p in
+            elim we.if-elem_sz-gt0.branch [
+              | inl wgt ↦
+                  let (hh_l, ht_lw, he_l, ws_l, hw_l, hfr_l, hal_l, hlb_l, hpa_l, hfx_l, hsb_l, _, run_l) = wgt.load_word-then-elem_sz-gt0.ensures.value in
+                  let (ws_i, hw_i, hfr_i, hal_i, hlb_i, hpa_i, hfx_i, hsb_i, hlns_i, run_i) = wgt.add_index.ensures.value in
+                  let hs_eq : known.match-proj.self ≡ record { types = wgt.borrow-load_word-then-elem_sz-gt0.new.types; env = wgt.borrow-load_word-then-elem_sz-gt0.new.env; homes = wgt.borrow-load_word-then-elem_sz-gt0.new.homes; b = wgt.borrow-add_index.new } = we.self-is ∙ wgt.self-is in
+                  let hb_eq : known.match-proj.self.b ≡ wgt.borrow-add_index.new = ap (λ s. s.b) hs_eq in
+                  let hw_all = ap (λ b. b.words) hb_eq ∙ hw_i ∙ ap (λ xs. xs ++ ws_i) (hw_l ∙ ap (λ xs. xs ++ ws_l) hw_p ∙ app_assoc s0.b.words prev_ws ws_l) ∙ app_assoc s0.b.words (prev_ws ++ ws_l) ws_i ∙ ap (λ ys. s0.b.words ++ ys) (app_assoc prev_ws ws_l ws_i) in
+                  let run_li = exec_seq ws_l ws_i run_l (λ _ _ _ _ _. tt) run_i in
+                  let run_next = exec_conseq (prev_ws ++ (ws_l ++ ws_i)) (λ _ _ p. p)
+                    (λ before after (m1, (haddr_m, hlt_m, hpre_m, fr1), (m2, (hv_idx, fr2), (hv_ai, fr3))).
+                      let hdst_m2 : m2.registers.x dst ≡ m1.registers.x dst = fr2.other_x dst (grind_qf only (hdst11, hdst15)) in
+                      let hidx_val : m2.registers.x 11 ≡ eval_word_op s0.homes before idx =
+                        hv_idx ∙ ap (λ hs. eval_word_op hs m1 idx) hh_p ∙ frame_eval_word_op idx hfp_ne_all fr1 in
+                      let hx_after : after.registers.x dst ≡ trunc 64 (m1.registers.x dst + eval_word_op s0.homes before idx * esz) =
+                        hv_ai ∙ ap (λ a. trunc 64 (a + m2.registers.x 11 * esz)) hdst_m2
+                        ∙ ap (λ idxv. trunc 64 (m1.registers.x dst + idxv * esz)) hidx_val in
+                      let haddr_after : eval_projs_addr s0.homes s0.types before known.match-proj.cur_ty (after.registers.x dst) known.borrow-next.new.slice.now ≡ eval_place_addr s0.homes s0.env s0.types before place =
+                        ap (λ t. eval_projs_addr s0.homes s0.types before t (after.registers.x dst) known.borrow-next.new.slice.now) we.cur_ty-is
+                        ∙ ap (λ a. eval_projs_addr s0.homes s0.types before ety a known.borrow-next.new.slice.now) hx_after
+                        ∙ sym (ap (λ o. elim o [ some (sz', e') ↦ eval_projs_addr s0.homes s0.types before e' (trunc 64 (m1.registers.x dst + eval_word_op s0.homes before idx * sz')) known.borrow-next.new.slice.now | none ↦ m1.registers.x dst ]) hestep)
+                        ∙ ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (m1.registers.x dst)) (sym hstep)
+                        ∙ haddr_m in
+                      let hpre_next : (rights : Rights) → EvalPlacePre s0.b.frame s0.homes s0.env s0.types place rights before → EvalProjsPre s0.b.frame s0.homes s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now rights before =
+                        λ r hp.
+                          let (_, hrest_pre) = subst (λ o. elim o [ some (sz', e') ↦ (0 < sz' → LoadWordPre s0.b.frame s0.homes idx r before) × EvalProjsPre s0.b.frame s0.homes s0.types e' known.borrow-next.new.slice.now r before | none ↦ Unit ]) hestep
+                            (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r before) hstep (hpre_m r hp)) in
+                          subst (λ t. EvalProjsPre s0.b.frame s0.homes s0.types t known.borrow-next.new.slice.now r before) (sym we.cur_ty-is) hrest_pre in
+                      let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+                      let fr3' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr3 in
+                      (haddr_after, subst (λ x. x < 2 ^ 64) (sym hx_after) (mod-lt _ (two-pow-pos 64)), hpre_next, frame_trans fr1 (frame_trans fr2' fr3')))
+                    (exec_seq prev_ws (ws_l ++ ws_i) run_p
+                      (λ r b m1 hp (_, _, hpre_m, fr1).
+                        let (hidx_pre_fn, _) = subst (λ o. elim o [ some (sz', e') ↦ (0 < sz' → LoadWordPre s0.b.frame s0.homes idx r b) × EvalProjsPre s0.b.frame s0.homes s0.types e' known.borrow-next.new.slice.now r b | none ↦ Unit ]) hestep
+                          (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r b) hstep (hpre_m r hp)) in
+                        subst (λ f. LoadWordPre f known.loop-proj.self.homes idx r m1) (sym hfr_p)
+                          (subst (λ hs. LoadWordPre s0.b.frame hs idx r m1) (sym hh_p)
+                            (frame_load_word_pre idx hfp_ne_all fr1 (hidx_pre_fn wgt.if-elem_sz-gt0.is))))
+                      run_li) in
+                  (ap (λ s. s.homes) hs_eq ∙ hh_l ∙ hh_p, ap (λ s. s.types) hs_eq ∙ ht_lw ∙ ht_now, ap (λ s. s.env) hs_eq ∙ he_l ∙ he_p,
+                   hprojs_next, hty_next, prev_ws ++ (ws_l ++ ws_i), hw_all,
+                   ap (λ b. b.frame) hb_eq ∙ hfr_i ∙ hfr_l ∙ hfr_p,
+                   ap (λ b. b.after_label) hb_eq ∙ hal_i ∙ hal_l ∙ hal_p,
+                   ap (λ b. b.labels) hb_eq ∙ hlb_i ∙ hlb_l ∙ hlb_p,
+                   ap (λ b. b.patches) hb_eq ∙ hpa_i ∙ hpa_l ∙ hpa_p,
+                   ap (λ b. b.fixups) hb_eq ∙ hfx_i ∙ hfx_l ∙ hfx_p,
+                   ap (λ b. b.short_branches) hb_eq ∙ hsb_i ∙ hsb_l ∙ hsb_p,
+                   subst LastNotStore (sym hb_eq) hlns_i, run_next)
+              | inr wz ↦
+                  let hs_eq = we.self-is ∙ wz.self-is in
+                  let hb_eq : known.match-proj.self.b ≡ known.loop-proj.self.b = ap (λ s. s.b) hs_eq in
+                  let hesz0 : esz ≡ 0 = omega only wz.if-elem_sz-gt0.is in
+                  let run_next = exec_conseq prev_ws (λ _ _ p. p)
+                    (λ before after (haddr_m, hlt_m, hpre_m, fr1).
+                      let htr0 : after.registers.x dst ≡ trunc 64 (after.registers.x dst + eval_word_op s0.homes before idx * esz) =
+                        sym (mod-eq_of_lt hlt_m) ∙ ap (trunc 64) (grind_qf only hesz0) in
+                      let haddr_after : eval_projs_addr s0.homes s0.types before known.match-proj.cur_ty (after.registers.x dst) known.borrow-next.new.slice.now ≡ eval_place_addr s0.homes s0.env s0.types before place =
+                        ap (λ t. eval_projs_addr s0.homes s0.types before t (after.registers.x dst) known.borrow-next.new.slice.now) we.cur_ty-is
+                        ∙ ap (λ a. eval_projs_addr s0.homes s0.types before ety a known.borrow-next.new.slice.now) htr0
+                        ∙ sym (ap (λ o. elim o [ some (sz', e') ↦ eval_projs_addr s0.homes s0.types before e' (trunc 64 (after.registers.x dst + eval_word_op s0.homes before idx * sz')) known.borrow-next.new.slice.now | none ↦ after.registers.x dst ]) hestep)
+                        ∙ ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (after.registers.x dst)) (sym hstep)
+                        ∙ haddr_m in
+                      let hpre_next : (rights : Rights) → EvalPlacePre s0.b.frame s0.homes s0.env s0.types place rights before → EvalProjsPre s0.b.frame s0.homes s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now rights before =
+                        λ r hp.
+                          let (_, hrest_pre) = subst (λ o. elim o [ some (sz', e') ↦ (0 < sz' → LoadWordPre s0.b.frame s0.homes idx r before) × EvalProjsPre s0.b.frame s0.homes s0.types e' known.borrow-next.new.slice.now r before | none ↦ Unit ]) hestep
+                            (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r before) hstep (hpre_m r hp)) in
+                          subst (λ t. EvalProjsPre s0.b.frame s0.homes s0.types t known.borrow-next.new.slice.now r before) (sym we.cur_ty-is) hrest_pre in
+                      (haddr_after, hlt_m, hpre_next, fr1))
+                    run_p in
+                  (ap (λ s. s.homes) hs_eq ∙ hh_p, ap (λ s. s.types) hs_eq ∙ ht_now, ap (λ s. s.env) hs_eq ∙ he_p,
+                   hprojs_next, hty_next, prev_ws, ap (λ b. b.words) hb_eq ∙ hw_p,
+                   ap (λ b. b.frame) hb_eq ∙ hfr_p, ap (λ b. b.after_label) hb_eq ∙ hal_p,
+                   ap (λ b. b.labels) hb_eq ∙ hlb_p, ap (λ b. b.patches) hb_eq ∙ hpa_p,
+                   ap (λ b. b.fixups) hb_eq ∙ hfx_p, ap (λ b. b.short_branches) hb_eq ∙ hsb_p,
+                   subst LastNotStore (sym hb_eq) hlns_p, run_next)
+            ]
+        | inr (inr (inl wfu)) ↦
+            let idx = wfu.in-Further.field-0 in
+            let csz = wfu.size-cur_sz.result in
+            let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Further idx ∷ known.borrow-next.new.slice.now =
+              hstep_gen ∙ ap (λ p. p ∷ known.borrow-next.new.slice.now) wfu.in-Further.is in
+            let (_, hprojs_next) = subst (projs_word_ok s0.homes) hstep hprojs_p in
+            let (ht_l, hlay_spec) = wfu.layout-in-Further.ensures.value in
+            let ht_now : wfu.borrow-layout-in-Further.new ≡ s0.types = ht_l ∙ ht_p in
+            let hlay_some : types_layout s0.types known.loop-proj.cur_ty ≡ some wfu.in_ok-map_err-3.field-0 =
+              elim (types_layout s0.types known.loop-proj.cur_ty) as (λ o. elim o [ some l ↦ wfu.layout-in-Further.result ≡ Ok l | none ↦ wfu.layout-in-Further.result ≡ Err tt ] → o ≡ some wfu.in_ok-map_err-3.field-0) [
+                | some _ ↦ λ h. ap some (map_err_val_of_ok h wfu.in_ok-map_err-3.is wfu.map_err-in-Further.ensures.value)
+                | none ↦ λ h. absurd (map_err_not_err_if_ok h wfu.in_ok-map_err-3.is wfu.map_err-in-Further.ensures.value)
+              ] (subst (λ t. elim (types_layout t known.loop-proj.cur_ty) [ some l ↦ wfu.layout-in-Further.result ≡ Ok l | none ↦ wfu.layout-in-Further.result ≡ Err tt ]) ht_p hlay_spec) in
+            let hty_next : eval_projs_ty s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now ≡ place_final_ty s0.env s0.types place =
+              ap (λ t. eval_projs_ty s0.types t known.borrow-next.new.slice.now) wfu.cur_ty-is
+              ∙ sym (ap (λ o. elim o [ some _ ↦ eval_projs_ty s0.types known.loop-proj.cur_ty known.borrow-next.new.slice.now | none ↦ none ]) hlay_some)
+              ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) (sym hstep) ∙ hty_p in
+            elim wfu.if-cur_sz-gt0.branch [
+              | inl wgt ↦
+                  let (hh_l, ht_lw, he_l, ws_l, hw_l, hfr_l, hal_l, hlb_l, hpa_l, hfx_l, hsb_l, _, run_l) = wgt.load_word-then-cur_sz-gt0.ensures.value in
+                  let (ws_i, hw_i, hfr_i, hal_i, hlb_i, hpa_i, hfx_i, hsb_i, hlns_i, run_i) = wgt.add_index-then-cur_sz-gt0.ensures.value in
+                  let hs_eq = wfu.self-is ∙ wgt.self-is in
+                  let hb_eq : known.match-proj.self.b ≡ wgt.borrow-add_index-then-cur_sz-gt0.new = ap (λ s. s.b) hs_eq in
+                  let hw_all = ap (λ b. b.words) hb_eq ∙ hw_i ∙ ap (λ xs. xs ++ ws_i) (hw_l ∙ ap (λ xs. xs ++ ws_l) hw_p ∙ app_assoc s0.b.words prev_ws ws_l) ∙ app_assoc s0.b.words (prev_ws ++ ws_l) ws_i ∙ ap (λ ys. s0.b.words ++ ys) (app_assoc prev_ws ws_l ws_i) in
+                  let run_li = exec_seq ws_l ws_i run_l (λ _ _ _ _ _. tt) run_i in
+                  let run_next = exec_conseq (prev_ws ++ (ws_l ++ ws_i)) (λ _ _ p. p)
+                    (λ before after (m1, (haddr_m, hlt_m, hpre_m, fr1), (m2, (hv_idx, fr2), (hv_ai, fr3))).
+                      let hdst_m2 : m2.registers.x dst ≡ m1.registers.x dst = fr2.other_x dst (grind_qf only (hdst11, hdst15)) in
+                      let hidx_val : m2.registers.x 11 ≡ eval_word_op s0.homes before idx =
+                        hv_idx ∙ ap (λ hs. eval_word_op hs m1 idx) hh_p ∙ frame_eval_word_op idx hfp_ne_all fr1 in
+                      let hx_after : after.registers.x dst ≡ trunc 64 (m1.registers.x dst + eval_word_op s0.homes before idx * wfu.in_ok-map_err-3.field-0.sz) =
+                        hv_ai ∙ ap (λ a. trunc 64 (a + m2.registers.x 11 * csz)) hdst_m2
+                        ∙ ap (λ idxv. trunc 64 (m1.registers.x dst + idxv * csz)) hidx_val
+                        ∙ ap (λ sz'. trunc 64 (m1.registers.x dst + eval_word_op s0.homes before idx * sz')) wfu.size-cur_sz.ensures.value in
+                      let haddr_after : eval_projs_addr s0.homes s0.types before known.match-proj.cur_ty (after.registers.x dst) known.borrow-next.new.slice.now ≡ eval_place_addr s0.homes s0.env s0.types before place =
+                        ap (λ t. eval_projs_addr s0.homes s0.types before t (after.registers.x dst) known.borrow-next.new.slice.now) wfu.cur_ty-is
+                        ∙ ap (λ a. eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty a known.borrow-next.new.slice.now) hx_after
+                        ∙ sym (ap (λ o. elim o [ some l ↦ eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (trunc 64 (m1.registers.x dst + eval_word_op s0.homes before idx * l.sz)) known.borrow-next.new.slice.now | none ↦ m1.registers.x dst ]) hlay_some)
+                        ∙ ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (m1.registers.x dst)) (sym hstep)
+                        ∙ haddr_m in
+                      let hpre_next : (rights : Rights) → EvalPlacePre s0.b.frame s0.homes s0.env s0.types place rights before → EvalProjsPre s0.b.frame s0.homes s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now rights before =
+                        λ r hp.
+                          let (_, hrest_pre) = subst (λ o. elim o [ some l ↦ (0 < l.sz → LoadWordPre s0.b.frame s0.homes idx r before) × EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty known.borrow-next.new.slice.now r before | none ↦ Unit ]) hlay_some
+                            (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r before) hstep (hpre_m r hp)) in
+                          subst (λ t. EvalProjsPre s0.b.frame s0.homes s0.types t known.borrow-next.new.slice.now r before) (sym wfu.cur_ty-is) hrest_pre in
+                      let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+                      let fr3' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr3 in
+                      (haddr_after, subst (λ x. x < 2 ^ 64) (sym hx_after) (mod-lt _ (two-pow-pos 64)), hpre_next, frame_trans fr1 (frame_trans fr2' fr3')))
+                    (exec_seq prev_ws (ws_l ++ ws_i) run_p
+                      (λ r b m1 hp (_, _, hpre_m, fr1).
+                        let (hidx_pre_fn, _) = subst (λ o. elim o [ some l ↦ (0 < l.sz → LoadWordPre s0.b.frame s0.homes idx r b) × EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty known.borrow-next.new.slice.now r b | none ↦ Unit ]) hlay_some
+                          (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r b) hstep (hpre_m r hp)) in
+                        subst (λ f. LoadWordPre f known.loop-proj.self.homes idx r m1) (sym hfr_p)
+                          (subst (λ hs. LoadWordPre s0.b.frame hs idx r m1) (sym hh_p)
+                            (frame_load_word_pre idx hfp_ne_all fr1 (hidx_pre_fn (omega only (wgt.if-cur_sz-gt0.is, wfu.size-cur_sz.ensures.value))))))
+                      run_li) in
+                  (ap (λ s. s.homes) hs_eq ∙ hh_l ∙ hh_p, ap (λ s. s.types) hs_eq ∙ ht_lw ∙ ht_now, ap (λ s. s.env) hs_eq ∙ he_l ∙ he_p,
+                   hprojs_next, hty_next, prev_ws ++ (ws_l ++ ws_i), hw_all,
+                   ap (λ b. b.frame) hb_eq ∙ hfr_i ∙ hfr_l ∙ hfr_p,
+                   ap (λ b. b.after_label) hb_eq ∙ hal_i ∙ hal_l ∙ hal_p,
+                   ap (λ b. b.labels) hb_eq ∙ hlb_i ∙ hlb_l ∙ hlb_p,
+                   ap (λ b. b.patches) hb_eq ∙ hpa_i ∙ hpa_l ∙ hpa_p,
+                   ap (λ b. b.fixups) hb_eq ∙ hfx_i ∙ hfx_l ∙ hfx_p,
+                   ap (λ b. b.short_branches) hb_eq ∙ hsb_i ∙ hsb_l ∙ hsb_p,
+                   subst LastNotStore (sym hb_eq) hlns_i, run_next)
+              | inr wz ↦
+                  let hs_eq = wfu.self-is ∙ wz.self-is in
+                  let hb_eq : known.match-proj.self.b ≡ known.loop-proj.self.b = ap (λ s. s.b) hs_eq in
+                  let hcsz0 : wfu.in_ok-map_err-3.field-0.sz ≡ 0 = omega only (wz.if-cur_sz-gt0.is, wfu.size-cur_sz.ensures.value) in
+                  let run_next = exec_conseq prev_ws (λ _ _ p. p)
+                    (λ before after (haddr_m, hlt_m, hpre_m, fr1).
+                      let htr0 : after.registers.x dst ≡ trunc 64 (after.registers.x dst + eval_word_op s0.homes before idx * wfu.in_ok-map_err-3.field-0.sz) =
+                        sym (mod-eq_of_lt hlt_m) ∙ ap (trunc 64) (grind_qf only hcsz0) in
+                      let haddr_after : eval_projs_addr s0.homes s0.types before known.match-proj.cur_ty (after.registers.x dst) known.borrow-next.new.slice.now ≡ eval_place_addr s0.homes s0.env s0.types before place =
+                        ap (λ t. eval_projs_addr s0.homes s0.types before t (after.registers.x dst) known.borrow-next.new.slice.now) wfu.cur_ty-is
+                        ∙ ap (λ a. eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty a known.borrow-next.new.slice.now) htr0
+                        ∙ sym (ap (λ o. elim o [ some l ↦ eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (trunc 64 (after.registers.x dst + eval_word_op s0.homes before idx * l.sz)) known.borrow-next.new.slice.now | none ↦ after.registers.x dst ]) hlay_some)
+                        ∙ ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (after.registers.x dst)) (sym hstep)
+                        ∙ haddr_m in
+                      let hpre_next : (rights : Rights) → EvalPlacePre s0.b.frame s0.homes s0.env s0.types place rights before → EvalProjsPre s0.b.frame s0.homes s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now rights before =
+                        λ r hp.
+                          let (_, hrest_pre) = subst (λ o. elim o [ some l ↦ (0 < l.sz → LoadWordPre s0.b.frame s0.homes idx r before) × EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty known.borrow-next.new.slice.now r before | none ↦ Unit ]) hlay_some
+                            (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r before) hstep (hpre_m r hp)) in
+                          subst (λ t. EvalProjsPre s0.b.frame s0.homes s0.types t known.borrow-next.new.slice.now r before) (sym wfu.cur_ty-is) hrest_pre in
+                      (haddr_after, hlt_m, hpre_next, fr1))
+                    run_p in
+                  (ap (λ s. s.homes) hs_eq ∙ hh_p, ap (λ s. s.types) hs_eq ∙ ht_now, ap (λ s. s.env) hs_eq ∙ he_p,
+                   hprojs_next, hty_next, prev_ws, ap (λ b. b.words) hb_eq ∙ hw_p,
+                   ap (λ b. b.frame) hb_eq ∙ hfr_p, ap (λ b. b.after_label) hb_eq ∙ hal_p,
+                   ap (λ b. b.labels) hb_eq ∙ hlb_p, ap (λ b. b.patches) hb_eq ∙ hpa_p,
+                   ap (λ b. b.fixups) hb_eq ∙ hfx_p, ap (λ b. b.short_branches) hb_eq ∙ hsb_p,
+                   subst LastNotStore (sym hb_eq) hlns_p, run_next)
+            ]
+        | inr (inr (inr wu)) ↦
+            let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Unaligned ∷ known.borrow-next.new.slice.now =
+              hstep_gen ∙ ap (λ p. p ∷ known.borrow-next.new.slice.now) wu.in-Unaligned.is in
+            let hb_eq : known.match-proj.self.b ≡ known.loop-proj.self.b = ap (λ s. s.b) wu.self-is in
+            (ap (λ s. s.homes) wu.self-is ∙ hh_p, ap (λ s. s.types) wu.self-is ∙ ht_p, ap (λ s. s.env) wu.self-is ∙ he_p,
+             subst (projs_word_ok s0.homes) hstep hprojs_p,
+             ap (λ t. eval_projs_ty s0.types t known.borrow-next.new.slice.now) wu.cur_ty-is
+             ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) (sym hstep) ∙ hty_p,
+             prev_ws, ap (λ b. b.words) hb_eq ∙ hw_p,
+             ap (λ b. b.frame) hb_eq ∙ hfr_p, ap (λ b. b.after_label) hb_eq ∙ hal_p,
+             ap (λ b. b.labels) hb_eq ∙ hlb_p, ap (λ b. b.patches) hb_eq ∙ hpa_p,
+             ap (λ b. b.fixups) hb_eq ∙ hfx_p, ap (λ b. b.short_branches) hb_eq ∙ hsb_p,
+             subst LastNotStore (sym hb_eq) hlns_p,
+             exec_conseq prev_ws (λ _ _ p. p)
+               (λ before after (haddr_m, hlt_m, hpre_m, fr1).
+                 (ap (λ t. eval_projs_addr s0.homes s0.types before t (after.registers.x dst) known.borrow-next.new.slice.now) wu.cur_ty-is
+                  ∙ ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (after.registers.x dst)) (sym hstep) ∙ haddr_m,
+                  hlt_m,
+                  λ r hp. subst (λ t. EvalProjsPre s0.b.frame s0.homes s0.types t known.borrow-next.new.slice.now r before) (sym wu.cur_ty-is)
+                    (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r before) hstep (hpre_m r hp)),
+                  fr1))
+               run_p)
+      ]
+
+  pub impl-FnCtx-eval_place-returns {𝓁} : impl-FnCtx-eval_place-returns-goal {𝓁}
+  impl-FnCtx-eval_place-returns known =
+      let s0 = known.args.self.old in
+      let s1 = known.args.self.new in
+      let dst = known.args.dst_reg in
+      let place = known.args.place.now in
+      let (hh, ht, he, _, hty_inv, added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns, run_inv) = known.loop-proj.invariant in
+      let hnil : known.loop-proj.proj-iterator.slice.now ≡ [] =
+        (subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
+          known.in-None.is known.next.ensures.value.lower).0 in
+      let hpf : place_final_ty s0.env s0.types place ≡ some known.loop-proj.cur_ty =
+        sym hty_inv ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) hnil in
+      let hend = known.end-self in
+      let hb_eq : s1.b ≡ known.loop-proj.self.b = ap (λ s. s.b) hend in
+      (ap (λ s. s.homes) hend ∙ hh, ap (λ s. s.types) hend ∙ ht, ap (λ s. s.env) hend ∙ he,
+       subst (λ o. elim o [ none ↦ (e : String) × Path (Result Concrete String) (Ok known.loop-proj.cur_ty) (Err e) | some fty ↦ Path (Result Concrete String) (Ok known.loop-proj.cur_ty) (Ok fty) × (added' : List ℕ) × (s1.b.words ≡ s0.b.words ++ added') × (s1.b.frame ≡ s0.b.frame) × (s1.b.after_label ≡ s0.b.after_label) × (s1.b.labels ≡ s0.b.labels) × (s1.b.patches ≡ s0.b.patches) × (s1.b.fixups ≡ s0.b.fixups) × (s1.b.short_branches ≡ s0.b.short_branches) × LastNotStore s1.b × Execs added' (EvalPlacePre s0.b.frame s0.homes s0.env s0.types place) (λ before after. (after.registers.x dst ≡ eval_place_addr s0.homes s0.env s0.types before place) × Frame (λ i. eqb i dst || eqb i 11 || eqb i 12 || eqb i 15) false false false before after) ])
+         (sym hpf)
+         (refl, added,
+          ap (λ b. b.words) hb_eq ∙ hw,
+          ap (λ b. b.frame) hb_eq ∙ hfr,
+          ap (λ b. b.after_label) hb_eq ∙ hal,
+          ap (λ b. b.labels) hb_eq ∙ hlb,
+          ap (λ b. b.patches) hb_eq ∙ hpa,
+          ap (λ b. b.fixups) hb_eq ∙ hfx,
+          ap (λ b. b.short_branches) hb_eq ∙ hsb,
+          subst LastNotStore (sym hb_eq) hlns,
+          exec_conseq added (λ _ _ p. p)
+            (λ before after (haddr, _, _, fr).
+              (sym (ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (after.registers.x dst)) hnil) ∙ haddr, fr))
+            run_inv))
