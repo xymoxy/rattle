@@ -1,0 +1,399 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The last steps of the proofs about casts of floats to 128 bits.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Ops.FloatBits use mantissa, odd_whole, pos_pow, ts_fields, ts_ones, whole_less, whole_least, whole_normal, whole_part, whole_small, whole_zero, pow_split, bottom_half, shifted_down, small_whole, top_half
+from Arm64Ops.Results use long
+from Arm64Ops.Spec use by_cases
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from Prim.Native.Nat use min, suc, zero
+from RattleIntegers.Integer use neg_ℤ, pos
+from RattleLanguage.Syntax use u128, i128
+from RattleIeee.Bits use hid, of_bits, ones, of_fields
+from RattleIeee.Float use binary32, binary64, low
+from native.Nat use mul-one, pow-le-pow_right
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+from RattleLanguage.Value use fits, to_bits
+from Arm64Ops.FloatCasts use Asked, Turns, by_cast, by_rounding, by_truncating, exactly_this, ignores, only_when, unless
+from Arm64Ops.Wide use clamp_fits
+from RattleIeee.Convert use whole
+from std.Bool use Bool
+from RattleIeee.Float use Float, fin, inf, is_nan, nan
+from RattleLanguage.Operators use cast_value, exact, truncated_value, rounded_value
+from RattleLanguage.Syntax use Mode, any_nan, saturating, strict, wrapping
+from std.Bool use false≢true
+from std.Option use none, none-ne-some
+from Arm64Ops.FloatValues use HoldsFloat, exactly, float_type, if_number, in_register, reads, seen
+from Arm64Ops.Results use Computes, LongResult, is_wide_scratch
+from Arm64Ops.Run use x
+from Arm64Ops.Spec use encoded
+from RattleIeee.Convert use to_signed
+from RattleIeee.Float use Format
+from RattleLanguage.Floats use as_float
+from RattleLanguage.Operators use clamp, saturated_value
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Syntax use IntTy
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value, int, width
+from std.List use List
+from std.Option use some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A float in X0, cast to 128 bits, which are in X0 and X1.
+abbrev pub CorrectFloatToLong : Format → IntTy → List ℕ → Type 0
+CorrectFloatToLong format to words =
+    (a v : Value)
+    → Turns (S.Ty.int to) a v
+    → Computes words is_wide_scratch 0 (λ cpu. HoldsFloat format (x cpu 0) a) (LongResult v)
+
+abbrev pub CorrectSaturatingToLong : Format → IntTy → List ℕ → Type 0
+CorrectSaturatingToLong format to words =
+    (a v : Value)
+    → saturated_value (S.Ty.int to) a ≡ some v
+    → Computes words is_wide_scratch 0 (λ cpu. HoldsFloat format (x cpu 0) a) (LongResult v)
+
+-- What the language asks of a saturating cast, in the terms of the float that the register holds.
+pub reads_saturated : (format : Format) (r : ℕ) (a v : Value) (ty : IntTy) → HoldsFloat format r a
+    → saturated_value (S.Ty.int ty) a ≡ some v
+    → int ty (clamp ty (to_signed (width ty) (in_register format r))) ≡ v
+reads_saturated format r a v ty held gives =
+    let (p, is) = reads format r held in
+    let x = in_register format r in
+    some-injective _ v
+      (ap (λ m. some (int ty m)) (sym (ap (clamp ty) (ignores (width ty) p x)))
+        ∙ ap (λ o. bind o λ (_, y). some (int ty (clamp ty (to_signed (width ty) y)))) (sym is)
+        ∙ sym (saturated_is held) ∙ gives)
+  where
+    saturated_is : {b : Value} → HoldsFloat format r b → saturated_value (S.Ty.int ty) b
+        ≡ bind (as_float b) λ (_, y). some (int ty (clamp ty (to_signed (width ty) y)))
+    saturated_is (exactly _ _) = refl
+    saturated_is (if_number _ _) = refl
+
+pub y_is_high : (fb k M : ℕ) → fb ≤ 63 → k < 64 → M * 2 ^ k / 2 ^ fb ≡ M * 2 ^ (64 + k) / 2 ^ fb / 2 ^ 64
+y_is_high fb k M small few = sym (shifted_down fb k M small few) ∙ top_half fb k M small few
+
+-- The two words that the shifts give, put together.
+pub core_u : (fb bias E T : ℕ) → fb ≤ 52 → 1 ≤ bias → T < 2 ^ fb → E < 2048 → bias < 2048
+    → long (cond (leb (bias + 128) E) (2 ^ 64 - 1)
+              (cond (ltb E bias) 0
+                (cond (leb (bias + 64) E)
+                  ((2 ^ fb + T) * 2 ^ (64 + (E + (2 ^ 64 - bias)) % 2 ^ 64 % 64) / 2 ^ fb % 2 ^ 64)
+                  ((2 ^ fb + T) * 2 ^ ((E + (2 ^ 64 - bias)) % 2 ^ 64 % 64) / 2 ^ fb))))
+           (cond (leb (bias + 128) E) (2 ^ 64 - 1)
+              (cond (ltb E bias) 0
+                (cond (leb (bias + 64) E) ((2 ^ fb + T) * 2 ^ ((E + (2 ^ 64 - bias)) % 2 ^ 64 % 64) / 2 ^ fb) 0)))
+      ≡ cond (leb (bias + 128) E) (2 ^ 128 - 1) (cond (ltb E bias) 0 ((2 ^ fb + T) * 2 ^ (E - bias) / 2 ^ fb))
+core_u fb bias E T fbs b1 small e_small b_small =
+    by_cases (leb (bias + 128) E) (λ big. rw big (grind only big))
+    (λ not_big. rw not_big (by_cases (ltb E bias) (λ low. rw low (grind only low))
+      (λ not_low.
+        let ge_bias : bias ≤ E = grind only not_low in
+        let lt_big : E < bias + 128 = grind only not_big in
+        let k = (E + (2 ^ 64 - bias)) % 2 ^ 64 % 64 in
+        let M = 2 ^ fb + T in
+        let m_big : M < 2 ^ (fb + 1) = omega only (small, pow_split fb 1 (fb + 1) refl) in
+        rw not_low (by_cases (leb (bias + 64) E)
+          (λ high.
+            let ge_64 : bias + 64 ≤ E = grind only high in
+            let k_is : 64 + k ≡ E - bias = omega only (ge_64, lt_big, ge_bias, e_small, b_small) in
+            let y_small = small_whole fb k M omega m_big in
+            let same = y_is_high fb k M omega omega in
+            rw high (omega only (same, y_small, ap (λ j. M * 2 ^ j / 2 ^ fb) k_is)))
+          (λ low.
+            let lt_64 : E < bias + 64 = grind only low in
+            let k_is : k ≡ E - bias = omega only (lt_64, ge_bias, e_small, b_small) in
+            let y_small = small_whole fb k M omega m_big in
+            rw low (omega only (y_small, ap (λ j. M * 2 ^ j / 2 ^ fb) k_is)))))))
+
+pub clamp_u : (s : Bool) (w : ℕ)
+    → to_bits u128 (clamp u128 (cond s (neg_ℤ (pos (min w (2 ^ 128)))) (pos (min w (2 ^ 128 - 1))))) ≡ cond s 0 (min w (2 ^ 128 - 1))
+clamp_u true w = go (min w (2 ^ 128)) refl
+  where
+    go : (m : ℕ) → min w (2 ^ 128) ≡ m → to_bits u128 (clamp u128 (neg_ℤ (pos m))) ≡ 0
+    go zero is = grind_qf
+    go (suc m) is = grind_qf
+clamp_u false w = grind_qf
+
+pub core_i : (fb bias E T : ℕ) → fb ≤ 52 → 1 ≤ bias → T < 2 ^ fb → E < 2048 → bias < 2048 → E < bias + 128
+    → long (cond (ltb E bias) 0
+              (cond (leb (bias + 64) E)
+                ((2 ^ fb + T) * 2 ^ (64 + (E + (2 ^ 64 - bias)) % 2 ^ 64 % 64) / 2 ^ fb % 2 ^ 64)
+                ((2 ^ fb + T) * 2 ^ ((E + (2 ^ 64 - bias)) % 2 ^ 64 % 64) / 2 ^ fb)))
+           (cond (ltb E bias) 0
+              (cond (leb (bias + 64) E) ((2 ^ fb + T) * 2 ^ ((E + (2 ^ 64 - bias)) % 2 ^ 64 % 64) / 2 ^ fb) 0))
+      ≡ cond (ltb E bias) 0 ((2 ^ fb + T) * 2 ^ (E - bias) / 2 ^ fb)
+core_i fb bias E T fbs b1 small e_small b_small lt_big =
+    let not_big : leb (bias + 128) E ≡ false = grind only lt_big in
+    let c = core_u fb bias E T fbs b1 small e_small b_small in
+    rw not_big at c
+
+pub wp_normal : (f : Format) (fb bias E T : ℕ) → hid f ≡ 2 ^ fb → low f ≡ fb + bias - 1 → 1 ≤ E
+    → whole_part f E T ≡ (2 ^ fb + T) * 2 ^ (E - 1) / 2 ^ (fb + bias - 1)
+wp_normal f fb bias E T h_hid h_low e1 =
+    let nz : eqb E 0 ≡ false = grind only e1 in
+    rw (nz, h_hid, h_low) refl
+
+pub wp_zero : (f : Format) (fb bias E T : ℕ) → low f ≡ fb + bias - 1 → E ≡ 0
+    → whole_part f E T ≡ T / 2 ^ (fb + bias - 1)
+wp_zero f fb bias E T h_low e0 = rw (e0, h_low) (ap (λ z. z / 2 ^ (fb + bias - 1)) (mul-one T))
+
+pub min_whole : (f : Format) (fb bias E T : ℕ)
+    → hid f ≡ 2 ^ fb → low f ≡ fb + bias - 1
+    → fb ≤ 52 → 1 ≤ bias → T < 2 ^ fb → E < 2048 → bias < 2048
+    → min (whole_part f E T) (2 ^ 128 - 1)
+      ≡ cond (leb (bias + 128) E) (2 ^ 128 - 1) (cond (ltb E bias) 0 ((2 ^ fb + T) * 2 ^ (E - bias) / 2 ^ fb))
+min_whole f fb bias E T h_hid h_low fbs b1 small e_small b_small =
+    by_cases (ltb E bias)
+      (λ low.
+        let lt_bias : E < bias = grind only low in
+        let not_big : leb (bias + 128) E ≡ false = grind only lt_bias in
+        let zero : whole_part f E T ≡ 0 = by_cases (eqb E 0)
+          (λ z. wp_zero f fb bias E T h_low (grind only z) ∙ whole_zero fb bias T small b1)
+          (λ z. wp_normal f fb bias E T h_hid h_low (grind only z) ∙ whole_small fb bias E T small (grind only z) lt_bias) in
+        rw (low, not_big) (rw zero refl))
+      (λ not_low.
+        let ge_bias : bias ≤ E = grind only not_low in
+        let wp = wp_normal f fb bias E T h_hid h_low (omega only (ge_bias, b1)) ∙ whole_normal fb bias E T small b1 ge_bias in
+        let m_big : 2 ^ fb + T < 2 ^ (fb + 1) = omega only (small, pow_split fb 1 (fb + 1) refl) in
+        rw not_low (by_cases (leb (bias + 128) E)
+          (λ big.
+            let ge : bias + 128 ≤ E = grind only big in
+            let room : 2 ^ 128 ≤ 2 ^ (E - bias) = pow-le-pow_right {n = 2} omega {i = 128} {j = E - bias} (omega only ge) in
+            let least = whole_least fb (E - bias) (2 ^ fb + T) (omega) in
+            rw big (rw wp (omega only (room, least))))
+          (λ not_big.
+            let lt : E < bias + 128 = grind only not_big in
+            let less = whole_less fb (E - bias) (2 ^ fb + T) m_big in
+            let room : 2 ^ (E - bias + 1) ≤ 2 ^ 128 = pow-le-pow_right {n = 2} omega {i = E - bias + 1} {j = 128} (omega only lt) in
+            rw not_big (rw wp (omega only (less, room))))))
+
+pub spec_u : (f : Format) (fb eb bias : ℕ) (s : Bool) (E T : ℕ)
+    → hid f ≡ 2 ^ fb → ones f ≡ 2 ^ eb - 1 → low f ≡ fb + bias - 1
+    → fb ≤ 52 → 1 ≤ bias → bias + 128 ≤ 2 ^ eb - 1 → T < 2 ^ fb → E < 2 ^ eb → 2 ^ eb ≤ 2048
+    → to_bits u128 (clamp u128 (to_signed 128 (of_fields f s E T)))
+      ≡ cond (eqb E (2 ^ eb - 1) && not (eqb T 0)) 0
+          (cond s 0 (cond (leb (bias + 128) E) (2 ^ 128 - 1)
+            (cond (ltb E bias) 0 ((2 ^ fb + T) * 2 ^ (E - bias) / 2 ^ fb))))
+spec_u f fb eb bias s E T h_hid h_ones h_low fbs b1 b_big small e_small eb_ok =
+    by_cases (eqb E (2 ^ eb - 1))
+      (λ top.
+        let e_is : E ≡ 2 ^ eb - 1 = grind only top in
+        let is_ones : E ≡ ones f = omega only (e_is, h_ones) in
+        let big : leb (bias + 128) E ≡ true = grind only (top, b_big) in
+        rw (top, big, is_ones) (rw (ts_ones f 128 s T)
+          (by_cases (eqb T 0) (λ z. rw z (by_cases s (λ t. rw t grind_qf) (λ t. rw t grind_qf))) (λ z. rw z grind_qf))))
+      (λ below.
+        let lt_ones : E < ones f = grind only (below, h_ones, e_small) in
+        let step = ts_fields f 128 s E T lt_ones in
+        let clamped = clamp_u s (whole_part f E T) in
+        let minimum = min_whole f fb bias E T h_hid h_low fbs b1 small (omega only (e_small, eb_ok)) (omega only (b_big, eb_ok)) in
+        rw below (rw step (clamped ∙ ap (λ n. cond s 0 n) minimum)))
+
+-- The machine reads the fields of the bits in this order.
+pub spec_bits64 : (B : ℕ) → B < 2 ^ 64
+    → to_bits u128 (clamp u128 (to_signed 128 (of_bits binary64 B)))
+      ≡ cond (eqb (B / 2 ^ 52 % 2 ^ 11) 2047 && not (eqb (B % 2 ^ 52) 0)) 0
+          (cond (leb (2 ^ 63) B) 0 (cond (leb 1151 (B / 2 ^ 52 % 2 ^ 11)) (2 ^ 128 - 1)
+            (cond (ltb (B / 2 ^ 52 % 2 ^ 11) 1023) 0 ((2 ^ 52 + B % 2 ^ 52) * 2 ^ (B / 2 ^ 52 % 2 ^ 11 - 1023) / 2 ^ 52))))
+spec_bits64 B small =
+    let e_is : B % 2 ^ 63 / 2 ^ 52 ≡ B / 2 ^ 52 % 2 ^ 11 = omega only small in
+    rw e_is (spec_u binary64 52 11 1023 (leb (2 ^ 63) B) (B / 2 ^ 52 % 2 ^ 11) (B % 2 ^ 52) refl refl refl omega omega omega (omega only small) (omega only small) omega)
+
+pub spec_bits32 : (B : ℕ) → B < 2 ^ 32
+    → to_bits u128 (clamp u128 (to_signed 128 (of_bits binary32 B)))
+      ≡ cond (eqb (B / 2 ^ 23 % 2 ^ 8) 255 && not (eqb (B % 2 ^ 23) 0)) 0
+          (cond (leb (2 ^ 31) B) 0 (cond (leb 255 (B / 2 ^ 23 % 2 ^ 8)) (2 ^ 128 - 1)
+            (cond (ltb (B / 2 ^ 23 % 2 ^ 8) 127) 0 ((2 ^ 23 + B % 2 ^ 23) * 2 ^ (B / 2 ^ 23 % 2 ^ 8 - 127) / 2 ^ 23))))
+spec_bits32 B small =
+    let e_is : B % 2 ^ 31 / 2 ^ 23 ≡ B / 2 ^ 23 % 2 ^ 8 = omega only small in
+    rw e_is (spec_u binary32 23 8 127 (leb (2 ^ 31) B) (B / 2 ^ 23 % 2 ^ 8) (B % 2 ^ 23) refl refl refl omega omega omega (omega only small) (omega only small) omega)
+
+pub outer_u : (g5 g : Bool) (x0 x1 r : ℕ) → long x0 x1 ≡ r
+    → long (cond g5 0 (cond g 0 x0)) (cond g5 0 (cond g 0 x1)) ≡ cond g5 0 (cond g 0 r)
+outer_u g5 g x0 x1 r is =
+    by_cases g5 (λ n. rw n refl) (λ n. rw n (by_cases g (λ t. rw t refl) (λ t. rw t is)))
+
+pub neg_long : (lo hi : ℕ) → lo < 2 ^ 64 → hi < 2 ^ 64
+    → long ((2 ^ 64 - lo) % 2 ^ 64) ((2 ^ 64 - 1 - hi + cond (eqb lo 0) 1 0) % 2 ^ 64) ≡ (2 ^ 128 - long lo hi) % 2 ^ 128
+neg_long lo hi small_lo small_hi =
+    by_cases (eqb lo 0) (λ z. rw z (grind only (z, small_hi))) (λ z. rw z (grind only (z, small_lo, small_hi)))
+
+pub clamp_i : (s : Bool) (w : ℕ)
+    → to_bits i128 (clamp i128 (cond s (neg_ℤ (pos (min w (2 ^ 128)))) (pos (min w (2 ^ 128 - 1)))))
+      ≡ cond (leb (2 ^ 127) w) (cond s (2 ^ 127) (2 ^ 127 - 1)) (cond s ((2 ^ 128 - w) % 2 ^ 128) w)
+clamp_i true w = go (min w (2 ^ 128)) refl
+  where
+    go : (m : ℕ) → min w (2 ^ 128) ≡ m
+        → to_bits i128 (clamp i128 (neg_ℤ (pos m))) ≡ cond (leb (2 ^ 127) w) (cond true (2 ^ 127) (2 ^ 127 - 1)) (cond true ((2 ^ 128 - w) % 2 ^ 128) w)
+    go zero is = grind_qf only is
+    go (suc m) is = grind_qf only is
+clamp_i false w = grind_qf
+
+pub wp_is : (f : Format) (fb bias E T : ℕ) → hid f ≡ 2 ^ fb → low f ≡ fb + bias - 1 → 1 ≤ bias → T < 2 ^ fb
+    → whole_part f E T ≡ cond (ltb E bias) 0 ((2 ^ fb + T) * 2 ^ (E - bias) / 2 ^ fb)
+wp_is f fb bias E T h_hid h_low b1 small =
+    by_cases (ltb E bias)
+      (λ low.
+        let lt_bias : E < bias = grind only low in
+        rw low (by_cases (eqb E 0)
+          (λ z. wp_zero f fb bias E T h_low (grind only z) ∙ whole_zero fb bias T small b1)
+          (λ z. wp_normal f fb bias E T h_hid h_low (grind only z) ∙ whole_small fb bias E T small (grind only z) lt_bias)))
+      (λ not_low.
+        let ge_bias : bias ≤ E = grind only not_low in
+        rw not_low (wp_normal f fb bias E T h_hid h_low (omega only (ge_bias, b1)) ∙ whole_normal fb bias E T small b1 ge_bias))
+
+pub wp_big : (f : Format) (fb bias E T : ℕ) → hid f ≡ 2 ^ fb → low f ≡ fb + bias - 1 → fb ≤ 52 → 1 ≤ bias → T < 2 ^ fb
+    → leb (2 ^ 127) (whole_part f E T) ≡ leb (bias + 127) E
+wp_big f fb bias E T h_hid h_low fbs b1 small =
+    let is = wp_is f fb bias E T h_hid h_low b1 small in
+    let m_big : 2 ^ fb + T < 2 ^ (fb + 1) = omega only (small, pow_split fb 1 (fb + 1) refl) in
+    by_cases (ltb E bias)
+      (λ low. rw (is, low) (grind only (low, pow_split fb 1 (fb + 1) refl)))
+      (λ not_low.
+        let ge_bias : bias ≤ E = grind only not_low in
+        rw (is, not_low) (by_cases (leb (bias + 127) E)
+          (λ big.
+            let ge : bias + 127 ≤ E = grind only big in
+            let room : 2 ^ 127 ≤ 2 ^ (E - bias) = pow-le-pow_right {n = 2} omega {i = 127} {j = E - bias} (omega only ge) in
+            let least = whole_least fb (E - bias) (2 ^ fb + T) omega in
+            rw big (grind only (room, least)))
+          (λ not_big.
+            let lt : E < bias + 127 = grind only not_big in
+            let less = whole_less fb (E - bias) (2 ^ fb + T) m_big in
+            let room : 2 ^ (E - bias + 1) ≤ 2 ^ 127 = pow-le-pow_right {n = 2} omega {i = E - bias + 1} {j = 127} (omega only lt) in
+            rw not_big (grind only (less, room)))))
+
+pub spec_i : (f : Format) (fb eb bias : ℕ) (s : Bool) (E T : ℕ)
+    → hid f ≡ 2 ^ fb → ones f ≡ 2 ^ eb - 1 → low f ≡ fb + bias - 1
+    → fb ≤ 52 → 1 ≤ bias → bias + 127 ≤ 2 ^ eb - 1 → T < 2 ^ fb → E < 2 ^ eb → 2 ^ eb ≤ 2048
+    → to_bits i128 (clamp i128 (to_signed 128 (of_fields f s E T)))
+      ≡ cond (eqb E (2 ^ eb - 1) && not (eqb T 0)) 0
+          (cond (leb (bias + 127) E) (cond s (2 ^ 127) (2 ^ 127 - 1))
+            (cond s ((2 ^ 128 - cond (ltb E bias) 0 ((2 ^ fb + T) * 2 ^ (E - bias) / 2 ^ fb)) % 2 ^ 128)
+                    (cond (ltb E bias) 0 ((2 ^ fb + T) * 2 ^ (E - bias) / 2 ^ fb))))
+spec_i f fb eb bias s E T h_hid h_ones h_low fbs b1 b_big small e_small eb_ok =
+    by_cases (eqb E (2 ^ eb - 1))
+      (λ top.
+        let e_is : E ≡ 2 ^ eb - 1 = grind only top in
+        let is_ones : E ≡ ones f = omega only (e_is, h_ones) in
+        let big : leb (bias + 127) E ≡ true = grind only (top, b_big) in
+        rw (top, big, is_ones) (rw (ts_ones f 128 s T)
+          (by_cases (eqb T 0) (λ z. rw z (by_cases s (λ t. rw t grind_qf) (λ t. rw t grind_qf))) (λ z. rw z grind_qf))))
+      (λ below.
+        let lt_ones : E < ones f = grind only (below, h_ones, e_small) in
+        let step = ts_fields f 128 s E T lt_ones in
+        let clamped = clamp_i s (whole_part f E T) in
+        let big_is = wp_big f fb bias E T h_hid h_low fbs b1 small in
+        let value = wp_is f fb bias E T h_hid h_low b1 small in
+        rw below (rw step (clamped ∙ rw (big_is, value) refl)))
+
+pub spec_bits64i : (B : ℕ) → B < 2 ^ 64
+    → to_bits i128 (clamp i128 (to_signed 128 (of_bits binary64 B)))
+      ≡ cond (eqb (B / 2 ^ 52 % 2 ^ 11) 2047 && not (eqb (B % 2 ^ 52) 0)) 0
+          (cond (leb 1150 (B / 2 ^ 52 % 2 ^ 11)) (cond (leb (2 ^ 63) B) (2 ^ 127) (2 ^ 127 - 1))
+            (cond (leb (2 ^ 63) B) ((2 ^ 128 - (cond (ltb (B / 2 ^ 52 % 2 ^ 11) 1023) 0 ((2 ^ 52 + (B % 2 ^ 52)) * 2 ^ ((B / 2 ^ 52 % 2 ^ 11) - 1023) / 2 ^ 52))) % 2 ^ 128) (cond (ltb (B / 2 ^ 52 % 2 ^ 11) 1023) 0 ((2 ^ 52 + (B % 2 ^ 52)) * 2 ^ ((B / 2 ^ 52 % 2 ^ 11) - 1023) / 2 ^ 52))))
+spec_bits64i B small =
+    let e_is : B % 2 ^ 63 / 2 ^ 52 ≡ (B / 2 ^ 52 % 2 ^ 11) = omega only small in
+    rw e_is (spec_i binary64 52 11 1023 (leb (2 ^ 63) B) (B / 2 ^ 52 % 2 ^ 11) (B % 2 ^ 52) refl refl refl omega omega omega (omega only small) (omega only small) omega)
+
+pub spec_bits32i : (B : ℕ) → B < 2 ^ 32
+    → to_bits i128 (clamp i128 (to_signed 128 (of_bits binary32 B)))
+      ≡ cond (eqb (B / 2 ^ 23 % 2 ^ 8) 255 && not (eqb (B % 2 ^ 23) 0)) 0
+          (cond (leb 254 (B / 2 ^ 23 % 2 ^ 8)) (cond (leb (2 ^ 31) B) (2 ^ 127) (2 ^ 127 - 1))
+            (cond (leb (2 ^ 31) B) ((2 ^ 128 - (cond (ltb (B / 2 ^ 23 % 2 ^ 8) 127) 0 ((2 ^ 23 + (B % 2 ^ 23)) * 2 ^ ((B / 2 ^ 23 % 2 ^ 8) - 127) / 2 ^ 23))) % 2 ^ 128) (cond (ltb (B / 2 ^ 23 % 2 ^ 8) 127) 0 ((2 ^ 23 + (B % 2 ^ 23)) * 2 ^ ((B / 2 ^ 23 % 2 ^ 8) - 127) / 2 ^ 23))))
+spec_bits32i B small =
+    let e_is : B % 2 ^ 31 / 2 ^ 23 ≡ (B / 2 ^ 23 % 2 ^ 8) = omega only small in
+    rw e_is (spec_i binary32 23 8 127 (leb (2 ^ 31) B) (B / 2 ^ 23 % 2 ^ 8) (B % 2 ^ 23) refl refl refl omega omega omega (omega only small) (omega only small) omega)
+
+pub outer_i : (g5 g3 g : Bool) (lo hi w : ℕ) → lo < 2 ^ 64 → hi < 2 ^ 64 → (g3 ≡ false → long lo hi ≡ w)
+    → long (cond g5 0 (cond g3 (cond g 0 (2 ^ 64 - 1)) (cond g ((2 ^ 64 - lo) % 2 ^ 64) lo)))
+           (cond g5 0 (cond g3 (cond g (2 ^ 63) (2 ^ 63 - 1)) (cond g ((2 ^ 64 - 1 - hi + cond (eqb lo 0) 1 0) % 2 ^ 64) hi)))
+      ≡ cond g5 0 (cond g3 (cond g (2 ^ 127) (2 ^ 127 - 1)) (cond g ((2 ^ 128 - w) % 2 ^ 128) w))
+outer_i g5 g3 g lo hi w small_lo small_hi is =
+    by_cases g5 (λ n. rw n refl)
+      (λ n. rw n (by_cases g3 (λ b. rw b (by_cases g (λ t. rw t grind_qf) (λ t. rw t grind_qf)))
+        (λ b. rw b (by_cases g (λ t. rw t (rw (sym (is b)) (neg_long lo hi small_lo small_hi))) (λ t. rw t (is b))))))
+
+pub whole_stable : (f : Format) (y : Float) → whole f y ≡ true → to_signed 64 y ≡ to_signed 128 y
+whole_stable binary32 (nan _ _ _) w = refl
+whole_stable binary64 (nan _ _ _) w = refl
+whole_stable binary32 (inf _) w = absurd (false≢true w)
+whole_stable binary64 (inf _) w = absurd (false≢true w)
+whole_stable binary32 (fin s m e) w = grind_qf only w
+whole_stable binary64 (fin s m e) w = grind_qf only w
+
+pub trunc_stable_u128 : (y : Float) → fits u128 (to_signed 129 y) ≡ true → clamp u128 (to_signed 128 y) ≡ to_signed 129 y
+trunc_stable_u128 (nan _ _ _) fit = refl
+trunc_stable_u128 (inf s) fit = grind_qf only fit
+trunc_stable_u128 (fin s m e) fit = grind_qf only fit
+
+pub trunc_stable_i128 : (y : Float) → fits i128 (to_signed 129 y) ≡ true → clamp i128 (to_signed 128 y) ≡ to_signed 129 y
+trunc_stable_i128 (nan _ _ _) fit = refl
+trunc_stable_i128 (inf s) fit = grind_qf only fit
+trunc_stable_i128 (fin s m e) fit = grind_qf only fit
+
+-- A cast that gives a value gives it too when it saturates.
+pub turns_saturated : (ty : IntTy) (format : Format) (r0 : ℕ) (a v : Value) → width ty ≡ 128
+    → ((y : Float) → fits ty (to_signed 129 y) ≡ true → clamp ty (to_signed 128 y) ≡ to_signed 129 y)
+    → HoldsFloat format r0 a → Turns (S.Ty.int ty) a v → saturated_value (S.Ty.int ty) a ≡ some v
+turns_saturated ty format r0 a v w stable held turns =
+    let (p, is) = reads format r0 held in
+    let y = seen p (in_register format r0) in
+    saturated_is held ∙ ap (λ o. bind o λ (_, z). some (int ty (clamp ty (to_signed (width ty) z)))) is ∙ go p is turns
+  where
+    saturated_is : {b : Value} → HoldsFloat format r0 b → saturated_value (S.Ty.int ty) b
+        ≡ bind (as_float b) λ (_, z). some (int ty (clamp ty (to_signed (width ty) z)))
+    saturated_is (exactly _ _) = refl
+    saturated_is (if_number _ _) = refl
+    cast_is : {b : Value} → HoldsFloat format r0 b → cast_value (S.Ty.int ty) b
+        ≡ bind (as_float b) λ (from_, z). cond (whole from_.format z) (exact ty (to_signed 64 z)) none
+    cast_is (exactly _ _) = refl
+    cast_is (if_number _ _) = refl
+    cut_is : {b : Value} → HoldsFloat format r0 b → truncated_value (S.Ty.int ty) b
+        ≡ bind (as_float b) λ (_, z). cond (is_nan z) none (exact ty (to_signed (width ty + 1) z))
+    cut_is (exactly _ _) = refl
+    cut_is (if_number _ _) = refl
+    none_is : {b : Value} (mode : Mode) → HoldsFloat format r0 b → rounded_value mode (S.Ty.int ty) b ≡ none
+    none_is strict (exactly _ _) = refl
+    none_is strict (if_number _ _) = refl
+    none_is any_nan (exactly _ _) = refl
+    none_is any_nan (if_number _ _) = refl
+    none_is wrapping (exactly _ _) = refl
+    none_is wrapping (if_number _ _) = refl
+    none_is saturating (exactly _ _) = refl
+    none_is saturating (if_number _ _) = refl
+    cast_part : (z : Float) → cond (whole format z) (exact ty (to_signed 64 z)) none ≡ some v
+        → some (int ty (clamp ty (to_signed (width ty) z))) ≡ some v
+    cast_part z it = step (whole format z) refl it
+      where
+        step : (c : Bool) → whole format z ≡ c → cond c (exact ty (to_signed 64 z)) none ≡ some v
+            → some (int ty (clamp ty (to_signed (width ty) z))) ≡ some v
+        step true is it =
+            let asked = exactly_this ty 64 z v (only_when true (exact ty (to_signed 64 z)) v it) in
+            let same : to_signed (width ty) z ≡ to_signed 64 z = ap (λ h. to_signed h z) w ∙ sym (whole_stable format z is) in
+            rw same (rw asked.0 (ap (λ m. some (int ty m)) refl ∙ ap some asked.1))
+        step false is it = absurd (none-ne-some v it)
+    trunc_part : (z : Float) → cond (is_nan z) none (exact ty (to_signed (width ty + 1) z)) ≡ some v
+        → some (int ty (clamp ty (to_signed (width ty) z))) ≡ some v
+    trunc_part z it =
+        let asked = exactly_this ty (width ty + 1) z v (unless (is_nan z) (exact ty (to_signed (width ty + 1) z)) v it) in
+        let fit129 : fits ty (to_signed 129 z) ≡ true = rw (sym (ap (λ h. h + 1) w)) asked.0 in
+        let same : clamp ty (to_signed (width ty) z) ≡ to_signed (width ty + 1) z =
+            ap (λ h. clamp ty (to_signed h z)) w ∙ stable z fit129 ∙ ap (λ h. to_signed h z) (sym (ap (λ h. h + 1) w)) in
+        ap (λ m. some (int ty m)) same ∙ ap some asked.1
+    go : (p : Bool) → as_float a ≡ some (float_type format p, seen p (in_register format r0)) → Turns (S.Ty.int ty) a v
+        → some (int ty (clamp ty (to_signed (width ty) (seen p (in_register format r0))))) ≡ some v
+    go p is (by_cast gives) =
+        let z = seen p (in_register format r0) in
+        let it = ap (λ o. bind o λ (from_, z). cond (whole from_.format z) (exact ty (to_signed 64 z)) none) (sym is)
+          ∙ sym (cast_is held) ∙ gives in
+        cast_part z it
+    go p is (by_truncating gives) =
+        let z = seen p (in_register format r0) in
+        let it = ap (λ o. bind o λ (_, z). cond (is_nan z) none (exact ty (to_signed (width ty + 1) z))) (sym is)
+          ∙ sym (cut_is held) ∙ gives in
+        trunc_part z it
+    go p is (by_rounding mode gives) = absurd (none-ne-some v (sym (none_is mode held) ∙ gives))

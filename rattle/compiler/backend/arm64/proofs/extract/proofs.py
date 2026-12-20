@@ -129,7 +129,7 @@ def proof(ws,value,extra=(),decide=None,tail=leaves):
     final=value if callable(value) else (tuple(extra),value)
     return "    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in\n"+emit(ws,decide,final,tail=tail)
 
-HAND = "Blocks Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns RoundTrip FloatCasts Patterns Grid Units Remainders Segments LongFloats FloatRemainder Atomic AtomicResults LongNarrowing Instructions".split()
+HAND = "Blocks Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns RoundTrip FloatCasts Patterns Grid Units Remainders Segments LongFloats FloatRemainder Atomic AtomicResults LongNarrowing FloatBits FloatToLong Instructions".split()
 
 
 ROUNDS = "divide divide_words make_positive give_quotient give_clamped give_rest move_quotient move_rest"
@@ -200,11 +200,11 @@ NAMES = {
     "RattleLanguage.Operators": "bool_binary cast_value clamp int_wide saturated_value truncated_value unary_value",
     "RattleLanguage.Syntax": "IntTy i128 i16 i32 i64 i8 saturating strict u128 u16 u32 u64 u8 wrapping",
     "RattleLanguage.Value": "Value bool fits int to_bits width",
-    "std.Bool": "cond false not true xor",
+    "std.Bool": "cond false not true xor ◌&&◌",
     "std.List": "List [] ◌∷◌",
     "std.Option": "none some",
     "native.Bits": "test_bit bit_and-mod-two-pow bit_or-eq-zero_iff bit_or-lt-two-pow bit_or-mod-two-pow bit_xor-mod-two-pow",
-    "native.Bool": "eqb",
+    "native.Bool": "eqb leb ltb",
     "native.Nat": "div-le_self",
     "std.Path": "ap ap₂ refl sym ◌∙◌ ◌≡◌",
 }
@@ -423,6 +423,6 @@ def write_operations(W, others):
     for g,bs in G.items():
         body=PRE.get(g,"")+"\n".join(bs)
         open(f"src/{g}.antt","w").write(f"-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- {DOC[g]}\n-- Written by `extract/extract.py` from the words that the emitter gave.\n\n{names_in(body)}\n{body}")
-    lib="Run Counts Bytes Instructions Spec Results Blocks Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns RoundTrip FloatCasts Patterns Grid Units Remainders Segments LongFloats FloatRemainder Atomic AtomicResults LongNarrowing".split()+list(G)+others
+    lib="Run Counts Bytes Instructions Spec Results Blocks Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns RoundTrip FloatCasts Patterns Grid Units Remainders Segments LongFloats FloatRemainder Atomic AtomicResults LongNarrowing FloatBits FloatToLong".split()+list(G)+others
     open("src/Lib.antt","w").write("-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- The ARM64 backend's scalar operations, proved against the language's semantics.\n\n"+"".join(f"pub mod {m}\n" for m in lib))
 

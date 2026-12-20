@@ -1,0 +1,226 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a float's bits say about the whole part of its magnitude, for the casts to 128 bits.
+
+from Prim.Native.Nat use bit_or, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIeee.Round use count_trailing_zeros, under
+from native.Nat use mod-one, mul-div_cancel', mul-mod_left, pow-suc
+from native.Nat use dvd_of_mod-eq-zero, mul-div_cancel, mul-div-mul_left, mul-one, one-le-pow, pow-add, pow-succ'
+from native.Bool use leb
+from RattleIeee.Float use down, up
+from RattleIntegers.Integer use negsuc, pos
+from RattleIeee.Round use minus, odd
+from RattleIeee.Bits use hid, ones, of_bits, of_fields, top
+from RattleIeee.Convert use to_signed
+from RattleIeee.Float use Format, binary32, binary64, canonical_nan, inf, low, nan, prec
+from native.Bool use eqb
+from RattleIntegers.Integer use neg_ℤ
+from native.Bits use bit_or_comm, mul-two-pow-bit_or
+from native.Nat use div-div-eq-div-mul, div-mul_cancel, div-one, div-eq_of_lt, div-lt_iff_lt-mul, le-div_iff_mul-le, mul-div_left, mul-le-mul_right, mul_comm, mul-div-mul_right, pow-le-pow_right, mul-lt-mul_of_pos_right, mul-mod-mod, mod-mul-mod, zero-div, zero-mul
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub dvd_double : (q t : ℕ) → q % 2 ≡ 0 → (q / 2) % 2 ^ t ≡ 0 → q % 2 ^ suc t ≡ 0
+dvd_double q t even ih =
+    let half : 2 ^ t * ((q / 2) / 2 ^ t) ≡ q / 2 = mul-div_cancel' (2 ^ t) (dvd_of_mod-eq-zero (2 ^ t) ih) in
+    let whole : q ≡ ((q / 2) / 2 ^ t) * (2 ^ t * 2) = omega only (even, half) in
+    rw (pow-suc 2 t) (ap (λ n. n % (2 ^ t * 2)) whole ∙ mul-mod_left ((q / 2) / 2 ^ t) (2 ^ t * 2))
+
+-- The significand that `odd` gives is the number divided by a power of two that divides it.
+pub ctz_divides : (d q : ℕ) → q % 2 ^ count_trailing_zeros d q ≡ 0
+ctz_divides zero q = mod-one q
+ctz_divides (suc k) q = go (q % 2) refl (ctz_divides k (q / 2))
+  where
+    go : (r : ℕ) → q % 2 ≡ r → (q / 2) % 2 ^ count_trailing_zeros k (q / 2) ≡ 0
+        → q % 2 ^ under r (count_trailing_zeros k (q / 2)) ≡ 0
+    go zero even ih = dvd_double q (count_trailing_zeros k (q / 2)) even ih
+    go (suc r) odd ih = mod-one q
+
+-- `odd` writes q * 2 ^ k / 2 ^ l with an odd significand. It is still that number, to the last digit.
+pub odd_value : (t k l m n : ℕ) → m * 2 ^ t ≡ n → m * up (minus (k + t) l) / down (minus (k + t) l) ≡ n * 2 ^ k / 2 ^ l
+odd_value t k l m n is = go (leb l (k + t)) refl
+  where
+    go : (c : Bool) → leb l (k + t) ≡ c → m * up (minus (k + t) l) / down (minus (k + t) l) ≡ n * 2 ^ k / 2 ^ l
+    go true le =
+        let le_nat : l ≤ k + t = grind only le in
+        let split : 2 ^ (k + t) ≡ 2 ^ l * 2 ^ (k + t - l) = ap (λ j. 2 ^ j) (omega only le_nat) ∙ pow-add 2 l (k + t - l) in
+        let both : 2 ^ (k + t) ≡ 2 ^ k * 2 ^ t = pow-add 2 k t in
+        let around : m * (2 ^ k * 2 ^ t) ≡ m * (2 ^ l * 2 ^ (k + t - l)) = ap (λ z. m * z) (sym both ∙ split) in
+        let numerator : n * 2 ^ k ≡ m * 2 ^ (k + t - l) * 2 ^ l = grind only (is, around) in
+        let positive : zero < 2 ^ l = omega only (one-le-pow l 2 omega) in
+        rw le (div-one _ ∙ sym (ap (λ z. z / 2 ^ l) numerator ∙ mul-div_cancel _ positive))
+    go false le =
+        let lt : k + t < l = grind only le in
+        let both : 2 ^ (k + t) ≡ 2 ^ k * 2 ^ t = pow-add 2 k t in
+        let rest = suc (l - suc (k + t)) in
+        let split : 2 ^ l ≡ 2 ^ (k + t) * 2 ^ rest = ap (λ j. 2 ^ j) (omega only lt) ∙ pow-add 2 (k + t) rest in
+        let numerator : n * 2 ^ k ≡ 2 ^ (k + t) * m = grind only (is, both) in
+        let positive : zero < 2 ^ (k + t) = omega only (one-le-pow (k + t) 2 omega) in
+        rw le (ap (λ z. z / 2 ^ rest) (mul-one m) ∙ sym (mul-div-mul_left m (2 ^ rest) positive)
+            ∙ sym (ap₂ (λ a b. a / b) numerator split))
+
+-- The magnitude of a number that `odd` writes, as the whole part of q * 2 ^ k / 2 ^ l.
+pub odd_whole : (h d : ℕ) (s : Bool) (q k l : ℕ)
+    → to_signed h (odd d s q k l)
+      ≡ cond s (neg_ℤ (pos (min (q * 2 ^ k / 2 ^ l) (2 ^ h)))) (pos (min (q * 2 ^ k / 2 ^ l) (2 ^ h - 1)))
+odd_whole h d s zero k l = ap (λ n. cond s (neg_ℤ (pos (min n (2 ^ h)))) (pos (min n (2 ^ h - 1)))) (sym (ap (λ z. z / 2 ^ l) (zero-mul (2 ^ k)) ∙ zero-div (2 ^ l)))
+odd_whole h d s (suc q) k l =
+    let t = count_trailing_zeros d (suc q) in
+    let times : suc q / 2 ^ t * 2 ^ t ≡ suc q = div-mul_cancel (2 ^ t) (dvd_of_mod-eq-zero (2 ^ t) (ctz_divides d (suc q))) in
+    ap (λ n. cond s (neg_ℤ (pos (min n (2 ^ h)))) (pos (min n (2 ^ h - 1)))) (odd_value t k l (suc q / 2 ^ t) (suc q) times)
+
+-- The number's significand, with its hidden digit unless the exponent's field is 0.
+abbrev pub mantissa : Format → (field fraction : ℕ) → ℕ
+mantissa f field fraction = cond (eqb field 0) fraction (hid f + fraction)
+
+-- The whole part of its magnitude.
+abbrev pub whole_part : Format → (field fraction : ℕ) → ℕ
+whole_part f field fraction = mantissa f field fraction * 2 ^ (field - 1) / 2 ^ low f
+
+pub ts_fields : (f : Format) (h : ℕ) (s : Bool) (field fraction : ℕ) → field < ones f
+    → to_signed h (of_fields f s field fraction)
+      ≡ cond s (neg_ℤ (pos (min (whole_part f field fraction) (2 ^ h)))) (pos (min (whole_part f field fraction) (2 ^ h - 1)))
+ts_fields f h s zero fraction below = odd_whole h (prec f) s fraction 0 (low f)
+ts_fields f h s (suc x) fraction below =
+    let not_ones : eqb (suc x) (ones f) ≡ false = grind only below in
+    let not_zero : eqb (suc x) 0 ≡ false = grind in
+    let digits : mantissa f (suc x) fraction ≡ hid f + fraction = rw not_zero refl in
+    let pred : suc x - 1 ≡ x = omega in
+    let same : whole_part f (suc x) fraction ≡ (hid f + fraction) * 2 ^ x / 2 ^ low f =
+        ap₂ (λ a b. a * 2 ^ b / 2 ^ low f) digits pred in
+    rw not_ones (odd_whole h (prec f) s (hid f + fraction) x (low f)
+        ∙ ap (λ n. cond s (neg_ℤ (pos (min n (2 ^ h)))) (pos (min n (2 ^ h - 1)))) (sym same))
+
+-- With every digit of the exponent's field a one, it is an infinity, or a NaN.
+pub ts_ones : (f : Format) (h : ℕ) (s : Bool) (fraction : ℕ)
+    → to_signed h (of_fields f s (ones f) fraction)
+      ≡ cond (eqb fraction 0) (cond s (neg_ℤ (pos (2 ^ h))) (pos (2 ^ h - 1))) (pos 0)
+ts_ones binary32 h s fraction = go (eqb fraction 0) refl
+  where
+    go : (c : Bool) → eqb fraction 0 ≡ c
+        → to_signed h (of_fields binary32 s (ones binary32) fraction) ≡ cond c (cond s (neg_ℤ (pos (2 ^ h))) (pos (2 ^ h - 1))) (pos 0)
+    go true is = rw is refl
+    go false is = rw is refl
+ts_ones binary64 h s fraction = go (eqb fraction 0) refl
+  where
+    go : (c : Bool) → eqb fraction 0 ≡ c
+        → to_signed h (of_fields binary64 s (ones binary64) fraction) ≡ cond c (cond s (neg_ℤ (pos (2 ^ h))) (pos (2 ^ h - 1))) (pos 0)
+    go true is = rw is refl
+    go false is = rw is refl
+
+-- ---- The whole part, cut out of the bits with shifts
+
+pub pow_split : (a b c : ℕ) → a + b ≡ c → 2 ^ c ≡ 2 ^ a * 2 ^ b
+pow_split a b c is = ap (λ j. 2 ^ j) (sym is) ∙ pow-add 2 a b
+
+pub pos_pow : (n : ℕ) → zero < 2 ^ n
+pos_pow n = omega only (one-le-pow n 2 omega)
+
+-- The shift to the right of the significand, whose top digit is the top of the word.
+pub shifted_down : (fb k M : ℕ) → fb ≤ 63 → k < 64
+    → M * 2 ^ (63 - fb) / 2 ^ (63 - k) ≡ M * 2 ^ k / 2 ^ fb
+shifted_down fb k M small few =
+    let top_a = pow_split (63 - fb) fb 63 (omega only small) in
+    let top_b = pow_split (63 - k) k 63 (omega only few) in
+    let moved : M * 2 ^ (63 - fb) * 2 ^ k ≡ 2 ^ (63 - fb) * (M * 2 ^ k) = grind in
+    sym (mul-div-mul_right (M * 2 ^ (63 - fb)) (2 ^ (63 - k)) (pos_pow k))
+    ∙ ap₂ (λ a b. a / b) moved (sym top_b ∙ top_a) ∙ mul-div-mul_left (M * 2 ^ k) (2 ^ fb) (pos_pow (63 - fb))
+
+-- A number of at least fb places, taken to the left by u places and down by fb, loses nothing.
+pub exact_shift : (fb u M : ℕ) → fb ≤ u → M * 2 ^ u / 2 ^ fb ≡ M * 2 ^ (u - fb)
+exact_shift fb u M le =
+    let split = pow_split fb (u - fb) u (omega only le) in
+    let moved : M * 2 ^ u ≡ M * 2 ^ (u - fb) * 2 ^ fb = rw split grind in
+    ap (λ z. z / 2 ^ fb) moved ∙ mul-div_cancel (M * 2 ^ (u - fb)) (pos_pow fb)
+
+-- The high half of M * 2 ^ (64 + k) / 2 ^ fb is what the significand's top gives when shifted down.
+pub top_half : (fb k M : ℕ) → fb ≤ 63 → k < 64
+    → M * 2 ^ (63 - fb) / 2 ^ (63 - k) ≡ M * 2 ^ (64 + k) / 2 ^ fb / 2 ^ 64
+top_half fb k M small few =
+    let split = pow_split 64 k (64 + k) refl in
+    let moved : M * 2 ^ (64 + k) ≡ M * 2 ^ k * 2 ^ 64 = rw split grind in
+    shifted_down fb k M small few
+    ∙ sym (mul-div-mul_right (M * 2 ^ k) (2 ^ fb) (pos_pow 64))
+    ∙ sym (ap₂ (λ a b. a / b) moved refl)
+    ∙ sym (div-div-eq-div-mul (M * 2 ^ (64 + k)) (2 ^ fb) (2 ^ 64))
+
+-- The low half is that of the significand shifted to the left, wherever the bits above it went.
+pub bottom_half : (fb k M : ℕ) → fb ≤ 63 → k < 64 → M < 2 ^ (fb + 1)
+    → (M * 2 ^ (63 - fb) % 2 ^ 63) * 2 * 2 ^ k % 2 ^ 64 ≡ M * 2 ^ (64 + k) / 2 ^ fb % 2 ^ 64
+bottom_half fb k M small few big =
+    let top = pow_split (fb + 1) (63 - fb) 64 (omega only small) in
+    let below : M * 2 ^ (63 - fb) < 2 ^ 64 = rw top (mul-lt-mul_of_pos_right big (pos_pow (63 - fb))) in
+    let whole : (M * 2 ^ (63 - fb) % 2 ^ 63) * 2 ≡ M * 2 ^ (63 - fb) * 2 % 2 ^ 64 = omega only below in
+    let exact = exact_shift fb (64 + k) M (omega only small) in
+    let shift_a = pow_split (63 - fb) 1 (64 - fb) (omega only small) in
+    let shift_b = pow_split (64 - fb) k (64 + k - fb) (omega only small) in
+    let numbers : M * 2 ^ (63 - fb) * 2 * 2 ^ k ≡ M * 2 ^ (64 + k - fb) = rw (shift_b, shift_a) grind in
+    ap (λ z. z * 2 ^ k % 2 ^ 64) whole ∙ mod-mul-mod (M * 2 ^ (63 - fb) * 2) (2 ^ k) (2 ^ 64)
+    ∙ ap (λ z. z % 2 ^ 64) numbers ∙ sym (ap (λ z. z % 2 ^ 64) exact)
+
+-- With the exponent field at or above the bias, the whole part is the significand shifted by the difference.
+pub whole_normal : (fb bias E T : ℕ) → T < 2 ^ fb → 1 ≤ bias → bias ≤ E
+    → (2 ^ fb + T) * 2 ^ (E - 1) / 2 ^ (fb + bias - 1) ≡ (2 ^ fb + T) * 2 ^ (E - bias) / 2 ^ fb
+whole_normal fb bias E T small b1 above =
+    let split_e = pow_split (E - bias) (bias - 1) (E - 1) (omega only (b1, above)) in
+    let split_l = pow_split fb (bias - 1) (fb + bias - 1) (omega only b1) in
+    let moved : (2 ^ fb + T) * 2 ^ (E - 1) ≡ (2 ^ fb + T) * 2 ^ (E - bias) * 2 ^ (bias - 1) = rw split_e grind in
+    rw (split_l) (ap (λ z. z / (2 ^ fb * 2 ^ (bias - 1))) moved ∙ mul-div-mul_right ((2 ^ fb + T) * 2 ^ (E - bias)) (2 ^ fb) (pos_pow (bias - 1)))
+
+-- Below the bias, but not 0, it is less than 1.
+pub whole_small : (fb bias E T : ℕ) → T < 2 ^ fb → 1 ≤ E → E < bias
+    → (2 ^ fb + T) * 2 ^ (E - 1) / 2 ^ (fb + bias - 1) ≡ 0
+whole_small fb bias E T small e1 below =
+    let split_fb = pow_split fb 1 (fb + 1) refl in
+    let split_e = pow_split (fb + 1) (E - 1) (fb + E) (omega only e1) in
+    let less : 2 ^ fb + T < 2 ^ (fb + 1) = omega only (small, split_fb) in
+    let times : (2 ^ fb + T) * 2 ^ (E - 1) < 2 ^ (fb + E) = rw split_e (mul-lt-mul_of_pos_right less (pos_pow (E - 1))) in
+    let room : 2 ^ (fb + E) ≤ 2 ^ (fb + bias - 1) = pow-le-pow_right (omega) (omega only (e1, below)) in
+    div-eq_of_lt (omega only (times, room))
+
+-- With no exponent at all, the digits are fewer still.
+pub whole_zero : (fb bias T : ℕ) → T < 2 ^ fb → 1 ≤ bias → T / 2 ^ (fb + bias - 1) ≡ 0
+whole_zero fb bias T small b1 =
+    let room : 2 ^ fb ≤ 2 ^ (fb + bias - 1) = pow-le-pow_right (omega) (omega only b1) in
+    div-eq_of_lt (omega only (small, room))
+
+-- Shifted up by less than 64 places, it is still a word.
+pub small_whole : (fb u M : ℕ) → u < 64 → M < 2 ^ (fb + 1) → M * 2 ^ u / 2 ^ fb < 2 ^ 64
+small_whole fb u M few big =
+    let top = pow_split (fb + 1) u (fb + 1 + u) refl in
+    let both = pow_split (u + 1) fb (fb + 1 + u) omega in
+    let room : 2 ^ (u + 1) ≤ 2 ^ 64 = pow-le-pow_right {n = 2} omega {i = u + 1} {j = 64} (omega only few) in
+    let times : M * 2 ^ u < 2 ^ (fb + 1) * 2 ^ u = mul-lt-mul_of_pos_right big (pos_pow u) in
+    let below : M * 2 ^ u / 2 ^ fb < 2 ^ (u + 1) = (div-lt_iff_lt-mul (pos_pow fb)).1 (omega only (times, top, both)) in
+    omega only (below, room)
+
+-- The fraction at the top of the word, with the leading digit put in front.
+pub with_leading : (fb T : ℕ) → fb ≤ 63 → T < 2 ^ fb
+    → bit_or (T * 2 ^ (63 - fb)) 9223372036854775808 ≡ (2 ^ fb + T) * 2 ^ (63 - fb)
+with_leading fb T small below =
+    let top = pow_split (63 - fb) fb 63 (omega only small) in
+    let under : T * 2 ^ (63 - fb) < 2 ^ 63 = rw (pow_split fb (63 - fb) 63 (omega only small)) (mul-lt-mul_of_pos_right below (pos_pow (63 - fb))) in
+    let swapped : bit_or (T * 2 ^ (63 - fb)) 9223372036854775808 ≡ bit_or 9223372036854775808 (T * 2 ^ (63 - fb)) = bit_or_comm _ _ in
+    let added : bit_or (1 * 2 ^ 63) (T * 2 ^ (63 - fb)) ≡ 1 * 2 ^ 63 + T * 2 ^ (63 - fb) = mul-two-pow-bit_or 63 1 (T * 2 ^ (63 - fb)) under in
+    swapped ∙ added ∙ grind only top
+
+-- The significand at the top of the word is a word.
+pub top_small : (fb T : ℕ) → fb ≤ 63 → T < 2 ^ fb → (2 ^ fb + T) * 2 ^ (63 - fb) < 2 ^ 64
+top_small fb T small below =
+    let top = pow_split (fb + 1) (63 - fb) 64 (omega only small) in
+    let split = pow_split fb 1 (fb + 1) refl in
+    let less : 2 ^ fb + T < 2 ^ (fb + 1) = omega only (below, split) in
+    rw top (mul-lt-mul_of_pos_right less (pos_pow (63 - fb)))
+
+pub whole_less : (fb u M : ℕ) → M < 2 ^ (fb + 1) → M * 2 ^ u / 2 ^ fb < 2 ^ (u + 1)
+whole_less fb u M big =
+    let both = pow_split (u + 1) fb (fb + 1 + u) omega in
+    let top = pow_split (fb + 1) u (fb + 1 + u) refl in
+    let times : M * 2 ^ u < 2 ^ (fb + 1) * 2 ^ u = mul-lt-mul_of_pos_right big (pos_pow u) in
+    (div-lt_iff_lt-mul (pos_pow fb)).1 (omega only (times, top, both))
+
+pub whole_least : (fb u M : ℕ) → 2 ^ fb ≤ M → 2 ^ u ≤ M * 2 ^ u / 2 ^ fb
+whole_least fb u M least =
+    let times : 2 ^ fb * 2 ^ u ≤ M * 2 ^ u = mul-le-mul_right (2 ^ u) least in
+    (le-div_iff_mul-le (pos_pow fb)).1 (grind only times)
