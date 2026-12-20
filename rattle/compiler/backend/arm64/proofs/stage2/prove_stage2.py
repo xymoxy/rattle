@@ -632,13 +632,14 @@ def build_emit_source(out_rt: Path) -> None:
     methods: list[tuple[str, str]] = [
         ("home", "        ensures { result ≡ specs.home_of self.now.homes local }"),
         ("scalar_ty_of", "        requires { Owns self.now.types.old c }\n        ensures { result ≡ specs.scalar_of_view (view_in self.now.types.old c) }"),
+        ("load_generic_table", "        requires { rd < 31 × (rd ≡ 15 → ⊥) × (rd ≡ 29 → ⊥) × buf_specs.LastNotStore self.old.b × specs.GenericArgWordOk self.old.homes arg × specs.AgreesTables self.old.interner.old }\n        ensures { specs.EmitsLoadGenericTable self.old self.new arg rd result }"),
         ("resolve_ty", "        ensures { ResOk (handle_for self.now.env ty) result × (OwnsAll self.now.types.old self.now.env → ResOwned self.now.types.old result) }"),
         ("operand_ty", "        ensures { ResOk (specs.operand_ty_spec self.now.homes self.now.env op) result × (specs.OperandOwned self.now.types.old self.now.homes self.now.env op → ResOwned self.now.types.old result) }"),
-        ("load_word", "        requires { rd < 31 × (rd ≡ 15 → ⊥) × specs.WordOperandOk self.old.homes op × buf_specs.LastNotStore self.old.b }\n        ensures { specs.EmitsLoadWord self.old self.new op rd }"),
-        ("load_128", "        requires { lo < 31 × hi < 31 × (lo ≡ hi → ⊥) × (lo ≡ 15 → ⊥) × (hi ≡ 15 → ⊥) × (lo ≡ 29 → ⊥) × buf_specs.LastNotStore self.old.b }\n        ensures { specs.EmitsLoad128 self.old self.new op lo hi }"),
-        ("store_word", "        requires { rs < 32 × (rs ≡ 15 → ⊥) × specs.WordSizeOk (specs.home_of self.old.homes to).size }\n        ensures { specs.EmitsStoreWord self.old self.new to rs }"),
-        ("store_128", "        requires { lo < 32 × hi < 32 × (lo ≡ 15 → ⊥) × (hi ≡ 15 → ⊥) }\n        ensures { specs.EmitsStore128 self.old self.new to lo hi }"),
-        ("write_operand_to", "        requires { buf_specs.PatchesInBounds self.old.b × dst_reg < 32 × (dst_reg ≡ 9 → ⊥) × (dst_reg ≡ 15 → ⊥) × buf_specs.LastNotStore self.old.b × specs.OperandOwned self.old.types.old self.old.homes self.old.env op }\n        ensures { specs.EmitsWriteOperandTo self.old self.new op dst_reg dst_off result }"),
+        ("load_word", "        requires { rd < 31 × (rd ≡ 15 → ⊥) × specs.WordOperandOk self.old.homes op × buf_specs.LastNotStore self.old.b }\n        ensures { specs.EmitsLoadWord self.old self.new op rd }\n        ensures kept { specs.KeepsInterner self.old self.new }"),
+        ("load_128", "        requires { lo < 31 × hi < 31 × (lo ≡ hi → ⊥) × (lo ≡ 15 → ⊥) × (hi ≡ 15 → ⊥) × (lo ≡ 29 → ⊥) × buf_specs.LastNotStore self.old.b }\n        ensures { specs.EmitsLoad128 self.old self.new op lo hi }\n        ensures kept { specs.KeepsInterner self.old self.new }"),
+        ("store_word", "        requires { rs < 32 × (rs ≡ 15 → ⊥) × specs.WordSizeOk (specs.home_of self.old.homes to).size }\n        ensures { specs.EmitsStoreWord self.old self.new to rs }\n        ensures kept { specs.KeepsInterner self.old self.new }"),
+        ("store_128", "        requires { lo < 32 × hi < 32 × (lo ≡ 15 → ⊥) × (hi ≡ 15 → ⊥) }\n        ensures { specs.EmitsStore128 self.old self.new to lo hi }\n        ensures kept { specs.KeepsInterner self.old self.new }"),
+        ("write_operand_to", "        requires { buf_specs.PatchesInBounds self.old.b × dst_reg < 32 × (dst_reg ≡ 9 → ⊥) × (dst_reg ≡ 15 → ⊥) × buf_specs.LastNotStore self.old.b × specs.OperandOwned self.old.types.old self.old.homes self.old.env op }\n        ensures { specs.EmitsWriteOperandTo self.old self.new op dst_reg dst_off result }\n        ensures kept { specs.KeepsInterner self.old self.new }"),
         ("eval_place", "        requires { dst_reg < 31 × (dst_reg ≡ 11 → ⊥) × (dst_reg ≡ 12 → ⊥) × (dst_reg ≡ 15 → ⊥) × (dst_reg ≡ 29 → ⊥) × buf_specs.LastNotStore self.old.b × OwnsAll self.old.types.old self.old.env × specs.PlaceWordOk self.old.homes place.now }\n        ensures { specs.EmitsEvalPlace self.old self.new place.now dst_reg result }"),
     ]
 
@@ -678,7 +679,7 @@ def build_emit_source(out_rt: Path) -> None:
         "use base::ItemId;",
         "use foreign::Crossing;",
         "use layout::{Concrete, Environment, Types, View};",
-        "use mir::{Local, Operand, Place, Projection, Ty};",
+        "use mir::{GenericArg, Local, Operand, Place, Projection, Ty};",
         "use std::collections::HashMap;",
         "ghost { use Rattle.arm64_buf.specs as buf_specs };",
         "ghost { from Rattle.layout.specs.Internal.Lookups use handle_for };",

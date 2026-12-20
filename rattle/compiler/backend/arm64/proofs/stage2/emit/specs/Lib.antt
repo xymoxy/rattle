@@ -17,17 +17,17 @@ from Arm64Stage2.Exec use Execs
 from Arm64Stage2.LoopLemmas use PlainWrite, in_range
 from Arm64Stage2.StepLemmas use Frame
 from Rattle.arm64_buf.specs use
-    BufAppended, CopyFixedPost, CopyFixedPre, HasFrame, LastNotStore, PatchesInBounds,
+    BufAppended, CopyFixedPost, CopyFixedPre, EmitsLoadItemAddr, HasFrame, LastNotStore, PatchesInBounds,
     ResolvedWindow, eff_addr
 from Rattle.arm64_buf.types use CodeBuf, ItemKey
 from Rattle.arm64_emit.specs.RealTypes use
     Grows, ResOk, elem_step, field_step, view_in
 from Rattle.arm64_emit.types use CalleeKey, FnCtx, Home, Interner
 from Rattle.layout.specs.Interpreting use Known, Owns, OwnsAll, size_in
-from Rattle.layout.specs.Internal.Lookups use handle_for, scalar_index
+from Rattle.layout.specs.Internal.Lookups use handle_for, scalar_index, value_at
 from Rattle.layout.types use concrete-Concrete as Concrete, error-Error as Error, types-View as View
 from Rattle.mir.specs.Types.Rvalues.RvaluePlace use Place
-from Rattle.mir.types use rvalue-Operand as Operand, rvalue-Projection as Projection, ty-Ty as Ty
+from Rattle.mir.types use rvalue-GenericArg as GenericArg, rvalue-Operand as Operand, rvalue-Projection as Projection, ty-Ty as Ty
 from RattleGenerated.Prelude use Err, Ok, Result
 from RattleArm64.Step use Registers, all_read, all_write, read_xzr, sp_aligned
 from RattleArm64.Words use from_signed, read_le, trunc, write_le
@@ -452,3 +452,80 @@ AgreesTables it = EntriesIn (λ k. k) it.table_map it.tables
 
 abbrev pub AgreesForeign : Interner → Type 0
 AgreesForeign it = EntriesIn (λ k. k) it.foreign_map it.foreign_adapters
+
+-- A function that doesn't intern leaves the interner and the table of foreign adapters as they were.
+abbrev pub KeepsInterner : FnCtx → FnCtx → Type 0
+KeepsInterner old new = (new.interner ≡ old.interner) × (new.foreign_adapters ≡ old.foreign_adapters)
+
+-- ---- `load_generic_table`
+
+abbrev pub GenericArgWordOk : List Home → GenericArg → Type 0
+GenericArgWordOk _ (GenericArg.Known _) = Unit
+GenericArgWordOk homes (GenericArg.FromTable op) = WordOperandOk homes op
+GenericArgWordOk homes (GenericArg.TablePart op _) = WordOperandOk homes op
+
+abbrev pub LoadGenericTablePre : (frame : ℕ) → List Home → GenericArg → Rights → Cpu Registers → Type 0
+LoadGenericTablePre _ _ (GenericArg.Known _) _ _ = Unit
+LoadGenericTablePre frame homes (GenericArg.FromTable op) rights cpu =
+    LoadWordPre frame homes op rights cpu
+LoadGenericTablePre frame homes (GenericArg.TablePart op pidx) rights cpu =
+    HasFrame frame cpu.registers
+    × LoadWordPre frame homes op rights cpu
+    × (all_read rights (trunc 64 (eval_word_op homes cpu op + (pidx * 16 + 8))) 8 ≡ true)
+
+-- `Known idx` is the table that the interner gives the handle of `env[idx]`, if there is one.
+abbrev pub EmitsLoadGenericTableBody : FnCtx → FnCtx → GenericArg → (rd : ℕ) → Result Unit (List ℕ) → Type 0
+EmitsLoadGenericTableBody old new arg rd res =
+    elim arg [
+        | GenericArg.Known idx ↦
+            elim (value_at old.env idx) [
+              | Err _ ↦ (e : List ℕ) × (res ≡ Err e)
+              | Ok c ↦
+                  (res ≡ Ok tt)
+                  × (tid : ℕ)
+                  × InternerGrows old.interner.old new.interner.old
+                  × TableAt new.interner.old tid c
+                  × EmitsLoadItemAddr old.b new.b rd (record { kind = 3; id = tid; extra = 0 }) 0
+                  × LastNotStore new.b
+            ]
+        | GenericArg.FromTable op ↦
+            (res ≡ Ok tt)
+            × (new.interner ≡ old.interner)
+            × (added : List ℕ)
+            × (new.b.words ≡ old.b.words ++ added)
+            × (new.b.frame ≡ old.b.frame)
+            × (new.b.after_label ≡ old.b.after_label)
+            × (new.b.labels ≡ old.b.labels)
+            × (new.b.patches ≡ old.b.patches)
+            × (new.b.fixups ≡ old.b.fixups)
+            × (new.b.short_branches ≡ old.b.short_branches)
+            × LastNotStore new.b
+            × Execs added (LoadWordPre old.b.frame old.homes op)
+                (λ before after.
+                  (after.registers.x rd ≡ eval_word_op old.homes before op)
+                  × Frame (λ i. eqb i rd || eqb i 15) false false false before after)
+        | GenericArg.TablePart op pidx ↦
+            (res ≡ Ok tt)
+            × (new.interner ≡ old.interner)
+            × (added : List ℕ)
+            × (new.b.words ≡ old.b.words ++ added)
+            × (new.b.frame ≡ old.b.frame)
+            × (new.b.after_label ≡ old.b.after_label)
+            × (new.b.labels ≡ old.b.labels)
+            × (new.b.patches ≡ old.b.patches)
+            × (new.b.fixups ≡ old.b.fixups)
+            × (new.b.short_branches ≡ old.b.short_branches)
+            × LastNotStore new.b
+            × Execs added (LoadGenericTablePre old.b.frame old.homes (GenericArg.TablePart op pidx))
+                (λ before after.
+                  (after.registers.x rd ≡ read_le 8 before.bytes (trunc 64 (eval_word_op old.homes before op + (pidx * 16 + 8))))
+                  × Frame (λ i. eqb i rd || eqb i 15) false false false before after)
+      ]
+
+abbrev pub EmitsLoadGenericTable : FnCtx → FnCtx → GenericArg → (rd : ℕ) → Result Unit (List ℕ) → Type 0
+EmitsLoadGenericTable old new arg rd res =
+    (new.homes ≡ old.homes)
+    × (new.types ≡ old.types)
+    × (new.env ≡ old.env)
+    × (new.foreign_adapters ≡ old.foreign_adapters)
+    × EmitsLoadGenericTableBody old new arg rd res

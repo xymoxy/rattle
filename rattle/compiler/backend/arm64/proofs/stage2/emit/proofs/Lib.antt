@@ -2369,6 +2369,7 @@ snoc_at xs new c hp =
 
 mod _ where
   from Rattle.arm64_emit.crate.needs use
+      impl-FnCtx-a-b-load_generic_table-returns-goal,
       impl-Interner-intern_foreign-returns-goal, impl-Interner-intern_foreign-returns-in-Some-goal,
       impl-Interner-intern_callee-returns-goal, impl-Interner-intern_callee-returns-in-Some-goal,
       impl-Interner-intern_table-returns-goal, impl-Interner-intern_table-returns-in-Some-goal
@@ -2437,3 +2438,132 @@ mod _ where
          foreign = λ i a h. g.foreign i a (snoc_keeps known.args.self.old.foreign_adapters known.borrow-push.new known.args.adapter_id hp i a h) },
        subst (λ n. get_elem? known.args.self.new.foreign_adapters n ≡ some known.args.adapter_id) (sym hlen)
          (g.foreign _ known.args.adapter_id (snoc_at known.args.self.old.foreign_adapters known.borrow-push.new known.args.adapter_id hp)))
+
+  from Rattle.arm64_emit.specs use EmitsLoadGenericTableBody, LoadGenericTablePre
+  from Rattle.arm64_buf.specs use EmitsLoadItemAddr
+  from Rattle.layout.specs.Internal.Lookups use value_at
+  from Rattle.mir.types use rvalue-GenericArg as GenericArg
+
+  pub impl-FnCtx-a-b-load_generic_table-returns {𝓁} : impl-FnCtx-a-b-load_generic_table-returns-goal {𝓁}
+  impl-FnCtx-a-b-load_generic_table-returns known =
+      let (hrd_lt, hrd15, hrd29, hlns0, hargok, hagree) = known.requires in
+      elim known.match-arg.branch [
+        | inl way ↦
+            let idx = way.in-Known.field-0 in
+            let c = way.in_ok-c.field-0 in
+            let hval : value_at known.args.self.old.env idx ≡ Ok c =
+              elim way.lookup.result as (λ r.
+                  r ≡ value_at known.args.self.old.env idx
+                  → elim r [ | Ok value ↦ (way.map_err-c.result ≡ Ok value) × _ | Err error ↦ (mapped : _) × (way.map_err-c.result ≡ Err mapped) × _ ]
+                  → value_at known.args.self.old.env idx ≡ Ok c) [
+                | Ok v ↦ λ hlu hm.
+                    let he : way.map_err-c.result ≡ Ok v = hm.0 in
+                    let hvc : v ≡ c = grind only (sym he ∙ way.in_ok-c.is) in
+                    sym hlu ∙ ap Ok hvc
+                | Err _ ↦ λ _ hm.
+                    let (_, he, _) = hm in
+                    absurd (grind only (sym he ∙ way.in_ok-c.is))
+              ] way.lookup.ensures.value way.map_err-c.ensures.value in
+            let (w0, w1, w2, hw, hd0, hd1, hd2, hfx, hlb, hpa, hfr, hal, hsb) = way.load_item_addr.ensures.value in
+            let hlns : LastNotStore way.borrow-load_item_addr.new =
+              last_not_store_snoc (known.args.self.old.b.words ++ [ w0, w1 ]) way.borrow-load_item_addr.new w2
+                (hw ∙ sym (app_assoc known.args.self.old.b.words [ w0, w1 ] [ w2 ])) hd2 refl in
+            let hself = way.end-self in
+            let hb : known.args.self.new.b ≡ way.borrow-load_item_addr.new = ap (λ s. s.b) hself in
+            let hit : known.args.self.new.interner.old ≡ way.borrow-intern_table.new = ap (λ s. s.interner.old) hself in
+            let hia : EmitsLoadItemAddr known.args.self.old.b known.args.self.new.b known.args.rd
+                (record { kind = 3; id = way.intern_table-tid.result; extra = 0 }) 0 =
+              subst (λ b. EmitsLoadItemAddr known.args.self.old.b b known.args.rd
+                (record { kind = 3; id = way.intern_table-tid.result; extra = 0 }) 0) (sym hb)
+                way.load_item_addr.ensures.value in
+            let (hgrows, htbl) = way.intern_table-tid.ensures.value in
+            let ok_r : Result Unit (List ℕ) = Ok tt in
+            (ap (λ s. s.homes) hself,
+             ap (λ s. s.types) hself,
+             ap (λ s. s.env) hself,
+             ap (λ s. s.foreign_adapters) hself,
+             subst (λ a. EmitsLoadGenericTableBody known.args.self.old known.args.self.new a known.args.rd ok_r) (sym way.in-Known.is)
+               (subst (λ r. elim r [
+                 | Err _ ↦ (e : List ℕ) × (ok_r ≡ Err e)
+                 | Ok cc ↦
+                     (ok_r ≡ Ok tt)
+                     × (tid : ℕ)
+                     × InternerGrows known.args.self.old.interner.old known.args.self.new.interner.old
+                     × TableAt known.args.self.new.interner.old tid cc
+                     × EmitsLoadItemAddr known.args.self.old.b known.args.self.new.b known.args.rd (record { kind = 3; id = tid; extra = 0 }) 0
+                     × LastNotStore known.args.self.new.b
+                 ]) (sym hval)
+                 (refl, way.intern_table-tid.result,
+                  subst (λ it. InternerGrows known.args.self.old.interner.old it) (sym hit) hgrows,
+                  subst (λ it. TableAt it way.intern_table-tid.result c) (sym hit) htbl,
+                  hia, subst LastNotStore (sym hb) hlns)))
+        | inr (inl way) ↦
+            let (hh, ht, he, added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns, run) = way.load_word.ensures.value in
+            let (hit, hfa) = way.load_word.ensures.kept in
+            (hh, ht, he, hfa,
+             subst (λ a. EmitsLoadGenericTableBody known.args.self.old known.args.self.new a known.args.rd (Ok tt)) (sym way.in-FromTable.is)
+               (refl, hit, added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns, run))
+        | inr (inr way) ↦
+            let pidx = way.in-TablePart.field-1 in
+            let op = way.in-TablePart.field-0 in
+            let (hh, ht, he, added1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, hlns1, run1) = way.load_word-in-TablePart.ensures.value in
+            let (hit1, hfa1) = way.load_word-in-TablePart.ensures.kept in
+            let (added2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, hlns2, run2) =
+              load_at_unforwarded way.borrow-load_word-in-TablePart.new.b way.borrow-load_at.new {w = Width.B64} hlns1 way.load_at.ensures.value in
+            let hself = way.end-self in
+            let hb : known.args.self.new.b ≡ way.borrow-load_at.new = ap (λ s. s.b) hself in
+            let hpoff : way.wrapping_add-poff.result ≡ Rattle.core.specs.Numbers.Int.wrapped 64 (pos (pidx * 16 + 8)) =
+              grind only (way.wrapping_mul.ensures.value, way.wrapping_add-poff.ensures.value, way.ranges-pidx.pidx) in
+            let heff : (r : Registers) → eff_addr r known.args.rd way.wrapping_add-poff.result ≡ trunc 64 (r.x known.args.rd + (pidx * 16 + 8)) =
+              λ r. grind only (hpoff, way.ranges-pidx.pidx, hrd_lt) in
+            let hsp : (r : Registers) → sp_aligned r known.args.rd ≡ true =
+              λ r. grind only hrd_lt in
+            let run_all : Execs (added1 ++ added2) (LoadGenericTablePre known.args.self.old.b.frame known.args.self.old.homes (GenericArg.TablePart op pidx))
+                (λ before after.
+                  (after.registers.x known.args.rd ≡ read_le 8 before.bytes (trunc 64 (eval_word_op known.args.self.old.homes before op + (pidx * 16 + 8))))
+                  × Frame (λ i. eqb i known.args.rd || eqb i 15) false false false before after) =
+              exec_conseq (added1 ++ added2)
+                (λ _ _ p. p)
+                (λ before after (mid, (hval, fr1), (hld, fr2)).
+                  let haddr_eq : eff_addr mid.registers known.args.rd way.wrapping_add-poff.result ≡ trunc 64 (eval_word_op known.args.self.old.homes before op + (pidx * 16 + 8)) =
+                    heff mid.registers ∙ ap (λ v. trunc 64 (v + (pidx * 16 + 8))) hval in
+                  (hld ∙ ap (λ a. read_le 8 mid.bytes a) haddr_eq ∙ ap (λ m. read_le 8 m (trunc 64 (eval_word_op known.args.self.old.homes before op + (pidx * 16 + 8)))) (fr1.other_mem refl),
+                   frame_trans fr1 fr2))
+                (exec_seq added1 added2
+                  (exec_conseq added1
+                    (λ _ _ p. p.1)
+                    (λ _ _ q. q)
+                    run1)
+                  (λ rights before mid (hfr_pre, hlw_pre, hall_pre) (hval, fr1).
+                    let hfr_mid : HasFrame known.args.self.old.b.frame mid.registers =
+                      λ hpos.
+                        let (hsp_eq, hsp_al) = hfr_pre hpos in
+                        let hsp_m : mid.registers.sp ≡ before.registers.sp = fr1.other_sp refl in
+                        let hx_m : mid.registers.x 29 ≡ before.registers.x 29 = fr1.other_x 29 (grind only hrd29) in
+                        (ap (trunc 64) hsp_m ∙ hsp_eq ∙ ap (λ x. trunc 64 (trunc 64 x + (2 ^ 64 - known.args.self.old.b.frame))) (sym hx_m),
+                         ap (λ s. s % 16) hsp_m ∙ hsp_al) in
+                    let haddr_eq : eff_addr mid.registers known.args.rd way.wrapping_add-poff.result ≡ trunc 64 (eval_word_op known.args.self.old.homes before op + (pidx * 16 + 8)) =
+                      heff mid.registers ∙ ap (λ v. trunc 64 (v + (pidx * 16 + 8))) hval in
+                    (subst (λ f. HasFrame f mid.registers) (sym hfr1) hfr_mid,
+                     hsp mid.registers,
+                     subst (λ a. all_read rights a 8 ≡ true) (sym haddr_eq) hall_pre))
+                  run2) in
+            let hw_all : known.args.self.new.b.words ≡ known.args.self.old.b.words ++ (added1 ++ added2) =
+              ap (λ b. b.words) hb ∙ hw2 ∙ ap (λ xs. xs ++ added2) hw1 ∙ app_assoc known.args.self.old.b.words added1 added2 in
+            (ap (λ s. s.homes) hself ∙ hh,
+             ap (λ s. s.types) hself ∙ ht,
+             ap (λ s. s.env) hself ∙ he,
+             ap (λ s. s.foreign_adapters) hself ∙ hfa1,
+             subst (λ a. EmitsLoadGenericTableBody known.args.self.old known.args.self.new a known.args.rd (Ok tt)) (sym way.in-TablePart.is)
+               (refl,
+                ap (λ s. s.interner) hself ∙ hit1,
+                added1 ++ added2, hw_all,
+                ap (λ b. b.frame) hb ∙ hfr2 ∙ hfr1,
+                ap (λ b. b.after_label) hb ∙ hal2 ∙ hal1,
+                ap (λ b. b.labels) hb ∙ hlb2 ∙ hlb1,
+                ap (λ b. b.patches) hb ∙ hpa2 ∙ hpa1,
+                ap (λ b. b.fixups) hb ∙ hfx2 ∙ hfx1,
+                ap (λ b. b.short_branches) hb ∙ hsb2 ∙ hsb1,
+                subst LastNotStore (sym hb) hlns2,
+                run_all))
+      ]
