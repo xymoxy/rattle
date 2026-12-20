@@ -437,7 +437,6 @@ impl CodeBuf {
 
     /// Inline copy of `size` bytes from `[src_reg + src_off]` to `[dst_reg + dst_off]`.
     /// Clobbers X9, X10, X11, X12, X15.
-    #[partial]
     pub fn copy_fixed(&mut self, dst: u32, dst_off: i64, src: u32, src_off: i64, size: u64) {
         if size == 0 {
             return;
