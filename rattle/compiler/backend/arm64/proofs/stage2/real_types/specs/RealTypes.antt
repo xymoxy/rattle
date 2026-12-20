@@ -1,0 +1,294 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the real `layout` and `mir` crates promise, in the words that the arm64 emitter's specs use.
+-- A `Types` is its `Known` model. `Environment::resolve` is `handle_for`, and `size_in`, `shape_in`
+-- and `Shows` say what `layout`, `try_shape` and `view` found. `Grows` is what `Learns` keeps.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.layout.specs.Interpreting use IsLaidOut, Known, Learns, Owns, OwnsAll, Shows, size_in, shape_in
+from RattleUsable.Conditions use Each
+from Rattle.layout.specs.Internal.Lookups use handle_for, scalar_at
+from Rattle.layout.specs.Internal.Nodes use first_node
+from Rattle.layout.specs.Internal.Ranges use IsAt
+from Rattle.mir.types use ty-Ty as Ty
+from Rattle.layout.specs.Shape use at_field, first_of_pair, offsets_in, second_of_pair, types_in
+from RattleLanguage.Options use bind
+from Rattle.layout.specs.Types.Shape use Shape
+from Rattle.layout.types use
+    concrete-Concrete as Concrete, concrete-Node as Node, error-Error as Error, types-View as View
+from RattleGenerated.Prelude use Err, Ok, Result, ⊤
+from native.Bool use ltb
+from native.Bool use ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use get_elem?-eq-none
+from Rattle.layout.specs.Handles use scalars
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Option use Option, none, none-ne-some, some, some_inj
+from std.Path use ◌≡◌
+
+-- A `Result` that has had its error turned into a message.
+abbrev pub ResOk : {A : Type 0} → Result A Error → Result A (List ℕ) → Type 0
+ResOk (Ok a) r = r ≡ Ok a
+ResOk (Err _) r = (s : List ℕ) × (r ≡ Err s)
+
+-- A handle that a result has is one of the table's.
+abbrev pub ResOwned : {E : Type 0} → Known → Result Concrete E → Type 0
+ResOwned known (Ok c) = Owns known c
+ResOwned _ (Err _) = ⊤
+
+-- The node of a handle that is not a scalar's.
+abbrev pub node_in : Known → Concrete → Option Node
+node_in known ty = cond (ltb ty.index first_node) none (get_elem? known.nodes (ty.index - first_node))
+
+abbrev pub view_of_node : Node → Option View
+view_of_node (Node.Array e n) = some (View.Array e n)
+view_of_node (Node.Simd e n) = some (View.Simd e n)
+view_of_node (Node.MaybeUninit e) = some (View.MaybeUninit e)
+view_of_node (Node.Instance _ id) = some (View.Instance id)
+view_of_node (Node.Const n) = some (View.Const n)
+view_of_node (Node.Witness _ id) = some (View.Witness id)
+view_of_node _ = none
+
+abbrev pub view_with : Option Ty → Option View → Option View
+view_with (some s) _ = some (View.Scalar s)
+view_with none other = other
+
+-- What `Types::view` gives, as a function of the table.
+abbrev pub view_in : Known → Concrete → Option View
+view_in known ty =
+    view_with (scalar_at ty) (elim (node_in known ty) [ some n ↦ view_of_node n | none ↦ none ])
+
+-- What a table keeps when it learns more.
+pub record Grows (old new : Known) : Type 0 where
+  pub owns : (h : Concrete) → Owns old h → Owns new h
+  pub sizes : (ty : Concrete) (n : ℕ) → size_in old ty ≡ some n → size_in new ty ≡ some n
+  pub shapes : (ty : Concrete) (sh : Shape) → shape_in old ty ≡ some sh → shape_in new ty ≡ some sh
+  pub shows : (h : Concrete) (v : View) → Shows old h v → Shows new h v
+
+pub grows_refl : (k : Known) → Grows k k
+grows_refl k = record {
+  owns = λ _ h. h;
+  sizes = λ _ _ h. h;
+  shapes = λ _ _ h. h;
+  shows = λ _ _ h. h;
+}
+
+pub grows_trans : {a b c : Known} → Grows a b → Grows b c → Grows a c
+grows_trans g1 g2 = record {
+  owns = λ h o. g2.owns h (g1.owns h o);
+  sizes = λ ty n s. g2.sizes ty n (g1.sizes ty n s);
+  shapes = λ ty sh s. g2.shapes ty sh (g1.shapes ty sh s);
+  shows = λ h v s. g2.shows h v (g1.shows h v s);
+}
+
+pub learns_grows : {a b : Known} {P : _ → Type 0} → Learns a b P → Grows a b
+learns_grows l = record {
+  owns = l.owns;
+  sizes = l.sizes;
+  shapes = l.shapes;
+  shows = l.shows;
+}
+
+-- A field's offset and type, as `Shape::field` has them.
+abbrev pub pair_of : Option ℕ → Option Concrete → Option (ℕ × Concrete)
+pair_of (some o) (some t) = some (o, t)
+pair_of _ _ = none
+
+abbrev pub field_of_shape : Option Shape → (variant index : ℕ) → Option (ℕ × Concrete)
+field_of_shape (some sh) v f = pair_of (at_field (offsets_in sh.parts) v f) (at_field (types_in sh.parts) v f)
+field_of_shape none _ _ = none
+
+abbrev pub field_by_view : Option View → Option Shape → (variant index : ℕ) → Option (ℕ × Concrete)
+field_by_view none _ _ _ = none
+field_by_view (some (View.MaybeUninit inner)) _ _ _ = some (0, inner)
+field_by_view (some _) sh v f = field_of_shape sh v f
+
+abbrev pub field_sz : Option ℕ → Option View → Option Shape → (variant index : ℕ) → Option (ℕ × Concrete)
+field_sz none _ _ _ _ = none
+field_sz (some _) w sh v f = field_by_view w sh v f
+
+-- The offset and the type of a field of a type, once `layout` has measured it.
+abbrev pub field_step : Known → Concrete → (variant index : ℕ) → Option (ℕ × Concrete)
+field_step known cur v f = field_sz (size_in known cur) (view_in known cur) (shape_in known cur) v f
+
+abbrev pub elem_of : Option ℕ → Concrete → Option (ℕ × Concrete)
+elem_of (some n) e = some (n, e)
+elem_of none _ = none
+
+abbrev pub elem_by_view : Option View → (Concrete → Option ℕ) → Option (ℕ × Concrete)
+elem_by_view (some (View.Array e _)) sz = elem_of (sz e) e
+elem_by_view (some (View.Simd e _)) sz = elem_of (sz e) e
+elem_by_view _ _ = none
+
+-- The size and the type of an element of an array or a vector.
+abbrev pub elem_step : Known → Concrete → Option (ℕ × Concrete)
+elem_step known cur = elem_by_view (view_in known cur) (size_in known)
+
+-- ---- What a table that grows keeps
+
+pub scalar_none : (ty : Concrete) → first_node ≤ ty.index → scalar_at ty ≡ none
+unfolding scalar_at
+scalar_none ty h = get_elem?-eq-none scalars {n = ty.index} (omega only h)
+
+pub node_in_at : {k : Known} {ty : Concrete} {node : Node} → IsAt k.nodes ty.index node → node_in k ty ≡ some node
+node_in_at {k} {ty} {node} h =
+    let hl : ltb ty.index first_node ≡ false = (ltb-eq-false_iff ty.index first_node).1 h.high in
+    ap (λ b. cond b none (get_elem? k.nodes (ty.index - first_node))) hl ∙ h.found
+
+pub view_via_node : {k : Known} {ty : Concrete} {node : Node} {v : View}
+    → IsAt k.nodes ty.index node → view_of_node node ≡ some v → view_in k ty ≡ some v
+view_via_node {k} {ty} h hv =
+    ap (λ o. view_with o (elim (node_in k ty) [ some n ↦ view_of_node n | none ↦ none ])) (scalar_none ty h.high)
+    ∙ ap (λ o. elim o [ some n ↦ view_of_node n | none ↦ none ]) (node_in_at {k = k} h)
+    ∙ hv
+
+pub shows_view : {k : Known} {ty : Concrete} {v : View} → Shows k ty v → view_in k ty ≡ some v
+shows_view {k} {ty} {v = View.Scalar s} h = ap (λ o. view_with o (elim (node_in k ty) [ some n ↦ view_of_node n | none ↦ none ])) h
+shows_view {k} {v = View.Array e n} h = view_via_node {k = k} h refl
+shows_view {k} {v = View.Simd e n} h = view_via_node {k = k} h refl
+shows_view {k} {v = View.MaybeUninit e} h = view_via_node {k = k} h refl
+shows_view {k} {v = View.Instance id} h = view_via_node {k = k} h.1 refl
+shows_view {k} {v = View.Const n} h = view_via_node {k = k} h refl
+shows_view {k} {v = View.Witness id} h = view_via_node {k = k} h.1 refl
+
+pub isat_of_node : {k : Known} {ty : Concrete} {n : Node} → node_in k ty ≡ some n → IsAt k.nodes ty.index n
+isat_of_node {k} {ty} {n} h =
+    elim (ltb ty.index first_node) as (λ b. ltb ty.index first_node ≡ b → cond b none (get_elem? k.nodes (ty.index - first_node)) ≡ some n → IsAt k.nodes ty.index n) [
+      | true ↦ λ _ hh. absurd (none-ne-some n hh)
+      | false ↦ λ hb hh. record { high = (ltb-eq-false_iff ty.index first_node).0 hb; found = hh }
+    ] refl h
+
+pub node_shows : {k : Known} {ty : Concrete} {n : Node} {v : View}
+    → IsAt k.nodes ty.index n → view_of_node n ≡ some v → Shows k ty v
+node_shows {k} {ty} {n = Node.Array e c} hi hv = subst (Shows k ty) (some_inj.0 hv) hi
+node_shows {k} {ty} {n = Node.Simd e c} hi hv = subst (Shows k ty) (some_inj.0 hv) hi
+node_shows {k} {ty} {n = Node.MaybeUninit e} hi hv = subst (Shows k ty) (some_inj.0 hv) hi
+node_shows {k} {ty} {n = Node.Instance l id} hi hv = subst (Shows k ty) (some_inj.0 hv) (l, hi)
+node_shows {k} {ty} {n = Node.Const c} hi hv = subst (Shows k ty) (some_inj.0 hv) hi
+node_shows {k} {ty} {n = Node.Witness l id} hi hv = subst (Shows k ty) (some_inj.0 hv) (l, hi)
+node_shows {n = Node.Unknown _} {v} _ hv = absurd (none-ne-some v hv)
+node_shows {n = Node.Argument _ _} {v} _ hv = absurd (none-ne-some v hv)
+
+pub view_shows : {k : Known} {ty : Concrete} {v : View} → view_in k ty ≡ some v → Shows k ty v
+view_shows {k} {ty} {v} h =
+    elim (scalar_at ty) as (λ o. scalar_at ty ≡ o → view_with o (elim (node_in k ty) [ some n ↦ view_of_node n | none ↦ none ]) ≡ some v → Shows k ty v) [
+      | some s ↦ λ hs hv. subst (Shows k ty) (some_inj.0 hv) hs
+      | none ↦ λ hs hv.
+          elim (node_in k ty) as (λ o. node_in k ty ≡ o → elim o [ some n ↦ view_of_node n | none ↦ none ] ≡ some v → Shows k ty v) [
+            | some n ↦ λ hn hvn. node_shows {k = k} (isat_of_node {k = k} hn) hvn
+            | none ↦ λ _ hvn. absurd (none-ne-some v hvn)
+          ] refl hv
+    ] refl h
+
+pub grows_view : {a b : Known} {ty : Concrete} {v : View} → Grows a b → view_in a ty ≡ some v → view_in b ty ≡ some v
+grows_view {a} {b} g h = shows_view {k = b} (g.shows _ _ (view_shows {k = a} h))
+
+-- ---- A field or an element that is found stays found
+
+pub fos_mono : {sa sb : Option Shape} {v f : ℕ} {r : ℕ × Concrete}
+    → ((sh : Shape) → sa ≡ some sh → sb ≡ some sh)
+    → field_of_shape sa v f ≡ some r → field_of_shape sb v f ≡ some r
+fos_mono {sa = some sh} {v = v} {f = f} hs h = ap (λ o. field_of_shape o v f) (hs sh refl) ∙ h
+fos_mono {sa = none} {r = r} _ h = absurd (none-ne-some r h)
+
+pub fbv_mono : (w : View) {sa sb : Option Shape} {v f : ℕ} {r : ℕ × Concrete}
+    → ((sh : Shape) → sa ≡ some sh → sb ≡ some sh)
+    → field_by_view (some w) sa v f ≡ some r → field_by_view (some w) sb v f ≡ some r
+fbv_mono (View.Scalar _) hs h = fos_mono hs h
+fbv_mono (View.Array _ _) hs h = fos_mono hs h
+fbv_mono (View.Simd _ _) hs h = fos_mono hs h
+fbv_mono (View.MaybeUninit _) _ h = h
+fbv_mono (View.Instance _) hs h = fos_mono hs h
+fbv_mono (View.Const _) hs h = fos_mono hs h
+fbv_mono (View.Witness _) hs h = fos_mono hs h
+
+pub fsz_mono : {sza szb : Option ℕ} {wa wb : Option View} {sa sb : Option Shape} {v f : ℕ} {r : ℕ × Concrete}
+    → ((n : ℕ) → sza ≡ some n → szb ≡ some n)
+    → ((w : View) → wa ≡ some w → wb ≡ some w)
+    → ((sh : Shape) → sa ≡ some sh → sb ≡ some sh)
+    → field_sz sza wa sa v f ≡ some r → field_sz szb wb sb v f ≡ some r
+fsz_mono {sza = none} {r = r} _ _ _ h = absurd (none-ne-some r h)
+fsz_mono {sza = some n} {wa = none} {r = r} _ _ _ h = absurd (none-ne-some r h)
+fsz_mono {sza = some n} {szb = szb} {wa = some w} {wb = wb} {sb = sb} {v = v} {f = f} {r = r} hn hw hs h =
+    subst (λ x. field_sz x wb sb v f ≡ some r) (sym (hn n refl))
+      (subst (λ y. field_sz (some n) y sb v f ≡ some r) (sym (hw w refl)) (fbv_mono w hs h))
+
+pub field_step_mono : {a b : Known} → Grows a b → (c : Concrete) (v f : ℕ) {r : ℕ × Concrete}
+    → field_step a c v f ≡ some r → field_step b c v f ≡ some r
+field_step_mono g c v f h = fsz_mono (g.sizes c) (λ w hw. grows_view g hw) (g.shapes c) h
+
+pub elem_of_mono : {x y : Option ℕ} {e : Concrete} {r : ℕ × Concrete}
+    → ((n : ℕ) → x ≡ some n → y ≡ some n) → elem_of x e ≡ some r → elem_of y e ≡ some r
+elem_of_mono {x = some n} {e = e} hm h = ap (λ o. elem_of o e) (hm n refl) ∙ h
+elem_of_mono {x = none} {r = r} _ h = absurd (none-ne-some r h)
+
+pub ebv_mono : (w : View) {sza szb : Concrete → Option ℕ} {r : ℕ × Concrete}
+    → ((e : Concrete) (n : ℕ) → sza e ≡ some n → szb e ≡ some n)
+    → elem_by_view (some w) sza ≡ some r → elem_by_view (some w) szb ≡ some r
+ebv_mono (View.Array e _) hs h = elem_of_mono (hs e) h
+ebv_mono (View.Simd e _) hs h = elem_of_mono (hs e) h
+ebv_mono (View.Scalar _) {r = r} _ h = absurd (none-ne-some r h)
+ebv_mono (View.MaybeUninit _) {r = r} _ h = absurd (none-ne-some r h)
+ebv_mono (View.Instance _) {r = r} _ h = absurd (none-ne-some r h)
+ebv_mono (View.Const _) {r = r} _ h = absurd (none-ne-some r h)
+ebv_mono (View.Witness _) {r = r} _ h = absurd (none-ne-some r h)
+
+pub elem_step_mono : {a b : Known} → Grows a b → (c : Concrete) {r : ℕ × Concrete}
+    → elem_step a c ≡ some r → elem_step b c ≡ some r
+elem_step_mono {a} {b} g c {r} h =
+    elim (view_in a c) as (λ o. view_in a c ≡ o → elem_by_view o (size_in a) ≡ some r → elem_step b c ≡ some r) [
+      | some w ↦ λ hw h'. subst (λ x. elem_by_view x (size_in b) ≡ some r) (sym (grows_view g hw)) (ebv_mono w (λ e n hn. g.sizes e n hn) h')
+      | none ↦ λ _ h'. absurd (none-ne-some r h')
+    ] refl h
+
+pub elem_step_array : {k : Known} {c a : Concrete} {n esz : ℕ}
+    → view_in k c ≡ some (View.Array a n) → size_in k a ≡ some esz → elem_step k c ≡ some (esz, a)
+elem_step_array {k} {a = a} h hs = ap (λ v. elem_by_view v (size_in k)) h ∙ ap (λ o. elem_of o a) hs
+
+pub elem_step_simd : {k : Known} {c a : Concrete} {n esz : ℕ}
+    → view_in k c ≡ some (View.Simd a n) → size_in k a ≡ some esz → elem_step k c ≡ some (esz, a)
+elem_step_simd {k} {a = a} h hs = ap (λ v. elem_by_view v (size_in k)) h ∙ ap (λ o. elem_of o a) hs
+
+abbrev pub is_mu : View → Bool
+is_mu (View.MaybeUninit _) = true
+is_mu _ = false
+
+pub fbv_nmu : (w : View) {sh : Option Shape} {v f : ℕ} → is_mu w ≡ false → field_by_view (some w) sh v f ≡ field_of_shape sh v f
+fbv_nmu (View.Scalar _) _ = refl
+fbv_nmu (View.Array _ _) _ = refl
+fbv_nmu (View.Simd _ _) _ = refl
+fbv_nmu (View.MaybeUninit _) h = absurd (std.Bool.true≢false h)
+fbv_nmu (View.Instance _) _ = refl
+fbv_nmu (View.Const _) _ = refl
+fbv_nmu (View.Witness _) _ = refl
+
+pub field_step_mu : {k : Known} {c inner : Concrete} {n v f : ℕ}
+    → size_in k c ≡ some n → view_in k c ≡ some (View.MaybeUninit inner) → field_step k c v f ≡ some (0, inner)
+field_step_mu {k} {c} {v = v} {f = f} hn hv =
+    ap (λ o. field_sz o (view_in k c) (shape_in k c) v f) hn ∙ ap (λ o. field_by_view o (shape_in k c) v f) hv
+
+pub field_step_shape : {k : Known} {c : Concrete} {w : View} {n v f : ℕ} {r : ℕ × Concrete}
+    → size_in k c ≡ some n → view_in k c ≡ some w → is_mu w ≡ false
+    → field_of_shape (shape_in k c) v f ≡ some r → field_step k c v f ≡ some r
+field_step_shape {k} {c} {w} {v = v} {f = f} hn hv hm h =
+    ap (λ o. field_sz o (view_in k c) (shape_in k c) v f) hn ∙ ap (λ o. field_by_view o (shape_in k c) v f) hv
+    ∙ fbv_nmu w hm ∙ h
+
+pub fos_some : {sh : Shape} {v f : ℕ} {res : Option (ℕ × Concrete)} {pr : ℕ × Concrete}
+    → first_of_pair res ≡ at_field (offsets_in sh.parts) v f
+    → second_of_pair res ≡ at_field (types_in sh.parts) v f
+    → res ≡ some pr → field_of_shape (some sh) v f ≡ some pr
+fos_some {sh} {v} {f} {pr = pr} h1 h2 hr =
+    ap (λ x. pair_of x (at_field (types_in sh.parts) v f)) (sym h1 ∙ ap first_of_pair hr)
+    ∙ ap (λ y. pair_of (some pr.0) y) (sym h2 ∙ ap second_of_pair hr)
+
+pub owns_at_field : {k : Known} {tss : List (List Concrete)} {v f : ℕ} {t : Concrete}
+    → Each (Each (λ it. Owns k it × IsLaidOut k it)) tss → at_field tss v f ≡ some t → Owns k t
+owns_at_field {k} {tss} {v} {f} {t} h hat =
+    elim (get_elem? tss v) as (λ o. get_elem? tss v ≡ o → bind o (λ fields. get_elem? fields f) ≡ some t → Owns k t) [
+      | some fields ↦ λ hv hf. (h fields (v, hv) t (f, hf)).0
+      | none ↦ λ _ hf. absurd (none-ne-some t hf)
+    ] refl hat

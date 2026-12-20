@@ -9,26 +9,33 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌�
 from Arm64Stage2.Exec use Execs
 from Arm64Stage2.LoopLemmas use in_range
 from Arm64Stage2.StepLemmas use Frame
-from Rattle.arm64_buf.specs use LastNotStore, eff_addr
-from Rattle.arm64_emit_frame.crate.given use
-    impl-FnCtx-eval_place-given, impl-FnCtx-write_operand_to-given
+from Rattle.arm64_buf.specs use eff_addr
+from Rattle.arm64_buf.specs use LastNotStore
 from Rattle.arm64_emit_frame.specs use
-    EvalPlacePre, EvalProjsPre, WriteOpPre, eval_place_addr, eval_projs_addr, eval_projs_ty,
-    place_final_ty, projs_word_ok
-from RattleFunction.Processor use Rights
+    EvalPlacePre, OperandSize, WriteOpPre, eval_word_op, projs_word_ok, walk, walk_ty
+from Rattle.layout.specs.Interpreting use Owns
+from Rattle.layout.specs.Internal.Lookups use handle_for
+from Rattle.layout.types use concrete-Concrete as Concrete
+from Rattle.mir.types use rvalue-Projection as Projection
+from RattleGenerated.Prelude use Ok
+from std.Option use some
+from Rattle.arm64_emit_frame.specs.RealTypes use Grows
 from native.Bool use eqb, ltb
 from std.Bool use cond, false, true, ◌||◌
 from std.List use List, ◌++◌
+from Rattle.arm64_emit_frame.crate.given use
+    impl-FnCtx-a-b-eval_place-given, impl-FnCtx-a-b-write_operand_to-given
 from std.Path use ◌≡◌
 
-abbrev pub impl-FnCtx-write_operand_to {𝓁} : impl-FnCtx-write_operand_to-given {𝓁, _}
-impl-FnCtx-write_operand_to = record {
+abbrev pub impl-FnCtx-a-b-write_operand_to {𝓁} : impl-FnCtx-a-b-write_operand_to-given {𝓁, _}
+impl-FnCtx-a-b-write_operand_to = record {
   loop-done = λ it.
       (8 ≤ it.done)
       × (it.done ≤ it.sz)
       × (it.self.old.homes ≡ it.args.self.old.homes)
-      × (it.self.old.types ≡ it.args.self.old.types)
       × (it.self.old.env ≡ it.args.self.old.env)
+      × Grows it.args.self.old.types.old it.self.old.types.old
+      × OperandSize it.self.old.types.old it.args.self.old.homes it.args.self.old.env it.args.op it.sz
       × (added : List ℕ)
       × (it.self.old.b.words ≡ it.args.self.old.b.words ++ added)
       × (it.self.old.b.frame ≡ it.args.self.old.b.frame)
@@ -43,18 +50,21 @@ impl-FnCtx-write_operand_to = record {
             let d = eff_addr before.registers it.args.dst_reg it.args.dst_off in
             ((a : ℕ) → after.bytes a ≡ cond (in_range d it.done a) (cond (ltb (a - d) 8) ((it.bits / 256 ^ (a - d)) % 256) 0) (before.bytes a))
             × Frame (λ i. eqb i 9 || eqb i 15) false false true before after);
-  loop-done-measure = λ it. it.sz - it.done;
 }
 
-abbrev pub impl-FnCtx-eval_place {𝓁} : impl-FnCtx-eval_place-given {𝓁, _}
-impl-FnCtx-eval_place = record {
+abbrev pub impl-FnCtx-a-b-eval_place {𝓁} : impl-FnCtx-a-b-eval_place-given {𝓁, _}
+impl-FnCtx-a-b-eval_place = record {
   loop-proj = λ it.
       (it.self.old.homes ≡ it.args.self.old.homes)
-      × (it.self.old.types ≡ it.args.self.old.types)
       × (it.self.old.env ≡ it.args.self.old.env)
-      × projs_word_ok it.args.self.old.homes it.proj-iterator.slice.now
-      × (eval_projs_ty it.args.self.old.types it.cur_ty it.proj-iterator.slice.now
-         ≡ place_final_ty it.args.self.old.env it.args.self.old.types it.args.place.now)
+      × Grows it.args.self.old.types.old it.self.old.types.old
+      × Owns it.self.old.types.old it.cur_ty
+      × projs_word_ok it.args.self.old.homes it.proj-iterator
+      × (c0 : Concrete)
+      × (handle_for it.args.self.old.env it.args.place.now.ty ≡ Ok c0)
+      × (consumed : List Projection)
+      × (it.args.place.now.projections ≡ consumed ++ it.proj-iterator)
+      × (walk_ty it.self.old.types.old c0 consumed ≡ some it.cur_ty)
       × (added : List ℕ)
       × (it.self.old.b.words ≡ it.args.self.old.b.words ++ added)
       × (it.self.old.b.frame ≡ it.args.self.old.b.frame)
@@ -65,12 +75,10 @@ impl-FnCtx-eval_place = record {
       × (it.self.old.b.short_branches ≡ it.args.self.old.b.short_branches)
       × LastNotStore it.self.old.b
       × Execs added
-          (EvalPlacePre it.args.self.old.b.frame it.args.self.old.homes it.args.self.old.env it.args.self.old.types it.args.place.now)
+          (EvalPlacePre it.args.self.old.b.frame it.args.self.old.homes it.self.old.types.old c0 consumed it.args.place.now)
           (λ before after.
-            (eval_projs_addr it.args.self.old.homes it.args.self.old.types before it.cur_ty (after.registers.x it.args.dst_reg) it.proj-iterator.slice.now
-             ≡ eval_place_addr it.args.self.old.homes it.args.self.old.env it.args.self.old.types before it.args.place.now)
+            (walk it.self.old.types.old it.args.self.old.homes before c0 (eval_word_op it.args.self.old.homes before it.args.place.now.pointer) consumed
+               ≡ some (it.cur_ty, after.registers.x it.args.dst_reg))
             × (after.registers.x it.args.dst_reg < 2 ^ 64)
-            × ((rights : Rights) → EvalPlacePre it.args.self.old.b.frame it.args.self.old.homes it.args.self.old.env it.args.self.old.types it.args.place.now rights before
-                → EvalProjsPre it.args.self.old.b.frame it.args.self.old.homes it.args.self.old.types it.cur_ty it.proj-iterator.slice.now rights before)
             × Frame (λ i. eqb i it.args.dst_reg || eqb i 11 || eqb i 12 || eqb i 15) false false false before after);
 }
