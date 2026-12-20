@@ -1,0 +1,112 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Specifications for the functions of `rattle/compiler/backend/arm64/src/ops.rt` (`stage2/ops`).
+
+pub mod Meaning
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.arm64_buf.types use CodeBuf
+from Rattle.arm64_encoders.specs.Words use w_mov_reg, w_sxt, w_uxt
+from Rattle.arm64_encoders.types use Width
+from Rattle.arm64_ops.types use IntTy
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- The width that `int_width` gives: 128 bits are two words of 64.
+abbrev pub int_width_spec : IntTy → Width
+int_width_spec IntTy.U8 = Width.B8
+int_width_spec IntTy.I8 = Width.B8
+int_width_spec IntTy.U16 = Width.B16
+int_width_spec IntTy.I16 = Width.B16
+int_width_spec IntTy.U32 = Width.B32
+int_width_spec IntTy.I32 = Width.B32
+int_width_spec IntTy.U64 = Width.B64
+int_width_spec IntTy.I64 = Width.B64
+int_width_spec IntTy.U128 = Width.B64
+int_width_spec IntTy.I128 = Width.B64
+
+-- Of a signed type up to 64 bits, the least value as a 64-bit word; 0 for any other.
+abbrev pub signed_min_spec : IntTy → ℕ
+signed_min_spec IntTy.I8 = 2 ^ 64 - 2 ^ 7
+signed_min_spec IntTy.I16 = 2 ^ 64 - 2 ^ 15
+signed_min_spec IntTy.I32 = 2 ^ 64 - 2 ^ 31
+signed_min_spec IntTy.I64 = 2 ^ 63
+signed_min_spec IntTy.U8 = 0
+signed_min_spec IntTy.U16 = 0
+signed_min_spec IntTy.U32 = 0
+signed_min_spec IntTy.U64 = 0
+signed_min_spec IntTy.U128 = 0
+signed_min_spec IntTy.I128 = 0
+
+-- Of a signed type up to 64 bits, the greatest value; the largest word for any other.
+abbrev pub signed_max_spec : IntTy → ℕ
+signed_max_spec IntTy.I8 = 2 ^ 7 - 1
+signed_max_spec IntTy.I16 = 2 ^ 15 - 1
+signed_max_spec IntTy.I32 = 2 ^ 31 - 1
+signed_max_spec IntTy.I64 = 2 ^ 63 - 1
+signed_max_spec IntTy.U8 = 2 ^ 64 - 1
+signed_max_spec IntTy.U16 = 2 ^ 64 - 1
+signed_max_spec IntTy.U32 = 2 ^ 64 - 1
+signed_max_spec IntTy.U64 = 2 ^ 64 - 1
+signed_max_spec IntTy.U128 = 2 ^ 64 - 1
+signed_max_spec IntTy.I128 = 2 ^ 64 - 1
+
+-- Of an unsigned type up to 64 bits, the greatest value; the largest word for any other.
+abbrev pub unsigned_max_spec : IntTy → ℕ
+unsigned_max_spec IntTy.U8 = 2 ^ 8 - 1
+unsigned_max_spec IntTy.U16 = 2 ^ 16 - 1
+unsigned_max_spec IntTy.U32 = 2 ^ 32 - 1
+unsigned_max_spec IntTy.U64 = 2 ^ 64 - 1
+unsigned_max_spec IntTy.U128 = 2 ^ 64 - 1
+unsigned_max_spec IntTy.I8 = 2 ^ 64 - 1
+unsigned_max_spec IntTy.I16 = 2 ^ 64 - 1
+unsigned_max_spec IntTy.I32 = 2 ^ 64 - 1
+unsigned_max_spec IntTy.I64 = 2 ^ 64 - 1
+unsigned_max_spec IntTy.I128 = 2 ^ 64 - 1
+
+-- The emitter appended exactly `ws`, and nothing else of the buffer changed.
+abbrev pub EmitsWords : CodeBuf → CodeBuf → List ℕ → Type 0
+EmitsWords old new ws =
+    (new.words ≡ old.words ++ ws)
+    × (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+    × (new.labels ≡ old.labels)
+    × (new.patches ≡ old.patches)
+    × (new.fixups ≡ old.fixups)
+    × (new.short_branches ≡ old.short_branches)
+
+-- `mask_int`: keep the low bits of the type, which a 64-bit type does by a move, if at all.
+abbrev pub mask_words_of : Width → (rd rn : ℕ) → List ℕ
+mask_words_of Width.B8 rd rn = [ w_uxt Width.B8 rd rn ]
+mask_words_of Width.B16 rd rn = [ w_uxt Width.B16 rd rn ]
+mask_words_of Width.B32 rd rn = [ w_uxt Width.B32 rd rn ]
+mask_words_of Width.B64 rd rn = cond (eqb rd rn) [] [ w_mov_reg rd rn ]
+
+abbrev pub mask_words : (rd rn : ℕ) → IntTy → List ℕ
+mask_words rd rn ity = mask_words_of (int_width_spec ity) rd rn
+
+-- `extend_int`: sign-extend a signed type, mask an unsigned one.
+abbrev pub extend_words_of : Bool → Width → (rd rn : ℕ) → List ℕ
+extend_words_of true Width.B8 rd rn = [ w_sxt Width.B8 rd rn ]
+extend_words_of true Width.B16 rd rn = [ w_sxt Width.B16 rd rn ]
+extend_words_of true Width.B32 rd rn = [ w_sxt Width.B32 rd rn ]
+extend_words_of true Width.B64 rd rn = cond (eqb rd rn) [] [ w_mov_reg rd rn ]
+extend_words_of false w rd rn = mask_words_of w rd rn
+
+abbrev pub is_signed_spec : IntTy → Bool
+is_signed_spec IntTy.U8 = false
+is_signed_spec IntTy.U16 = false
+is_signed_spec IntTy.U32 = false
+is_signed_spec IntTy.U64 = false
+is_signed_spec IntTy.U128 = false
+is_signed_spec IntTy.I8 = true
+is_signed_spec IntTy.I16 = true
+is_signed_spec IntTy.I32 = true
+is_signed_spec IntTy.I64 = true
+is_signed_spec IntTy.I128 = true
+
+abbrev pub extend_words : (rd rn : ℕ) → IntTy → List ℕ
+extend_words rd rn ity = extend_words_of (is_signed_spec ity) (int_width_spec ity) rd rn

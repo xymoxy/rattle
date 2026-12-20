@@ -3,6 +3,8 @@
 
 -- Specifications for verbatim AArch64 encoders from `rattle/compiler/backend/arm64/src/arm64.rt`.
 
+pub mod Words
+
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_encoders.types use Cond, Width
 from RattleArm64.Decode use decode

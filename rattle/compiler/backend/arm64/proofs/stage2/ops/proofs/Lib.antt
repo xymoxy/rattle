@@ -1,0 +1,109 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Proofs for the functions of `rattle/compiler/backend/arm64/src/ops.rt` (`stage2/ops`).
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, length, refl, true, ℕ,
+    ◌%◌, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use ThisTarget
+from Rattle.arm64_ops.specs use is_signed_spec
+from Rattle.arm64_ops.specs.Meaning use int_ty_of
+from Rattle.arm64_ops.types use IntTy
+from RattleLanguage.Value use is_signed
+from std.Path use ap, subst, sym, ◌∙◌
+
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+signed_agree : (ity : IntTy) → is_signed (int_ty_of ity) ≡ is_signed_spec ity
+signed_agree IntTy.U8 = refl
+signed_agree IntTy.U16 = refl
+signed_agree IntTy.U32 = refl
+signed_agree IntTy.U64 = refl
+signed_agree IntTy.U128 = refl
+signed_agree IntTy.I8 = refl
+signed_agree IntTy.I16 = refl
+signed_agree IntTy.I32 = refl
+signed_agree IntTy.I64 = refl
+signed_agree IntTy.I128 = refl
+
+app_nil : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+app_nil [] = refl
+app_nil (x ∷ xs) = ap (λ t. x ∷ t) (app_nil xs)
+
+mod _ where
+  from Rattle.arm64_ops.crate.needs use extend_int-returns-goal, mask_int-returns-goal
+
+  pub mask_int-returns {𝓁} : mask_int-returns-goal {𝓁}
+  mask_int-returns known =
+      let hw = known.int_width-w.ensures.value in
+      elim known.if-not-matches.branch [
+        | inl way ↦
+            let (e0, e1, e2, e3, e4, e5, e6) = way.emit.ensures.value in
+            elim known.matches!match-w.branch [
+              | inl m ↦ absurd (cc only (m.value-is, way.if-not-matches.is))
+              | inr m ↦
+                  elim m.matches!in_default.is [
+                    | inl a ↦ grind_qf only (e0, e1, e2, e3, e4, e5, e6, way.uxt.ensures.word, hw, a.is)
+                    | inr b ↦ elim b [
+                        | inl a ↦ grind_qf only (e0, e1, e2, e3, e4, e5, e6, way.uxt.ensures.word, hw, a.is)
+                        | inr a ↦ grind_qf only (e0, e1, e2, e3, e4, e5, e6, way.uxt.ensures.word, hw, a.is)
+                      ]
+                  ]
+            ]
+        | inr way ↦
+            elim known.matches!match-w.branch [
+              | inl m ↦
+                  elim way.if-rd-rn.branch [
+                    | inl c ↦
+                        let (e0, e1, e2, e3, e4, e5, e6) = c.emit-then-rd-rn.ensures.value in
+                        grind_qf only (e0, e1, e2, e3, e4, e5, e6, c.mov_reg.ensures.word, hw, m.matches!in-B64.is, c.if-rd-rn.is)
+                    | inr c ↦
+                        let hw0 = app_nil known.args.b.old.words in
+                        grind_qf only (c.end-b, hw0, hw, m.matches!in-B64.is, c.if-rd-rn.is)
+                  ]
+              | inr m ↦ absurd (cc only (m.value-is, way.if-not-matches.is))
+            ]
+      ]
+
+  pub extend_int-returns {𝓁} : extend_int-returns-goal {𝓁}
+  extend_int-returns known =
+      let hw = known.int_width-w.ensures.value in
+      let hs : known.is_signed.result ≡ is_signed_spec known.args.ity =
+        known.is_signed.ensures.value ∙ signed_agree known.args.ity in
+      elim known.if-is_signed.branch [
+        | inl way ↦
+            elim way.if-not-matches.branch [
+              | inl w2 ↦
+                  let (e0, e1, e2, e3, e4, e5, e6) = w2.emit.ensures.value in
+                  elim way.matches!match-w.branch [
+                    | inl m ↦ absurd (cc only (m.value-is, w2.if-not-matches.is))
+                    | inr m ↦
+                        elim m.matches!in_default.is [
+                          | inl a ↦ grind_qf only (e0, e1, e2, e3, e4, e5, e6, w2.sxt.ensures.word, hw, hs, a.is, way.if-is_signed.is)
+                          | inr b ↦ elim b [
+                              | inl a ↦ grind_qf only (e0, e1, e2, e3, e4, e5, e6, w2.sxt.ensures.word, hw, hs, a.is, way.if-is_signed.is)
+                              | inr a ↦ grind_qf only (e0, e1, e2, e3, e4, e5, e6, w2.sxt.ensures.word, hw, hs, a.is, way.if-is_signed.is)
+                            ]
+                        ]
+                  ]
+              | inr w2 ↦
+                  elim way.matches!match-w.branch [
+                    | inl m ↦
+                        elim w2.if-rd-rn.branch [
+                          | inl c ↦
+                              let (e0, e1, e2, e3, e4, e5, e6) = c.emit-then-rd-rn.ensures.value in
+                              grind_qf only (e0, e1, e2, e3, e4, e5, e6, c.mov_reg.ensures.word, hw, hs, m.matches!in-B64.is, c.if-rd-rn.is, way.if-is_signed.is)
+                          | inr c ↦
+                              let hw0 = app_nil known.args.b.old.words in
+                              grind_qf only (c.end-b, hw0, hw, hs, m.matches!in-B64.is, c.if-rd-rn.is, way.if-is_signed.is)
+                        ]
+                    | inr m ↦ absurd (cc only (m.value-is, w2.if-not-matches.is))
+                  ]
+            ]
+        | inr way ↦
+            grind_qf only (way.mask_int.ensures.value, hs, way.if-is_signed.is)
+      ]

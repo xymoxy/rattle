@@ -28,6 +28,10 @@ sys.path.insert(0, str(MACOS_DIR))
 import generate_sources as gs  # noqa: E402
 import prove_macos as pm  # noqa: E402
 
+sys.path.insert(0, str(HERE / "ops"))
+import build as ops_build  # noqa: E402
+import words as ops_words  # noqa: E402
+
 
 def logic_libraries() -> list[tuple[str, Path]]:
     return pm.collect_logic_libraries() + [
@@ -36,6 +40,11 @@ def logic_libraries() -> list[tuple[str, Path]]:
         ("RattleFunction", RATTLE_DIR / "compiler/backend/refinement/function/src"),
         ("RattleArm64", RATTLE_DIR / "compiler/backend/refinement/arm64/src"),
         ("Arm64Stage2", HERE / "shared/src"),
+        ("RattleUsable", RATTLE_DIR / "compiler/backend/abi/layout/usable/src"),
+        ("RattleTables", RATTLE_DIR / "compiler/backend/abi/tables/model/src"),
+        ("RattleLists", RATTLE_DIR / "compiler/base/lists/src"),
+        ("RattleLemmas", RATTLE_DIR / "compiler/lemmas/src"),
+        ("Arm64Ops", PROOFS_DIR / "src"),
     ]
 
 
@@ -317,15 +326,21 @@ def build_encoders_source(out_rt: Path) -> None:
         ("fcvtzu", "    requires { rd < 32 × fn_r < 32 }\n    ensures { specs.DecodesFcvtzu int64 d rd fn_r result }"),
     ]
 
+    fns += [(n, ops_words.new_contract(n)) for n, e in ops_words.ENCODERS.items() if e["new"]]
+    ops_words.write(HERE / "encoders/specs/Words.antt", HERE / "encoders/proofs/Words.antt", HERE / "encoders/proofs/Lib.antt")
+
     fn_blocks = []
     for name, ctr in fns:
         raw = extract_block(text, rf"(?m)^(?:pub )?fn {re.escape(name)}\b")
+        if name in ops_words.ENCODERS and not ops_words.ENCODERS[name]["new"]:
+            ctr += ops_words.contract_clause(name)
         fn_blocks.append(attach_contract(raw, ctr))
 
     source = "\n\n".join([
         "// Extracted verbatim from rattle/compiler/backend/arm64/src/arm64.rt.",
         "#![total]",
         '#![targets("x86_64-linux")]',
+        "ghost { use Rattle.arm64_encoders.specs.Words as words };",
         width_enum,
         f"impl Width {{\n{w_bits}\n\n{w_bytes}\n\n{w_from_bytes}\n}}",
         "\n".join(const_lines),
@@ -1277,7 +1292,7 @@ def main() -> None:
     ap.add_argument("--cache", type=Path, default=Path("/tmp/arm64-stage2-cache"))
     ap.add_argument("-j", "--threads", type=int, default=8)
     ap.add_argument("--only", default=None, help="Prove only functions with this prefix")
-    ap.add_argument("target", nargs="?", default="all", choices=["access", "encoders", "buf", "emit_frame", "emit_helpers", "all"])
+    ap.add_argument("target", nargs="?", default="all", choices=["access", "encoders", "buf", "emit_frame", "emit_helpers", "ops", "all"])
     args = ap.parse_args()
 
     extra = ["--only", args.only] if args.only else []
@@ -1297,7 +1312,7 @@ def main() -> None:
 
     enc_iface: Path | None = None
     enc_ctr: Path | None = None
-    if args.target in ("encoders", "buf", "emit_frame", "emit_helpers", "all"):
+    if args.target in ("encoders", "buf", "emit_frame", "emit_helpers", "ops", "all"):
         out_rt = gen / "encoders.rt"
         build_encoders_source(out_rt)
         enc_only = extra if args.target == "encoders" else []
@@ -1319,7 +1334,7 @@ def main() -> None:
 
     buf_iface: Path | None = None
     buf_ctr: Path | None = None
-    if args.target in ("buf", "emit_frame", "emit_helpers", "all"):
+    if args.target in ("buf", "emit_frame", "emit_helpers", "ops", "all"):
         assert enc_iface is not None and enc_ctr is not None
         out_rt = gen / "buf.rt"
         build_buf_source(out_rt)
@@ -1368,6 +1383,25 @@ def main() -> None:
         prove_crate(
             rattle, "arm64_emit_helpers", out_rt,
             HERE / "emit_helpers/specs", HERE / "emit_helpers/proofs",
+            cache, args.threads,
+            need_alloc=True,
+            dep_ifaces=[enc_iface, buf_iface],
+            dep_contracts=[enc_ctr, buf_ctr],
+            emit_interface_and_contracts=(args.only is None),
+            extra_args=extra,
+        )
+
+
+    if args.target in ("ops", "all"):
+        assert enc_iface is not None and enc_ctr is not None
+        assert buf_iface is not None and buf_ctr is not None
+        out_rt = gen / "ops.rt"
+        MIR_SRC = RATTLE_DIR / "compiler/mir/src"
+        out_rt.write_text(ops_build.ops_source(ARM64_SRC, MIR_SRC), encoding="utf-8")
+        (HERE / "ops/specs/Meaning.antt").write_text(ops_build.meaning_spec(MIR_SRC), encoding="utf-8")
+        prove_crate(
+            rattle, "arm64_ops", out_rt,
+            HERE / "ops/specs", HERE / "ops/proofs",
             cache, args.threads,
             need_alloc=True,
             dep_ifaces=[enc_iface, buf_iface],

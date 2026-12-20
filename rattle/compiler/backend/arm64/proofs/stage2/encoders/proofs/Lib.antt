@@ -5,6 +5,8 @@
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
+pub mod Words
+
 from Prim.Native.Nat use bit_and, bit_or, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Arm64Stage2.Bits use
     bit_and_lt, bit_and_mask, bit_or_aligned, bit_or_shift_add, pack_rd_rn, pack_rd_rn_imm12,
