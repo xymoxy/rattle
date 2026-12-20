@@ -3,7 +3,7 @@
 
 -- Specifications for verbatim `CodeBuf` methods from `rattle/compiler/backend/arm64/src/buf.rt`.
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Arm64Stage2.Exec use Execs, word_at
 from Arm64Stage2.LoopLemmas use PlainRead, PlainWrite, in_range
 from Arm64Stage2.MemLoops use
@@ -11,6 +11,7 @@ from Arm64Stage2.MemLoops use
 from Arm64Stage2.StepLemmas use Frame
 from Rattle.arm64_buf.types use BranchKind, BranchPatch, CodeBuf, Fixup, FixupKind, ItemKey
 from Rattle.arm64_encoders.specs use cond_code, width_bits, width_bytes
+from Rattle.arm64_encoders.specs.Words use w_movk, w_movn, w_movz
 from Rattle.arm64_encoders.types use Width
 from RattleArm64.Decode use decode
 from RattleArm64.Step use Registers, addr_of_mode, all_read, all_write, read_sp, read_xzr, sp_aligned
@@ -23,7 +24,7 @@ from RattleFunction.Processor use Cpu, Rights
 from RattleIntegers.Integer use difference, pos, ℤ, ◌*ℤ◌
 from native.Bool use eqb
 from native.List use get_elem?, length
-from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
@@ -54,6 +55,26 @@ LastNotStore buf =
     → get_elem? buf.words (length buf.words - 1) ≡ some last
     → decode last ≡ some (load_store (decode_atomic_size sz) store_m mode rn rt')
     → ⊥
+
+-- The words of `load_imm`, as numbers: the first nonzero halfword by `movz`, the others by `movk`.
+abbrev pub movk_if : (rd c hw : ℕ) → List ℕ
+movk_if rd c hw = cond (eqb c 0) [] [ w_movk rd c hw ]
+
+abbrev pub imm_words_of : (rd c0 c1 c2 c3 val : ℕ) → List ℕ
+imm_words_of rd c0 c1 c2 c3 val =
+    cond (eqb val 18446744073709551615) [ w_movn rd 0 0 ]
+      (cond (not (eqb c0 0) || eqb val 0)
+        ((w_movz rd c0 0 ∷ movk_if rd c1 1) ++ (movk_if rd c2 2 ++ movk_if rd c3 3))
+        (cond (not (eqb c1 0))
+          (w_movz rd c1 1 ∷ (movk_if rd c2 2 ++ movk_if rd c3 3))
+          (cond (not (eqb c2 0))
+            (w_movz rd c2 2 ∷ movk_if rd c3 3)
+            [ w_movz rd c3 3 ])))
+
+abbrev pub imm_words : (rd val : ℕ) → List ℕ
+imm_words rd val =
+    imm_words_of rd (bit_and val 65535) (bit_and (val / 2 ^ 16) 65535) (bit_and (val / 2 ^ 32) 65535)
+      (bit_and (val / 2 ^ 48) 65535) val
 
 -- `load_imm(rd, val)`: appends instructions that set `X[rd] = val` and preserve all other state.
 abbrev pub EmitsLoadImm : CodeBuf → CodeBuf → (rd val : ℕ) → Type 0
@@ -255,6 +276,21 @@ patch_instr (BranchKind.Test false) d = compare_branch true false (from_signed 6
 patch_instr (BranchKind.Flags bits) d = branch_cond (from_signed 64 d) (cond_decode bits)
 patch_instr (BranchKind.Adr rd) d = adr false (from_signed 64 (d *ℤ pos 4)) rd
 
+-- The word of the instruction that a resolved patch becomes, as a number. A patch to `adr` has none.
+abbrev pub patch_word : BranchKind → ℤ → Option ℕ
+patch_word BranchKind.B d = some (0x14000000 + from_signed 26 d)
+patch_word (BranchKind.Cond c) d = some (0x54000000 + from_signed 19 d * 32 + cond_code c)
+patch_word (BranchKind.Cbz rt) d = some (0xb4000000 + from_signed 19 d * 32 + rt)
+patch_word (BranchKind.Cbnz rt) d = some (0xb5000000 + from_signed 19 d * 32 + rt)
+patch_word (BranchKind.Test true) d = some (0xb5000000 + from_signed 19 d * 32 + 0)
+patch_word (BranchKind.Test false) d = some (0xb4000000 + from_signed 19 d * 32 + 0)
+patch_word (BranchKind.Flags bits) d = some (0x54000000 + from_signed 19 d * 32 + bits)
+patch_word (BranchKind.Adr _) d = none
+
+abbrev pub WordIs : Option ℕ → ℕ → Type 0
+WordIs none _ = Unit
+WordIs (some v) w = w ≡ v
+
 -- Precondition for `resolve_labels`: code buffer fits in 19-bit branch range (`< 2^18` words),
 -- all bound labels fit in `< 2^18`, all patch sites are in-bounds and distinct, and register/flag operands are valid.
 abbrev pub PatchesValid : CodeBuf → Type 0
@@ -278,7 +314,8 @@ ResolvedPrefix old upto words =
         → get_elem? old.patches j ≡ some p
         → get_elem? old.labels p.label ≡ some (some t)
         → (w : ℕ) × (get_elem? words p.word_idx ≡ some w)
-          × (decode w ≡ some (patch_instr p.kind (difference t p.word_idx))))
+          × (decode w ≡ some (patch_instr p.kind (difference t p.word_idx)))
+          × WordIs (patch_word p.kind (difference t p.word_idx)) w)
     × ((k : ℕ)
         → ((j : ℕ) (p : BranchPatch) (t : ℕ) → j < upto → get_elem? old.patches j ≡ some p
             → get_elem? old.labels p.label ≡ some (some t) → p.word_idx ≡ k → ⊥)
@@ -373,7 +410,8 @@ ResolvedWindow buf start len resolved =
           → ((j : ℕ) × (get_elem? buf.patches j ≡ some p) × (p.word_idx ≡ start + k)
              × (get_elem? buf.labels p.label ≡ some (some t)))
           → (w : ℕ) × (word_at resolved k ≡ some w)
-            × (decode w ≡ some (patch_instr p.kind (difference t (start + k)))))
+            × (decode w ≡ some (patch_instr p.kind (difference t (start + k))))
+            × WordIs (patch_word p.kind (difference t (start + k))) w)
         × (((j : ℕ) (p : BranchPatch) (t : ℕ) → get_elem? buf.patches j ≡ some p
             → p.word_idx ≡ start + k → get_elem? buf.labels p.label ≡ some (some t) → ⊥)
           → word_at resolved k ≡ get_elem? buf.words (start + k)))

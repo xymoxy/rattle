@@ -516,7 +516,7 @@ win_patch_at : (final_b : CodeBuf) {base len : ℕ} (resolved : List ℕ)
     → get_elem? final_b.labels p.label ≡ some (some (base + target))
     → (w : ℕ) × (word_at resolved k ≡ some w) × (decode w ≡ some (patch_instr p.kind (difference target k)))
 win_patch_at final_b {base} resolved k target j p (_, hrget) hk hgp hwi hgl =
-    let (w, hgw, hdec) = (hrget k hk).0 p (base + target) (j, hgp, hwi, hgl) in
+    let (w, hgw, hdec, _) = (hrget k hk).0 p (base + target) (j, hgp, hwi, hgl) in
     (w, word_at_eq_get resolved k ∙ hgw, hdec ∙ ap (λ d. some (patch_instr p.kind d)) (diff_shift base target k))
 
 -- ---- Signed/wrapped 64-bit arithmetic helpers

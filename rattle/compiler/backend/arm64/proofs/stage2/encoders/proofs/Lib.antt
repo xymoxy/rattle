@@ -653,8 +653,8 @@ mod _ where
       let himm26 : imm26 < 2 ^ 26 = subst (λ x. x < 2 ^ 26) hm_eq hm_lt in
       let hpack = ap (bit_or 0x14000000) hm_eq ∙ bit_or_aligned 0x14000000 imm26 26 omega himm26 in
       let hse = sign_extend_in_range 26 known.args.words omega omega hrange in
-      ap decode hpack ∙ decode_b_rel imm26 himm26
-      ∙ ap (λ s. some (RattleArm64.Syntax.branch_imm std.Bool.false s)) hse
+      (hpack, ap decode hpack ∙ decode_b_rel imm26 himm26
+      ∙ ap (λ s. some (RattleArm64.Syntax.branch_imm std.Bool.false s)) hse)
 
   pub bl_rel-returns {𝓁} : bl_rel-returns-goal {𝓁}
   bl_rel-returns known =
@@ -705,8 +705,8 @@ mod _ where
         ∙ ap (λ t. bit_or t known.args.rt) s1
         ∙ s2 in
       let hse = sign_extend_in_range 19 known.args.words omega omega hrange in
-      ap decode hpack ∙ decode_cbz known.args.rt imm19 hrt himm19
-      ∙ ap (λ s. some (RattleArm64.Syntax.compare_branch std.Bool.true std.Bool.false s known.args.rt)) hse
+      (hpack, ap decode hpack ∙ decode_cbz known.args.rt imm19 hrt himm19
+      ∙ ap (λ s. some (RattleArm64.Syntax.compare_branch std.Bool.true std.Bool.false s known.args.rt)) hse)
 
   pub cbnz-returns {𝓁} : cbnz-returns-goal {𝓁}
   cbnz-returns known =
@@ -725,8 +725,8 @@ mod _ where
         ∙ ap (λ t. bit_or t known.args.rt) s1
         ∙ s2 in
       let hse = sign_extend_in_range 19 known.args.words omega omega hrange in
-      ap decode hpack ∙ decode_cbnz known.args.rt imm19 hrt himm19
-      ∙ ap (λ s. some (RattleArm64.Syntax.compare_branch std.Bool.true std.Bool.true s known.args.rt)) hse
+      (hpack, ap decode hpack ∙ decode_cbnz known.args.rt imm19 hrt himm19
+      ∙ ap (λ s. some (RattleArm64.Syntax.compare_branch std.Bool.true std.Bool.true s known.args.rt)) hse)
 
   pub asr_imm-returns {𝓁} : asr_imm-returns-goal {𝓁}
   asr_imm-returns known =

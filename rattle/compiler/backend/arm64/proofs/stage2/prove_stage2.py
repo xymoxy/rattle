@@ -565,7 +565,7 @@ def build_buf_source(out_rt: Path) -> None:
         ("cbnz", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Cbnz rt) }"),
         ("adr_label", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Adr rd) }"),
         ("resolve_labels", "        requires { specs.PatchesValid self.old }\n        ensures { specs.LabelsResolved self.old self.new }"),
-        ("load_imm", "        requires { rd < 31 }\n        ensures { specs.EmitsLoadImm self.old self.new rd val }"),
+        ("load_imm", "        requires { rd < 31 }\n        ensures { specs.EmitsLoadImm self.old self.new rd val }\n        ensures words { self.new.words ≡ self.old.words ++ specs.imm_words rd val }"),
         ("load_item_offset", "        requires { rd < 31 }\n        ensures { specs.EmitsLoadItemOffset self.old self.new rd target addend }"),
         ("load_item_addr", "        requires { rd < 31 }\n        ensures { specs.EmitsLoadItemAddr self.old self.new rd target addend }"),
         ("branch_to", "        ensures { specs.EmitsBranchTo self.old self.new target link }"),

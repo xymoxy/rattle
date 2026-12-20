@@ -166,7 +166,9 @@ abbrev pub DecodesAdr : (rd : ℕ) → ℤ → ℕ → Type 0
 DecodesAdr rd delta w = decode w ≡ some (adr false (from_signed 64 delta) rd)
 
 abbrev pub DecodesBRel : ℤ → ℕ → Type 0
-DecodesBRel words w = decode w ≡ some (branch_imm false (from_signed 64 words))
+DecodesBRel words w =
+    (w ≡ 0x14000000 + from_signed 26 words)
+    × (decode w ≡ some (branch_imm false (from_signed 64 words)))
 
 abbrev pub DecodesBlRel : ℤ → ℕ → Type 0
 DecodesBlRel words w = decode w ≡ some (branch_imm true (from_signed 64 words))
@@ -177,10 +179,14 @@ DecodesBCond c words w =
     × (decode w ≡ some (branch_cond (from_signed 64 words) (cond_decode (cond_code c))))
 
 abbrev pub DecodesCbz : (rt : ℕ) → ℤ → ℕ → Type 0
-DecodesCbz rt words w = decode w ≡ some (compare_branch true false (from_signed 64 words) rt)
+DecodesCbz rt words w =
+    (w ≡ 0xb4000000 + from_signed 19 words * 32 + rt)
+    × (decode w ≡ some (compare_branch true false (from_signed 64 words) rt))
 
 abbrev pub DecodesCbnz : (rt : ℕ) → ℤ → ℕ → Type 0
-DecodesCbnz rt words w = decode w ≡ some (compare_branch true true (from_signed 64 words) rt)
+DecodesCbnz rt words w =
+    (w ≡ 0xb5000000 + from_signed 19 words * 32 + rt)
+    × (decode w ≡ some (compare_branch true true (from_signed 64 words) rt))
 
 abbrev pub DecodesBr : (rn w : ℕ) → Type 0
 DecodesBr rn w = decode w ≡ some (branch_reg br rn)
