@@ -30,7 +30,7 @@ struct Home {
 }
 
 fn neg_off(d: u64) -> i64 {
-    0i64.wrapping_sub(d as i64)
+    0i64.wrapping_sub(d.cast_signed())
 }
 
 fn align_up(v: u64, align: u64) -> u64 {
@@ -212,7 +212,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 self.b.load_imm(rd, bits);
             }
             Operand::WideConstant(_, bits) => {
-                self.b.load_imm(rd, bits as u64);
+                self.b.load_imm(rd, (bits & 0xffff_ffff_ffff_ffffu128) as u64);
             }
         }
     }
@@ -231,7 +231,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 self.b.emit(movz(hi, 0, 0));
             }
             Operand::WideConstant(_, bits) => {
-                self.b.load_imm(lo, bits as u64);
+                self.b.load_imm(lo, (bits & 0xffff_ffff_ffff_ffffu128) as u64);
                 self.b.load_imm(hi, (bits >> 64) as u64);
             }
         }
@@ -293,13 +293,13 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                             Width::B8
                         };
                         self.b
-                            .store_at(w, XZR, dst_reg, dst_off.wrapping_add(done as i64));
+                            .store_at(w, XZR, dst_reg, dst_off.wrapping_add(done.cast_signed()));
                         done = done.wrapping_add(w.bytes());
                     }
                 }
             }
             Operand::WideConstant(_, bits) => {
-                self.b.load_imm(X9, bits as u64);
+                self.b.load_imm(X9, (bits & 0xffff_ffff_ffff_ffffu128) as u64);
                 self.b.store_at(Width::B64, X9, dst_reg, dst_off);
                 self.b.load_imm(X9, (bits >> 64) as u64);
                 self.b.store_at(Width::B64, X9, dst_reg, dst_off.wrapping_add(8));
