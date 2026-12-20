@@ -19,10 +19,10 @@ from Arm64Stage2.StepLemmas use Frame
 from Rattle.arm64_buf.specs use
     BufAppended, CopyFixedPost, CopyFixedPre, HasFrame, LastNotStore, PatchesInBounds,
     ResolvedWindow, eff_addr
-from Rattle.arm64_buf.types use CodeBuf
-from Rattle.arm64_emit_frame.specs.RealTypes use
+from Rattle.arm64_buf.types use CodeBuf, ItemKey
+from Rattle.arm64_emit.specs.RealTypes use
     Grows, ResOk, elem_step, field_step, view_in
-from Rattle.arm64_emit_frame.types use FnCtx, Home
+from Rattle.arm64_emit.types use CalleeKey, FnCtx, Home, Interner
 from Rattle.layout.specs.Interpreting use Known, Owns, OwnsAll, size_in
 from Rattle.layout.specs.Internal.Lookups use handle_for, scalar_index
 from Rattle.layout.types use concrete-Concrete as Concrete, error-Error as Error, types-View as View
@@ -32,6 +32,7 @@ from RattleGenerated.Prelude use Err, Ok, Result
 from RattleArm64.Step use Registers, all_read, all_write, read_xzr, sp_aligned
 from RattleArm64.Words use from_signed, read_le, trunc, write_le
 from RattleFunction.Processor use Cpu, Rights
+from RattleUsable.Conditions use Each
 from RattleIntegers.Integer use pos, ℤ, ◌-ℤ◌
 from native.Bool use eqb, ltb
 from native.List use get_elem?, length
@@ -403,3 +404,51 @@ EmitsEvalPlace old new place dst_reg res =
                      ≡ some (fty, after.registers.x dst_reg))
                   × Frame (λ i. eqb i dst_reg || eqb i 11 || eqb i 12 || eqb i 15) false false false before after)
       ]
+
+-- ---- What `scalar_ty_of` gives
+
+abbrev pub scalar_of_view : Option View → Ty
+scalar_of_view (some (View.Scalar t)) = t
+scalar_of_view _ = Ty.Usize
+
+-- ---- The interner
+
+
+-- What the interner keeps when it grows: a number that it gave out keeps what it stands for.
+pub record InternerGrows (old new : Interner) : Type 0 where
+  pub callees : (i : ℕ) (a : CalleeKey) → get_elem? old.callees i ≡ some a → get_elem? new.callees i ≡ some a
+  pub tables : (i : ℕ) (a : Concrete) → get_elem? old.tables i ≡ some a → get_elem? new.tables i ≡ some a
+  pub foreign : (i a : ℕ) → get_elem? old.foreign_adapters i ≡ some a → get_elem? new.foreign_adapters i ≡ some a
+
+abbrev pub callee_key : ℕ → List Concrete → CalleeKey
+callee_key id args = record { id = id; args = args }
+
+abbrev pub CalleeAt : Interner → ℕ → (id : ℕ) → List Concrete → Type 0
+CalleeAt it cid id args = get_elem? it.callees cid ≡ some (callee_key id args)
+
+abbrev pub TableAt : Interner → ℕ → Concrete → Type 0
+TableAt it tid c = get_elem? it.tables tid ≡ some c
+
+abbrev pub ForeignAt : Interner → ℕ → ℕ → Type 0
+ForeignAt it fid id = get_elem? it.foreign_adapters fid ≡ some id
+
+-- `note_static`: the runtime's own bounds, or the static's.
+abbrev pub StaticKey : ℕ → ItemKey → Type 0
+StaticKey id key =
+    ((id ≡ 2001) → key ≡ record { kind = 6; id = 12; extra = 0 })
+    × ((id ≡ 2001 → ⊥) → key ≡ record { kind = 4; id = id; extra = 0 })
+
+-- Each entry of a map says where in a list its key is, through `f`.
+abbrev pub EntriesIn : {K A : Type 0} → (A → K) → List (K × ℕ) → List A → Type 0
+EntriesIn f m vec = Each (λ e. (a : _) × (get_elem? vec e.1 ≡ some a) × (f a ≡ e.0)) m
+
+-- The maps list what the vectors have: the facts that `HashMap`'s contracts can't give us for a map that
+-- `insert` has changed, since they speak of keys only through the key type's `==`.
+abbrev pub AgreesCallees : Interner → Type 0
+AgreesCallees it = EntriesIn (λ k. k) it.callee_map it.callees
+
+abbrev pub AgreesTables : Interner → Type 0
+AgreesTables it = EntriesIn (λ k. k) it.table_map it.tables
+
+abbrev pub AgreesForeign : Interner → Type 0
+AgreesForeign it = EntriesIn (λ k. k) it.foreign_map it.foreign_adapters

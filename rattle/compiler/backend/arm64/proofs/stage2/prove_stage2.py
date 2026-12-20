@@ -613,7 +613,7 @@ def build_buf_source(out_rt: Path) -> None:
     out_rt.write_text(source, encoding="utf-8")
 
 
-def build_emit_frame_source(out_rt: Path) -> None:
+def build_emit_source(out_rt: Path) -> None:
     """Extract frame & value methods verbatim from emit.rt with faithful MIR/layout boundaries."""
     text = (ARM64_SRC / "emit.rt").read_text(encoding="utf-8")
 
@@ -631,6 +631,7 @@ def build_emit_frame_source(out_rt: Path) -> None:
 
     methods: list[tuple[str, str]] = [
         ("home", "        ensures { result ≡ specs.home_of self.now.homes local }"),
+        ("scalar_ty_of", "        requires { Owns self.now.types.old c }\n        ensures { result ≡ specs.scalar_of_view (view_in self.now.types.old c) }"),
         ("resolve_ty", "        ensures { ResOk (handle_for self.now.env ty) result × (OwnsAll self.now.types.old self.now.env → ResOwned self.now.types.old result) }"),
         ("operand_ty", "        ensures { ResOk (specs.operand_ty_spec self.now.homes self.now.env op) result × (specs.OperandOwned self.now.types.old self.now.homes self.now.env op → ResOwned self.now.types.old result) }"),
         ("load_word", "        requires { rd < 31 × (rd ≡ 15 → ⊥) × specs.WordOperandOk self.old.homes op × buf_specs.LastNotStore self.old.b }\n        ensures { specs.EmitsLoadWord self.old self.new op rd }"),
@@ -651,6 +652,20 @@ def build_emit_frame_source(out_rt: Path) -> None:
     data_text = (ARM64_SRC / "data.rt").read_text(encoding="utf-8")
     callee_key = extract_block(data_text, r"(?m)^#\[derive\(Clone, PartialEq, Eq, Hash, Drop\)\]\npub struct CalleeKey\b")
     interner = extract_block(data_text, r"(?m)^#\[derive\(Drop\)\]\npub struct Interner\b")
+    interner_impl_raw = extract_block(data_text, r"(?m)^impl Interner \{")
+    interner_methods = [
+        ("enqueue", "    ensures { specs.InternerGrows self.old self.new }"),
+        ("intern_callee", "    requires { specs.AgreesCallees self.old }\n    ensures { specs.InternerGrows self.old self.new × specs.CalleeAt self.new result id args }"),
+        ("intern_descriptor", "    requires { specs.AgreesCallees self.old }\n    ensures { specs.InternerGrows self.old self.new × specs.CalleeAt self.new result id args }"),
+        ("intern_table", "    requires { specs.AgreesTables self.old }\n    ensures { specs.InternerGrows self.old self.new × specs.TableAt self.new result c }"),
+        ("intern_foreign", "    requires { specs.AgreesForeign self.old }\n    ensures { specs.InternerGrows self.old self.new × specs.ForeignAt self.new result adapter_id }"),
+        ("note_static", "    ensures { specs.InternerGrows self.old self.new × specs.StaticKey id result }"),
+    ]
+    interner_blocks = []
+    for name, ctr in interner_methods:
+        raw = extract_block(interner_impl_raw, rf"(?m)^\s+(?:pub )?fn {re.escape(name)}\b")
+        interner_blocks.append(attach_contract(raw, ctr))
+    interner_impl = ("impl Interner {\n" + "\n\n".join(interner_blocks) + "\n}") if interner_blocks else ""
 
     source = "\n\n".join([
         "// Extracted verbatim from rattle/compiler/backend/arm64/src/{emit.rt,data.rt} (frame & value helpers).",
@@ -668,484 +683,15 @@ def build_emit_frame_source(out_rt: Path) -> None:
         "ghost { use Rattle.arm64_buf.specs as buf_specs };",
         "ghost { from Rattle.layout.specs.Internal.Lookups use handle_for };",
         "ghost { from Rattle.layout.specs.Interpreting use Owns, OwnsAll };",
-        "ghost { from Rattle.arm64_emit_frame.specs.RealTypes use Grows, ResOk, ResOwned };",
+        "ghost { from Rattle.arm64_emit.specs.RealTypes use Grows, ResOk, ResOwned, view_in };",
         home_struct,
         callee_key,
         interner,
+        *([interner_impl] if interner_impl else []),
         fn_ctx,
         neg_off_fn,
         align_up_fn,
         "impl<'a, 'b> FnCtx<'a, 'b> {\n" + "\n\n".join(method_blocks) + "\n}",
-    ]) + "\n"
-    out_rt.write_text(source, encoding="utf-8")
-
-
-def build_emit_helpers_source(out_rt: Path) -> None:
-    """Extract verbatim helper/variant/callee/constant methods from emit.rt (and rt_key from runtime.rt)."""
-    emit_src = (ARM64_SRC / "emit.rt").read_text(encoding="utf-8")
-    rt_src = (ARM64_SRC / "runtime.rt").read_text(encoding="utf-8")
-
-    rt_key_src = attach_contract(
-        extract_block(rt_src, r"(?m)^pub fn rt_key\b"),
-        "    ensures { result ≡ record { kind = 6; id = id; extra = 0 } }",
-    )
-    home_src = extract_block(emit_src, r"(?m)^#\[derive\(Clone, Copy\)\]\nstruct Home\b")
-    neg_off_src = attach_contract(
-        extract_block(emit_src, r"(?m)^fn neg_off\b"),
-        "    ensures { result ≡ specs.neg_off_spec d }",
-    )
-
-    impl_raw = extract_block(emit_src, r"(?m)^impl<'a, 'b> FnCtx<'a, 'b> \{")
-    methods = [
-        ("home", "        ensures { result ≡ specs.home_of self.now.homes local }"),
-        ("scalar_ty_of", "        ensures { result ≡ specs.scalar_ty_spec self.now.types c }"),
-        ("load_word", "        requires { rd < 31 × (rd ≡ 15 → ⊥) × specs.WordOperandOk self.old.homes op × buf_specs.LastNotStore self.old.b }\n        ensures { specs.EmitsLoadWord self.old self.new op rd }"),
-        ("store_word", "        requires { rs < 32 × (rs ≡ 15 → ⊥) × specs.WordSizeOk (specs.home_of self.old.homes to).size }\n        ensures { specs.EmitsStoreWord self.old self.new to rs }"),
-        ("load_generic_table", "        requires { rd < 31 × (rd ≡ 15 → ⊥) × (rd ≡ 29 → ⊥) × buf_specs.LastNotStore self.old.b × specs.GenericArgWordOk self.old.homes arg }\n        ensures { specs.EmitsLoadGenericTable self.old self.new arg rd result }"),
-        ("emit_read_variant", "        requires { base < 32 × (base ≡ 15 → ⊥) × (base ≡ 9 → ⊥) × buf_specs.PatchesInBounds self.old.b × buf_specs.LastNotStore self.old.b × specs.ShapeTagOk self.old.types ty }\n        ensures { specs.EmitsReadVariant self.old self.new ty base base_off result }"),
-        ("resolve_callee", "        requires { buf_specs.LastNotStore self.old.b × specs.FnRefWordOk self.old.homes fref.now }\n        ensures { specs.EmitsResolveCallee self.old self.new fref.now result }"),
-        ("eval_function_pointer", "        requires { buf_specs.LastNotStore self.old.b × specs.FnRefWordOk self.old.homes fref.now }\n        ensures { specs.EmitsEvalFnPtr self.old self.new fref.now result }"),
-        ("emit_read_constant", "        requires { buf_specs.PatchesInBounds self.old.b × buf_specs.LastNotStore self.old.b × specs.WordSizeOk (specs.home_of self.old.homes to).size }\n        ensures { specs.EmitsReadConstant self.old self.new to witness idx depth result }"),
-    ]
-    method_blocks = []
-    for name, ctr in methods:
-        raw = extract_block(impl_raw, rf"(?m)^\s+(?:#\[partial\]\n\s+)?(?:pub )?fn {re.escape(name)}\b")
-        method_blocks.append(attach_contract(raw, ctr))
-
-    boundary = r'''
-pub type Local = u32;
-
-#[derive(Clone, Copy)]
-pub struct String;
-
-impl String {
-    pub fn from(_s: &str) -> String
-        ensures { Unit {0} }
-    {
-        String
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct ItemId(pub u64);
-
-impl ItemId {
-    pub fn to_bits(self) -> u64
-        ensures { result ≡ self.field-0 }
-    {
-        self.0
-    }
-
-    pub fn input_bounds() -> ItemId
-        ensures { result ≡ record { field-0 = 2001 } }
-    {
-        ItemId(2001)
-    }
-}
-
-#[derive(Clone, Copy)]
-pub enum Ty {
-    Usize,
-    Bool,
-    Scalar(u32),
-}
-
-#[derive(Clone, Copy)]
-pub struct Concrete(pub u32);
-
-impl Concrete {
-    pub fn scalar(_t: Ty) -> Concrete
-        ensures { result.field-0 ≡ 0 }
-    {
-        Concrete(0)
-    }
-}
-
-#[derive(Clone, Copy)]
-pub enum Operand {
-    Copy(Local),
-    Constant(Ty, u64),
-    WideConstant(Ty, u128),
-}
-
-#[derive(Clone, Copy)]
-pub enum GenericArg {
-    Known(u32),
-    FromTable(Operand),
-    TablePart(Operand, u32),
-}
-
-#[derive(Clone, Copy)]
-pub struct GenericArgList<'a> {
-    pub slice: &'a [GenericArg],
-}
-
-impl<'a, level l> core::iter::Iterator<l> for GenericArgList<'a> {
-    type Item = GenericArg;
-
-    ghost next_gives = {
-        λ before item after. Lift {0, l} (YieldsFirst before.slice.now item after.slice.now)
-    };
-
-    ghost remaining = {
-        record {
-            at_most = λ it. length it.slice.now;
-            shrinks = λ before item after step _. specs.fewer_items step.lower;
-        }
-    };
-
-    fn next(&mut self) -> Option<GenericArg> {
-        let (first, rest) = self.slice.split_first()?;
-        self.slice = rest;
-        Some(*first)
-    }
-}
-
-pub enum FunctionRef<'a> {
-    Function(ItemId, GenericArgList<'a>),
-    Method(GenericArg, ItemId, u32, GenericArgList<'a>),
-    Indirect(Operand),
-    IndirectC(Operand),
-}
-
-#[derive(Clone, Copy)]
-pub enum ImplConstant {
-    InStatic(ItemId),
-    ConstParameter(u32),
-    Forwarded(u32, ItemId, u32),
-}
-
-#[derive(Clone, Copy)]
-pub struct ImplConstantList<'a> {
-    pub slice: &'a [ImplConstant],
-}
-
-impl<'a, level l> core::iter::Iterator<l> for ImplConstantList<'a> {
-    type Item = ImplConstant;
-
-    ghost next_gives = {
-        λ before item after. Lift {0, l} (YieldsFirst before.slice.now item after.slice.now)
-    };
-
-    ghost remaining = {
-        record {
-            at_most = λ it. length it.slice.now;
-            shrinks = λ before item after step _. specs.fewer_items step.lower;
-        }
-    };
-
-    fn next(&mut self) -> Option<ImplConstant> {
-        let (first, rest) = self.slice.split_first()?;
-        self.slice = rest;
-        Some(*first)
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct ImplDecl<'a> {
-    pub generics: u32,
-    pub constants: ImplConstantList<'a>,
-}
-
-#[derive(Clone, Copy)]
-pub enum Declaration<'a> {
-    Impl(ImplDecl<'a>),
-    Other,
-}
-
-#[derive(Clone, Copy)]
-pub struct Layout {
-    pub sz: u64,
-    pub al: u64,
-}
-
-#[derive(Clone, Copy)]
-pub struct TagInfo {
-    pub off: u64,
-    pub sz: u64,
-}
-
-impl TagInfo {
-    pub fn offset(self) -> u64
-        ensures { result ≡ self.off }
-    {
-        self.off
-    }
-
-    pub fn size(self) -> u64
-        ensures { result ≡ self.sz }
-    {
-        self.sz
-    }
-}
-
-#[derive(Drop)]
-pub struct Shape {
-    pub vc: u32,
-    pub tag_info: TagInfo,
-    pub untagged_opt: Option<u32>,
-    pub tags: Vec<Option<u64>>,
-}
-
-impl Shape {
-    pub fn variant_count(&self) -> u32
-        ensures { result ≡ self.now.vc }
-    {
-        self.vc
-    }
-
-    pub fn tag(&self) -> TagInfo
-        ensures { result ≡ self.now.tag_info }
-    {
-        self.tag_info
-    }
-
-    pub fn untagged(&self) -> Option<u32>
-        ensures { result ≡ self.now.untagged_opt }
-    {
-        self.untagged_opt
-    }
-
-    pub fn tag_of_variant(&self, vi: u32) -> Option<u64>
-        ensures { result ≡ specs.shape_tag_of self.now vi }
-    {
-        self.tags.get(vi as usize).copied().flatten()
-    }
-}
-
-#[derive(Clone, Copy)]
-pub enum View {
-    Scalar(Ty),
-    Witness(ItemId),
-    Const(u64),
-    Other,
-}
-
-#[derive(Clone, Copy)]
-pub struct Environment<'b> {
-    pub entries: &'b [Option<Concrete>],
-}
-
-impl<'b> Environment<'b> {
-    pub fn lookup(&self, idx: u32) -> Result<Concrete, ()>
-        ensures {
-            elim (specs.env_lookup self.now idx) [
-                | some c ↦ result ≡ Ok c
-                | none ↦ result ≡ Err tt
-            ]
-        }
-    {
-        match self.entries.get(idx as usize).copied().flatten() {
-            Some(c) => Ok(c),
-            None => Err(()),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct MethodEntry<'b> {
-    pub fn_id: ItemId,
-    pub args: &'b [Concrete],
-}
-
-#[derive(Drop)]
-pub struct Types<'b> {
-    pub layouts: Vec<Option<Layout>>,
-    pub views: Vec<View>,
-    pub shapes: Vec<Option<Shape>>,
-    pub decls: &'b [Option<Declaration<'b>>],
-    pub wargs: &'b [u32],
-    pub inst_envs: &'b [Option<Environment<'b>>],
-    pub methods: &'b [Option<MethodEntry<'b>>],
-}
-
-impl<'b> Types<'b> {
-    pub fn layout(&mut self, c: Concrete) -> Result<Layout, ()>
-        ensures {
-            (self.new ≡ self.old)
-            × elim (specs.types_layout self.old c) [
-                | some l ↦ result ≡ Ok l
-                | none ↦ result ≡ Err tt
-            ]
-        }
-    {
-        match self.layouts.get(c.0 as usize).copied().flatten() {
-            Some(l) => Ok(l),
-            None => Err(()),
-        }
-    }
-
-    pub fn view(&self, c: Concrete) -> View
-        ensures { result ≡ specs.types_view self.now c }
-    {
-        self.views.get(c.0 as usize).copied().unwrap_or(View::Other)
-    }
-
-    pub fn try_shape(&self, c: Concrete) -> Option<&Shape>
-        ensures {
-            elim (specs.types_shape self.now c) [
-                | some sh ↦ (r : RefValue Shape) × (result ≡ some r) × (r.now ≡ sh)
-                | none ↦ result ≡ none
-            ]
-        }
-    {
-        match self.shapes.get(c.0 as usize) {
-            Some(Some(sh)) => Some(sh),
-            _ => None,
-        }
-    }
-
-    pub fn declaration(&self, id: ItemId) -> Option<Declaration<'b>>
-        ensures { result ≡ specs.types_decl self.now id }
-    {
-        self.decls.get(id.0 as usize).copied().flatten()
-    }
-
-    pub fn arguments_of(&self, c: Concrete) -> u32
-        ensures { result ≡ specs.types_wargs self.now c }
-    {
-        self.wargs.get(c.0 as usize).copied().unwrap_or(0)
-    }
-
-    pub fn instantiate(&mut self, _generics: &u32, args: &u32) -> Result<Environment<'b>, ()>
-        ensures {
-            (self.new ≡ self.old)
-            × elim (specs.types_inst self.old args.now) [
-                | some e ↦ result ≡ Ok e
-                | none ↦ result ≡ Err tt
-            ]
-        }
-    {
-        match self.inst_envs.get(*args as usize).copied().flatten() {
-            Some(e) => Ok(e),
-            None => Err(()),
-        }
-    }
-
-    #[partial]
-    pub fn method(&mut self, witness: Concrete, _trait_id: ItemId, _method_idx: u32) -> Result<(ItemId, Vec<Concrete>), ()>
-        ensures {
-            (self.new ≡ self.old)
-            × elim (specs.types_method self.old witness) [
-                | some me ↦ result ≡ Ok (me.fn_id, me.args.now)
-                | none ↦ result ≡ Err tt
-            ]
-        }
-    {
-        match self.methods.get(witness.0 as usize).copied().flatten() {
-            Some(me) => {
-                let mut v = Vec::with_capacity(me.args.len());
-                let mut i: usize = 0;
-                while i < me.args.len() {
-                    v.push(me.args[i]);
-                    i = i.wrapping_add(1);
-                }
-                Ok((me.fn_id, v))
-            }
-            None => Err(()),
-        }
-    }
-}
-
-#[derive(Drop)]
-pub struct ForeignAdapters {
-    pub flags: Vec<bool>,
-}
-
-impl ForeignAdapters {
-    pub fn contains_key(&self, k: &u64) -> bool
-        ensures { result ≡ specs.has_foreign self.now k.now }
-    {
-        self.flags.get(*k as usize).copied().unwrap_or(false)
-    }
-}
-
-#[derive(Drop)]
-pub struct Interner {
-    pub callees: Vec<(ItemId, Vec<Concrete>)>,
-    pub descriptors: Vec<(ItemId, Vec<Concrete>)>,
-}
-
-impl Interner {
-    pub fn intern_foreign(&mut self, id: ItemId) -> u64
-        ensures { (self.new ≡ self.old) × (result ≡ id.field-0) }
-    {
-        id.0
-    }
-
-    pub fn intern_callee(&mut self, id: ItemId, args: Vec<Concrete>) -> u64
-        ensures {
-            (self.new.callees ≡ self.old.callees ++ [ (id, args) ])
-            × (self.new.descriptors ≡ self.old.descriptors)
-            × (result ≡ length self.old.callees)
-        }
-    {
-        let r = self.callees.len() as u64;
-        self.callees.push((id, args));
-        r
-    }
-
-    pub fn intern_descriptor(&mut self, id: ItemId, args: Vec<Concrete>) -> u64
-        ensures {
-            (self.new.callees ≡ self.old.callees)
-            × (self.new.descriptors ≡ self.old.descriptors ++ [ (id, args) ])
-            × (result ≡ length self.old.descriptors)
-        }
-    {
-        let r = self.descriptors.len() as u64;
-        self.descriptors.push((id, args));
-        r
-    }
-
-    pub fn intern_table(&mut self, c: Concrete) -> u64
-        ensures { (self.new ≡ self.old) × (result ≡ c.field-0) }
-    {
-        c.0 as u64
-    }
-
-    pub fn note_static(&mut self, id: ItemId) -> ItemKey
-        ensures { (self.new ≡ self.old) × (result ≡ record { kind = 4; id = id.field-0; extra = 0 }) }
-    {
-        ItemKey {
-            kind: KIND_STATIC,
-            id: id.0,
-            extra: 0,
-        }
-    }
-}
-
-#[derive(Drop)]
-struct FnCtx<'b> {
-    types: Types<'b>,
-    env: Environment<'b>,
-    interner: Interner,
-    foreign_adapters: ForeignAdapters,
-    homes: Vec<Home>,
-    b: CodeBuf,
-}
-'''.strip()
-
-    source = "\n\n".join([
-        "// Extracted verbatim from rattle/compiler/backend/arm64/src/{emit.rt,runtime.rt} (variant, callee, fnptr, read_constant helpers).",
-        "#![total]",
-        '#![targets("x86_64-linux")]',
-        "use alloc::vec::Vec;",
-        "use arm64_encoders::*;",
-        "use arm64_buf::*;",
-        "ghost { use Rattle.arm64_buf.specs as buf_specs };",
-        "ghost { from Rattle.core.specs.Traits.Iterator use YieldsFirst };",
-        "ghost { from RattleGenerated.Prelude use Err, Ok, Result };",
-        "ghost { from Rattle.arm64_emit_helpers.types use Shape };",
-        "ghost { from RattleOwnership.References use RefValue };",
-        "ghost { from native.List use length };",
-        "ghost { from std.List use ◌++◌ };",
-        "ghost { from std.Option use none, some };",
-        "ghost { from std.Path use ap };",
-        boundary,
-        rt_key_src,
-        home_src,
-        neg_off_src,
-        "impl<'b> FnCtx<'b> {\n" + "\n\n".join(method_blocks) + "\n}",
     ]) + "\n"
     out_rt.write_text(source, encoding="utf-8")
 
@@ -1296,7 +842,7 @@ def main() -> None:
     ap.add_argument("--cache", type=Path, default=Path("/tmp/arm64-stage2-cache"))
     ap.add_argument("-j", "--threads", type=int, default=8)
     ap.add_argument("--only", default=None, help="Prove only functions with this prefix")
-    ap.add_argument("target", nargs="?", default="all", choices=["access", "encoders", "buf", "emit_frame", "emit_helpers", "real_crates", "ops", "all"])
+    ap.add_argument("target", nargs="?", default="all", choices=["access", "encoders", "buf", "emit", "emit_frame", "emit_helpers", "real_crates", "ops", "all"])
     args = ap.parse_args()
 
     extra = ["--only", args.only] if args.only else []
@@ -1324,7 +870,7 @@ def main() -> None:
 
     enc_iface: Path | None = None
     enc_ctr: Path | None = None
-    if args.target in ("encoders", "buf", "emit_frame", "emit_helpers", "ops", "all"):
+    if args.target in ("encoders", "buf", "emit", "emit_frame", "emit_helpers", "ops", "all"):
         out_rt = gen / "encoders.rt"
         build_encoders_source(out_rt)
         enc_only = extra if args.target == "encoders" else []
@@ -1346,7 +892,7 @@ def main() -> None:
 
     buf_iface: Path | None = None
     buf_ctr: Path | None = None
-    if args.target in ("buf", "emit_frame", "emit_helpers", "ops", "all"):
+    if args.target in ("buf", "emit", "emit_frame", "emit_helpers", "ops", "all"):
         assert enc_iface is not None and enc_ctr is not None
         out_rt = gen / "buf.rt"
         build_buf_source(out_rt)
@@ -1371,14 +917,14 @@ def main() -> None:
                 extra_args=buf_only,
             )
 
-    if args.target in ("emit_frame", "all"):
+    if args.target in ("emit", "emit_frame", "emit_helpers", "all"):
         assert enc_iface is not None and enc_ctr is not None
         assert buf_iface is not None and buf_ctr is not None
-        out_rt = gen / "emit_frame.rt"
-        build_emit_frame_source(out_rt)
+        out_rt = gen / "emit.rt"
+        build_emit_source(out_rt)
         prove_crate(
-            rattle, "arm64_emit_frame", out_rt,
-            HERE / "emit_frame/specs", HERE / "emit_frame/proofs",
+            rattle, "arm64_emit", out_rt,
+            HERE / "emit/specs", HERE / "emit/proofs",
             cache, args.threads,
             need_alloc=True,
             dep_ifaces=[enc_iface, buf_iface],
@@ -1388,23 +934,6 @@ def main() -> None:
             real=True,
             extra_specs=[HERE / "real_types/specs"],
         )
-
-    if args.target in ("emit_helpers", "all"):
-        assert enc_iface is not None and enc_ctr is not None
-        assert buf_iface is not None and buf_ctr is not None
-        out_rt = gen / "emit_helpers.rt"
-        build_emit_helpers_source(out_rt)
-        prove_crate(
-            rattle, "arm64_emit_helpers", out_rt,
-            HERE / "emit_helpers/specs", HERE / "emit_helpers/proofs",
-            cache, args.threads,
-            need_alloc=True,
-            dep_ifaces=[enc_iface, buf_iface],
-            dep_contracts=[enc_ctr, buf_ctr],
-            emit_interface_and_contracts=(args.only is None),
-            extra_args=extra,
-        )
-
 
     if args.target in ("ops", "all"):
         assert enc_iface is not None and enc_ctr is not None

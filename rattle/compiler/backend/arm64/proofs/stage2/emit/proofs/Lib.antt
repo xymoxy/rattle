@@ -14,16 +14,24 @@ from Rattle.arm64_buf.specs use
     BufAppended, CopyFixedPost, CopyFixedPre, EmitsAddConst, EmitsAddIndex, EmitsCopyFixed,
     EmitsLoadAt, EmitsLoadImm, EmitsStoreAt, HasFrame, LastNotStore, PatchesInBounds,
     ResolvedWindow, eff_addr
+from Rattle.layout.contracts use concrete-Concrete-impl-PartialEq-derived, concrete-Concrete-impl-PartialEq-members
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.core.specs.Traits.Clone use IsEquality
+from Rattle.arm64_emit.contracts use CalleeKey-impl-Clone-members, CalleeKey-impl-PartialEq-members
+from Rattle.std.specs.Lemmas.Hashed use Finds, search
+from Rattle.core.specs.Lemmas.Traits.Hash use default_hasher
+from Rattle.arm64_emit.types use CalleeKey
+from Rattle.arm64_emit.specs use callee_key, AgreesTables, InternerGrows, TableAt, EntriesIn
 from Rattle.arm64_buf.types use BranchPatch, CodeBuf
-from Rattle.arm64_emit_frame.specs use
-    AllLoad, reqs, EmitsEvalPlace, EmitsLoad128, EmitsLoadWord, EmitsStore128, EmitsStoreWord,
+from Rattle.arm64_emit.specs use
+    scalar_of_view, AllLoad, reqs, EmitsEvalPlace, EmitsLoad128, EmitsLoadWord, EmitsStore128, EmitsStoreWord,
     EmitsWriteOperandTo, EvalPlacePre, Load128Pre, LoadWordPre, OperandOwned, OperandSize,
     PlaceWordOk, Store128Pre, StoreWordPre, WalkPre, WordOperandOk, WordSizeOk, WriteOpPost,
     WriteOpPre, WriteOpSizeOk, default_home, eval_128_hi, eval_128_lo, eval_word_op, fp_slot,
     home_of, neg_off_spec, operand_ty_spec, projs_word_ok, walk, walk_ty
-from Rattle.arm64_emit_frame.specs.RealTypes use
+from Rattle.arm64_emit.specs.RealTypes use
     Grows, ResOk, ResOwned, elem_step, elem_step_mono, field_step, field_step_mono, elem_step_array, elem_step_simd, field_of_shape, field_step_mu, field_step_shape, fos_some, is_mu, owns_at_field, grows_refl, grows_trans, shows_view, grows_view, learns_grows, view_in
-from Rattle.arm64_emit_frame.types use FnCtx, Home
+from Rattle.arm64_emit.types use FnCtx, Home
 from Rattle.arm64_encoders.specs use FromBytesOk, width_bits, width_bytes
 from Rattle.arm64_encoders.types use Width
 from Rattle.layout.specs.Interpreting use IsLaidOut, Known, Owns, OwnsAll, OwnsParts, Shows, shape_in, size_in
@@ -876,7 +884,7 @@ ltb_zero n h = (ltb-eq-true_iff 0 n).1 h
 -- ---- Now answer all crate goals
 
 mod _ where
-  from Rattle.arm64_emit_frame.crate.needs use
+  from Rattle.arm64_emit.crate.needs use
       impl-FnCtx-a-b-home-returns-goal, impl-FnCtx-a-b-load_128-returns-goal,
       impl-FnCtx-a-b-load_word-returns-goal, impl-FnCtx-a-b-store_128-returns-goal,
       impl-FnCtx-a-b-store_word-returns-goal
@@ -1318,7 +1326,7 @@ mod _ where
 
 
 mod _ where
-  from Rattle.arm64_emit_frame.crate.needs use
+  from Rattle.arm64_emit.crate.needs use
       impl-FnCtx-a-b-operand_ty-returns-goal, impl-FnCtx-a-b-resolve_ty-returns-goal
 
   -- ---- 0. resolve_ty and operand_ty
@@ -1365,7 +1373,7 @@ mod _ where
       ]
 
 mod _ where
-  from Rattle.arm64_emit_frame.crate.needs use
+  from Rattle.arm64_emit.crate.needs use
       impl-FnCtx-a-b-write_operand_to-layout-requires-goal,
       impl-FnCtx-a-b-write_operand_to-returns-then-sz-eq0-goal
 
@@ -1422,7 +1430,7 @@ mod _ where
 
 
 mod _ where
-  from Rattle.arm64_emit_frame.crate.needs use
+  from Rattle.arm64_emit.crate.needs use
       impl-FnCtx-a-b-write_operand_to-loop-done-init-goal,
       impl-FnCtx-a-b-write_operand_to-loop-done-preserved-goal,
       impl-FnCtx-a-b-write_operand_to-returns-goal
@@ -1819,7 +1827,7 @@ mod _ where
        (sz, subst (λ k. OperandSize k s0.homes s0.env known.args.op sz) (sym htold) hos, body))
 
 mod _ where
-  from Rattle.arm64_emit_frame.crate.needs use
+  from Rattle.arm64_emit.crate.needs use
       impl-FnCtx-a-b-eval_place-loop-proj-init-goal, impl-FnCtx-a-b-eval_place-loop-proj-preserved-goal,
       impl-FnCtx-a-b-eval_place-returns-goal, impl-FnCtx-a-b-eval_place-view-requires-goal
 
@@ -2278,3 +2286,154 @@ mod _ where
                 (λ before after. (walk k s0.homes before c0 (eval_word_op s0.homes before place.pointer) consumed ≡ some (cur, after.registers.x dst))
                   × Frame (λ i. eqb i dst || eqb i 11 || eqb i 12 || eqb i 15) false false false before after))
            (sym htk) run1)))
+
+
+mod _ where
+  from Rattle.arm64_emit.crate.needs use impl-FnCtx-a-b-scalar_ty_of-returns-goal
+
+  -- ---- scalar_ty_of
+
+  pub impl-FnCtx-a-b-scalar_ty_of-returns {𝓁} : impl-FnCtx-a-b-scalar_ty_of-returns-goal {𝓁}
+  impl-FnCtx-a-b-scalar_ty_of-returns known =
+      let hv = shows_view {k = known.args.self.now.types.old} {ty = known.args.c} known.view.ensures.shows in
+      elim known.match-view.branch [
+        | inl w ↦ w.value-is ∙ sym (ap scalar_of_view (hv ∙ ap some w.in-Scalar.is))
+        | inr w ↦
+            elim w.in_default.is [
+              | inl a ↦ w.value-is ∙ sym (ap scalar_of_view (hv ∙ ap some a.is))
+              | inr r1 ↦ elim r1 [
+                | inl a ↦ w.value-is ∙ sym (ap scalar_of_view (hv ∙ ap some a.is))
+                | inr r2 ↦ elim r2 [
+                  | inl a ↦ w.value-is ∙ sym (ap scalar_of_view (hv ∙ ap some a.is))
+                  | inr r3 ↦ elim r3 [
+                    | inl a ↦ w.value-is ∙ sym (ap scalar_of_view (hv ∙ ap some a.is))
+                    | inr r4 ↦ elim r4 [
+                      | inl a ↦ w.value-is ∙ sym (ap scalar_of_view (hv ∙ ap some a.is))
+                      | inr a ↦ w.value-is ∙ sym (ap scalar_of_view (hv ∙ ap some a.is))
+                    ]
+                  ]
+                ]
+              ]
+            ]
+      ]
+
+
+conc_eq : (a b : Concrete) → (concrete-Concrete-impl-PartialEq-members {0}).eq a b ≡ true → a ≡ b
+conc_eq a b h = grind
+
+-- A map that lists what a vector has finds, for any test, a key that the vector has at the index found.
+hit_entry : {K : Type 0} (test : K → Bool) (m : List (K × ℕ)) (vec : List K) (cid : ℕ)
+    → EntriesIn (λ k. k) m vec → some cid ≡ Rattle.std.specs.Collections.Hashed.value_of test m
+    → (k : K) × (get_elem? vec cid ≡ some k) × (test k ≡ true)
+hit_entry test m vec cid hagree hv =
+    elim (search test m) [
+      | inl it ↦
+          let (a, ha, hak) = hagree it.entry (it.index, it.is_at) in
+          let hcid : cid ≡ it.entry.1 = some_inj.0 (hv ∙ it.is_value) in
+          (it.entry.0, ap (get_elem? vec) hcid ∙ ha ∙ ap some hak, it.passes)
+      | inr (hnone, _) ↦ absurd (none-ne-some cid (sym (hv ∙ hnone)))
+    ]
+
+list_eq_exact : {A : Type 0} (eq : A → A → Bool) → ((a b : A) → eq a b ≡ true → a ≡ b)
+    → (xs ys : List A) → list_eq eq xs ys ≡ true → xs ≡ ys
+list_eq_exact eq h [] [] _ = refl
+list_eq_exact eq h [] (y ∷ ys) e = absurd (grind only e)
+list_eq_exact eq h (x ∷ xs) [] e = absurd (grind only e)
+list_eq_exact eq h (x ∷ xs) (y ∷ ys) e =
+    let hx : eq x y ≡ true = grind only e in
+    let hr : list_eq eq xs ys ≡ true = grind only e in
+    ap (λ t. x ∷ t) (list_eq_exact eq h xs ys hr) ∙ ap (λ a. a ∷ ys) (h x y hx)
+
+callee_eq : (a b : CalleeKey) → (CalleeKey-impl-PartialEq-members {0}).eq a b ≡ true → a ≡ b
+callee_eq a b h =
+    let hid : a.id ≡ b.id = grind only h in
+    let hargs : a.args ≡ b.args = list_eq_exact (concrete-Concrete-impl-PartialEq-derived {0}).eq conc_eq a.args b.args (grind only h) in
+    ap (λ x. record { id = x; args = a.args }) hid ∙ ap (λ y. record { id = b.id; args = y }) hargs
+
+callee_clone : (a b : CalleeKey) → (CalleeKey-impl-Clone-members {0}).is_clone a b → a ≡ b
+callee_clone a b h = go (CalleeKey-impl-Clone-members {0}).exact refl
+  where
+    go : (o : Option (IsEquality (CalleeKey-impl-Clone-members {0}).is_clone)) → (CalleeKey-impl-Clone-members {0}).exact ≡ o → a ≡ b
+    go (some f) _ = sym (f a b h)
+    go none e = absurd (grind only e)
+
+snoc_keeps : {A : Type 0} (xs new : List A) (c : A) → new ≡ xs ++ [ c ]
+    → (i : ℕ) (a : A) → get_elem? xs i ≡ some a → get_elem? new i ≡ some a
+snoc_keeps xs new c hp i a h = ap (λ ys. get_elem? ys i) hp ∙ get_app_left xs [ c ] i (get_some_lt xs i a h) ∙ h
+
+snoc_at : {A : Type 0} (xs new : List A) (c : A) → new ≡ xs ++ [ c ] → get_elem? new (length xs) ≡ some c
+snoc_at xs new c hp =
+    ap (λ ys. get_elem? ys (length xs)) hp
+    ∙ ap (get_elem? (xs ++ [ c ])) {x = length xs} {y = length xs + 0} omega
+    ∙ get_app_right xs [ c ] 0
+
+mod _ where
+  from Rattle.arm64_emit.crate.needs use
+      impl-Interner-intern_foreign-returns-goal, impl-Interner-intern_foreign-returns-in-Some-goal,
+      impl-Interner-intern_callee-returns-goal, impl-Interner-intern_callee-returns-in-Some-goal,
+      impl-Interner-intern_table-returns-goal, impl-Interner-intern_table-returns-in-Some-goal
+  from Rattle.std.specs.Collections.Hashed use referent
+
+  pub impl-Interner-intern_table-returns-in-Some {𝓁} : impl-Interner-intern_table-returns-in-Some-goal {𝓁}
+  impl-Interner-intern_table-returns-in-Some known =
+      let hl = known.get.ensures.value default_hasher in
+      let (k, hk, ht) = hit_entry _ known.args.self.old.table_map known.args.self.old.tables known.in-Some.field-0.now
+          known.requires (sym (ap referent known.in-Some.is) ∙ hl) in
+      let hkc : known.args.c ≡ k = conc_eq known.args.c k ht in
+      (known.enqueue.ensures.value, known.enqueue.ensures.value.tables _ _ (hk ∙ ap some (sym hkc)))
+
+  pub impl-Interner-intern_table-returns {𝓁} : impl-Interner-intern_table-returns-goal {𝓁}
+  impl-Interner-intern_table-returns known =
+      let g = known.enqueue-2.ensures.value in
+      let hp = known.push.ensures.value in
+      let hlen : known.tid.result ≡ length known.args.self.old.tables = known.tid.is ∙ known.len.ensures.value in
+      (record {
+         callees = λ i a h. g.callees i a h;
+         tables = λ i a h. g.tables i a (snoc_keeps known.args.self.old.tables known.borrow-push.new known.args.c hp i a h);
+         foreign = λ i a h. g.foreign i a h },
+       subst (λ n. get_elem? known.args.self.new.tables n ≡ some known.args.c) (sym hlen)
+         (g.tables _ known.args.c (snoc_at known.args.self.old.tables known.borrow-push.new known.args.c hp)))
+
+  pub impl-Interner-intern_callee-returns-in-Some {𝓁} : impl-Interner-intern_callee-returns-in-Some-goal {𝓁}
+  impl-Interner-intern_callee-returns-in-Some known =
+      let hl = known.get.ensures.value default_hasher in
+      let (k, hk, ht) = hit_entry _ known.args.self.old.callee_map known.args.self.old.callees known.in-Some.field-0.now
+          known.requires (sym (ap referent known.in-Some.is) ∙ hl) in
+      let hkc : callee_key known.args.id known.args.args ≡ k = callee_eq _ k ht in
+      (known.enqueue.ensures.value, known.enqueue.ensures.value.callees _ _ (hk ∙ ap some (sym hkc)))
+
+  pub impl-Interner-intern_callee-returns {𝓁} : impl-Interner-intern_callee-returns-goal {𝓁}
+  impl-Interner-intern_callee-returns known =
+      let g = known.enqueue-2.ensures.value in
+      let hp = known.push.ensures.value in
+      let hlen : known.cid.result ≡ length known.args.self.old.callees = known.cid.is ∙ known.len.ensures.value in
+      let hkey : callee_key known.args.id known.args.args ≡ known.clone.result =
+          callee_clone _ _ known.clone.ensures.value in
+      (record {
+         callees = λ i a h. g.callees i a (snoc_keeps known.args.self.old.callees known.borrow-push.new known.clone.result hp i a h);
+         tables = λ i a h. g.tables i a h;
+         foreign = λ i a h. g.foreign i a h },
+       subst (λ n. get_elem? known.args.self.new.callees n ≡ some (callee_key known.args.id known.args.args)) (sym hlen)
+         (subst (λ x. get_elem? known.args.self.new.callees (length known.args.self.old.callees) ≡ some x) (sym hkey)
+           (g.callees _ known.clone.result (snoc_at known.args.self.old.callees known.borrow-push.new known.clone.result hp))))
+
+  pub impl-Interner-intern_foreign-returns-in-Some {𝓁} : impl-Interner-intern_foreign-returns-in-Some-goal {𝓁}
+  impl-Interner-intern_foreign-returns-in-Some known =
+      let hl = known.get.ensures.value default_hasher in
+      let (k, hk, ht) = hit_entry _ known.args.self.old.foreign_map known.args.self.old.foreign_adapters known.in-Some.field-0.now
+          known.requires (sym (ap referent known.in-Some.is) ∙ hl) in
+      let hkc : known.to_bits-bits.result ≡ k = grind only ht in
+      let hid : known.args.adapter_id ≡ k = sym known.to_bits-bits.ensures.value ∙ hkc in
+      (known.enqueue.ensures.value, known.enqueue.ensures.value.foreign _ _ (hk ∙ ap some (sym hid)))
+
+  pub impl-Interner-intern_foreign-returns {𝓁} : impl-Interner-intern_foreign-returns-goal {𝓁}
+  impl-Interner-intern_foreign-returns known =
+      let g = known.enqueue-2.ensures.value in
+      let hp = known.push.ensures.value in
+      let hlen : known.fid.result ≡ length known.args.self.old.foreign_adapters = known.fid.is ∙ known.len.ensures.value in
+      (record {
+         callees = λ i a h. g.callees i a h;
+         tables = λ i a h. g.tables i a h;
+         foreign = λ i a h. g.foreign i a (snoc_keeps known.args.self.old.foreign_adapters known.borrow-push.new known.args.adapter_id hp i a h) },
+       subst (λ n. get_elem? known.args.self.new.foreign_adapters n ≡ some known.args.adapter_id) (sym hlen)
+         (g.foreign _ known.args.adapter_id (snoc_at known.args.self.old.foreign_adapters known.borrow-push.new known.args.adapter_id hp)))

@@ -11,7 +11,7 @@ from Arm64Stage2.LoopLemmas use in_range
 from Arm64Stage2.StepLemmas use Frame
 from Rattle.arm64_buf.specs use eff_addr
 from Rattle.arm64_buf.specs use LastNotStore
-from Rattle.arm64_emit_frame.specs use
+from Rattle.arm64_emit.specs use
     EvalPlacePre, OperandSize, WriteOpPre, eval_word_op, projs_word_ok, walk, walk_ty
 from Rattle.layout.specs.Interpreting use Owns
 from Rattle.layout.specs.Internal.Lookups use handle_for
@@ -19,11 +19,11 @@ from Rattle.layout.types use concrete-Concrete as Concrete
 from Rattle.mir.types use rvalue-Projection as Projection
 from RattleGenerated.Prelude use Ok
 from std.Option use some
-from Rattle.arm64_emit_frame.specs.RealTypes use Grows
+from Rattle.arm64_emit.specs.RealTypes use Grows
 from native.Bool use eqb, ltb
 from std.Bool use cond, false, true, ◌||◌
 from std.List use List, ◌++◌
-from Rattle.arm64_emit_frame.crate.given use
+from Rattle.arm64_emit.crate.given use
     impl-FnCtx-a-b-eval_place-given, impl-FnCtx-a-b-write_operand_to-given
 from std.Path use ◌≡◌
 
