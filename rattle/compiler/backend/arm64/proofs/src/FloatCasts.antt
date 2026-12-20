@@ -180,7 +180,7 @@ unsigned_fits format r = ap (λ n. fits u64 (pos n)) (unsigned_is format r) ∙ 
     go (fin true m e) = refl
     go (fin false m e) = grind_qf
 
-ignores : (h : ℕ) (p : Bool) (x : Float) → to_signed h (seen p x) ≡ to_signed h x
+pub ignores : (h : ℕ) (p : Bool) (x : Float) → to_signed h (seen p x) ≡ to_signed h x
 ignores h true (nan _ _ _) = refl
 ignores h true (inf _) = refl
 ignores h true (fin _ _ _) = refl
@@ -368,10 +368,10 @@ ends_i64 (fin false m e) = grind_qf
 
 -- ---- What the language asks for
 
-Asked : IntTy → ℕ → Float → Value → Type 0
+abbrev pub Asked : IntTy → ℕ → Float → Value → Type 0
 Asked ty h y v = (fits ty (to_signed h y) ≡ true) × (int ty (to_signed h y) ≡ v)
 
-exactly_this : (ty : IntTy) (h : ℕ) (y : Float) (v : Value) → exact ty (to_signed h y) ≡ some v → Asked ty h y v
+pub exactly_this : (ty : IntTy) (h : ℕ) (y : Float) (v : Value) → exact ty (to_signed h y) ≡ some v → Asked ty h y v
 unfolding Asked
 exactly_this ty h y v gives = go (fits ty (to_signed h y)) refl gives
   where
@@ -380,15 +380,15 @@ exactly_this ty h y v gives = go (fits ty (to_signed h y)) refl gives
     go true is same = (is, some-injective _ v same)
     go false is never = absurd (none-ne-some v never)
 
-unless : (c : Bool) (r : Option Value) (v : Value) → cond c none r ≡ some v → r ≡ some v
+pub unless : (c : Bool) (r : Option Value) (v : Value) → cond c none r ≡ some v → r ≡ some v
 unless true r v is = absurd (none-ne-some v is)
 unless false r v is = is
 
-only_when : (c : Bool) (r : Option Value) (v : Value) → cond c r none ≡ some v → r ≡ some v
+pub only_when : (c : Bool) (r : Option Value) (v : Value) → cond c r none ≡ some v → r ≡ some v
 only_when true r v is = is
 only_when false r v is = absurd (none-ne-some v is)
 
-to_int : (ty : IntTy) (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → Turns (S.Ty.int ty) a v
+pub to_int : (ty : IntTy) (format : Format) (r0 : ℕ) (a v : Value) → HoldsFloat format r0 a → Turns (S.Ty.int ty) a v
     → (h : ℕ) × ((h ≡ 64) ⊎ (h ≡ width ty + 1)) × Asked ty h (in_register format r0) v
 unfolding Asked
 to_int ty format r0 a v held turns =

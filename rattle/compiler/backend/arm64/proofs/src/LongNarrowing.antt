@@ -1,0 +1,62 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The last steps of the proofs about casts between 128 bits and fewer.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌
+from Arm64Ops.Results use CorrectLongToLong, CorrectLongToWord, CorrectWordToLong
+from RattleIntegers.Integer use modulo, negsuc, pos, ℤ
+from RattleLanguage.Operators use cast_value, truncated_value, wrap
+from RattleLanguage.Options use only_if
+from RattleLanguage.Proofs.Value use from_bits-to_bits
+from RattleLanguage.Syntax use IntTy
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value, fits, int
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Option use none-ne-some, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- A cast that may not change the number gives what the one that keeps the low bits gives.
+pub plain_to_word : (from to : IntTy) (words : List ℕ)
+    → CorrectLongToWord (λ ty a. truncated_value (S.Ty.int to) (int ty a)) from words
+    → CorrectLongToWord (λ ty a. cast_value (S.Ty.int to) (int ty a)) from words
+plain_to_word from to words right a v fit gives = right a v fit (go (fits to a) refl gives)
+  where
+    go : (c : Bool) → fits to a ≡ c → only_if c (int to a) ≡ some v → some (int to (wrap to a)) ≡ some v
+    go true is same = ap (λ n. some (int to n)) (from_bits-to_bits to a is) ∙ same
+    go false is never = absurd (none-ne-some v never)
+
+pub plain_to_long : (from to : IntTy) (words : List ℕ)
+    → CorrectLongToLong (λ ty a. truncated_value (S.Ty.int to) (int ty a)) from words
+    → CorrectLongToLong (λ ty a. cast_value (S.Ty.int to) (int ty a)) from words
+plain_to_long from to words right a v fit gives = right a v fit (go (fits to a) refl gives)
+  where
+    go : (c : Bool) → fits to a ≡ c → only_if c (int to a) ≡ some v → some (int to (wrap to a)) ≡ some v
+    go true is same = ap (λ n. some (int to n)) (from_bits-to_bits to a is) ∙ same
+    go false is never = absurd (none-ne-some v never)
+
+pub plain_from_word : (from to : IntTy) (words : List ℕ)
+    → CorrectWordToLong (λ ty a. truncated_value (S.Ty.int to) (int ty a)) from words
+    → CorrectWordToLong (λ ty a. cast_value (S.Ty.int to) (int ty a)) from words
+plain_from_word from to words right a v fit gives = right a v fit (go (fits to a) refl gives)
+  where
+    go : (c : Bool) → fits to a ≡ c → only_if c (int to a) ≡ some v → some (int to (wrap to a)) ≡ some v
+    go true is same = ap (λ n. some (int to n)) (from_bits-to_bits to a is) ∙ same
+    go false is never = absurd (none-ne-some v never)
+
+pub narrow_128_8 : (a : ℤ) → modulo a (2 ^ 128) % 2 ^ 8 ≡ modulo a (2 ^ 8)
+narrow_128_8 (pos a) = omega
+narrow_128_8 (negsuc a) = omega
+
+pub narrow_128_16 : (a : ℤ) → modulo a (2 ^ 128) % 2 ^ 16 ≡ modulo a (2 ^ 16)
+narrow_128_16 (pos a) = omega
+narrow_128_16 (negsuc a) = omega
+
+pub narrow_128_32 : (a : ℤ) → modulo a (2 ^ 128) % 2 ^ 32 ≡ modulo a (2 ^ 32)
+narrow_128_32 (pos a) = omega
+narrow_128_32 (negsuc a) = omega
+
+pub narrow_128_64 : (a : ℤ) → modulo a (2 ^ 128) % 2 ^ 64 ≡ modulo a (2 ^ 64)
+narrow_128_64 (pos a) = omega
+narrow_128_64 (negsuc a) = omega

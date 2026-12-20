@@ -1,6 +1,6 @@
 # Proofs about the ARM64 backend's scalar operations
 
-An experiment. It proves that the machine words that the backend gives for an operation on integers, floats, `bool` or atomics are right, on the AArch64 model in `../../refinement/arm64`. There are 932 theorems, each for one operation on one type.
+An experiment. It proves that the machine words that the backend gives for an operation on integers, floats, `bool` or atomics are right, on the AArch64 model in `../../refinement/arm64`. There are 1,048 theorems, each for one operation on one type.
 
 For all but the atomics, a theorem says that every run from the first word reaches the end of the words, touches no memory, changes only scratch registers and flags, and leaves the value that the language's semantics (`RattleLanguage.Operators`) give. `Correct` in `src/Spec.antt` and `Computes` in `src/Results.antt` are the exact statements.
 
@@ -12,6 +12,7 @@ For all but the atomics, a theorem says that every run from the first word reach
 | On 128 bits, with division, `count_ones` and saturating products | 85 |
 | On `f32` and `f64`, with `min`/`max`, `minimum`/`maximum` and the remainder | 52 |
 | Casts to, from and between floats | 52 |
+| Casts with a 128-bit integer on either side, but for those to floats | 116 |
 | Atomic loads, stores, swaps, exchanges and fetches, with and without LSE | 152 |
 
 ## Atomics
@@ -40,10 +41,11 @@ Run with `python3 stage2/prove_stage2.py all`.
 
 ## What this does not say
 
-- Nothing yet about the unproved parts of the backend: the rest of `emit.rt` (assignments, calls, control flow, vectors), casts to and from 128 bits, the rest of the optimizers, the runtime, and the Mach-O and ELF writers.
+- Nothing yet about the unproved parts of the backend: the rest of `emit.rt` (assignments, calls, control flow, vectors), the rest of the optimizers, the runtime, and the Mach-O and ELF writers.
 - Nothing about `ops.rt` itself (Stage 1 proves the concrete words `extract/extract.py` gets from running the emitter; Stage 2 will connect `emit_assign` to them).
 - The model is taken from anthropics/rattle#3 (Eugene Bokhan, commit `8e51fed9a`), which is an unmerged draft, with local additions (`fmin`, `fmax`, `cnt`, `addv`) and ARMv8-A fixes (`fp_minnm`, `fp_maxnm`). That a processor behaves as the model says is tested, not proved.
-- `shl:saturating` and `shr:saturating` (2 lines of `extract.py --words`) and unsigned `abs` (15 lines) have no semantics in the language, so they have no theorems; all 896 defined scalar sequences (plus 48 multi-threaded atomic stress sequences) are covered.
+- `shl:saturating` and `shr:saturating` (2 lines of `extract.py --words`) and unsigned `abs` (15 lines) have no semantics in the language, so they have no theorems; `run_on_arm.py` runs all 984 others, and 48 atomic ones with several threads.
+- The 8 casts from `i128` and `u128` to `f32` and `f64` have no theorem. They run right on a processor, also for numbers halfway between two floats. What is missing is a lemma: that rounding the top 64 bits, with a one at the bottom for the rest, gives what rounding all 128 bits gives.
 
 ## Checking
 
@@ -54,4 +56,4 @@ python3 extract/extract.py RATTLE_DIR RATTLE_BINARY    # writes the proofs again
 
 Look at the exit status, and at the line that counts the modules with errors: a module that stops early isn't counted as rejected.
 
-`extract/run_on_arm.py` runs the same words on a real processor, with several threads for the atomics, and compares the results with the language's rules. On an Apple M-series processor, 2,341,860 cases show 0 differences.
+`extract/run_on_arm.py` runs the same words on a real processor, with several threads for the atomics, and compares the results with the language's rules. On an Apple M-series processor, 2,668,984 cases show 0 differences.

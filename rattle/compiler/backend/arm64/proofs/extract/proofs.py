@@ -129,7 +129,7 @@ def proof(ws,value,extra=(),decide=None,tail=leaves):
     final=value if callable(value) else (tuple(extra),value)
     return "    let p0 : cpu.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * 0) = omega only start in\n"+emit(ws,decide,final,tail=tail)
 
-HAND = "Blocks Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns RoundTrip FloatCasts Patterns Grid Units Remainders Segments LongFloats FloatRemainder Atomic AtomicResults Instructions".split()
+HAND = "Blocks Facts Wide High Rotate Order Counts Bytes OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns RoundTrip FloatCasts Patterns Grid Units Remainders Segments LongFloats FloatRemainder Atomic AtomicResults LongNarrowing FloatBits FloatToLong Instructions".split()
 
 
 ROUNDS = "divide divide_words make_positive give_quotient give_clamped give_rest move_quotient move_rest"
@@ -185,7 +185,7 @@ NAMES = {
     "Prim.Native.Nat": "suc bit_and bit_or bit_xor ℕ ◌%◌ ◌*◌ ◌+◌ ◌-◌ ◌/◌ ◌<◌ ◌^◌ ◌≤◌",
     "Arm64Ops.Run": "jump put put_v set_flags skip x",
     "Arm64Ops.Spec": "Correct Holds is_scratch arrived by_cases encoded fetch_at step",
-    "Arm64Ops.Results": "CorrectBool CorrectCarryless CorrectFromBool CorrectLong CorrectLongShift CorrectLongTest CorrectLongUnary CorrectOverflowing CorrectUnary CorrectUnaryVec CorrectWidening Computes carry HoldsLong TwoResults fourth is_wide_scratch long third",
+    "Arm64Ops.Results": "CorrectBool CorrectCarryless CorrectFromBool CorrectLong CorrectLongShift CorrectLongTest CorrectLongToLong CorrectLongToWord CorrectLongUnary CorrectOverflowing CorrectUnary CorrectUnaryVec CorrectWidening CorrectWordToLong Computes carry HoldsLong TwoResults fourth is_wide_scratch long third",
     "Arm64Ops.Bitwise": "shl_bits shr_bits",
     "Arm64Ops.Values": "to_bits-lt encoded-strict encoded-wrapping encoded_some to_bits-from_bits",
     "RattleArm64.Words": "add_with_carry al cc clz_op cond_holds cs eq ge gt hi le ls lt mi msub_op ne nv pl rbit_op rev16_op rev32_op rev64_op sbfm_op sdiv_op shift_asr shift_lsl shift_lsr shift_ror sign_extend smulh_op sub_with_borrow trunc ubfm_op udiv_op umulh_op vc vs",
@@ -200,11 +200,11 @@ NAMES = {
     "RattleLanguage.Operators": "bool_binary cast_value clamp int_wide saturated_value truncated_value unary_value",
     "RattleLanguage.Syntax": "IntTy i128 i16 i32 i64 i8 saturating strict u128 u16 u32 u64 u8 wrapping",
     "RattleLanguage.Value": "Value bool fits int to_bits width",
-    "std.Bool": "cond false not true xor",
+    "std.Bool": "cond false not true xor ◌&&◌",
     "std.List": "List [] ◌∷◌",
     "std.Option": "none some",
     "native.Bits": "test_bit bit_and-mod-two-pow bit_or-eq-zero_iff bit_or-lt-two-pow bit_or-mod-two-pow bit_xor-mod-two-pow",
-    "native.Bool": "eqb",
+    "native.Bool": "eqb leb ltb",
     "native.Nat": "div-le_self",
     "std.Path": "ap ap₂ refl sym ◌∙◌ ◌≡◌",
 }
@@ -423,6 +423,6 @@ def write_operations(W, others):
     for g,bs in G.items():
         body=PRE.get(g,"")+"\n".join(bs)
         open(f"src/{g}.antt","w").write(f"-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- {DOC[g]}\n-- Written by `extract/extract.py` from the words that the emitter gave.\n\n{names_in(body)}\n{body}")
-    lib="Run Counts Bytes Instructions Spec Results Blocks Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns RoundTrip FloatCasts Patterns Grid Units Remainders Segments LongFloats FloatRemainder Atomic AtomicResults".split()+list(G)+others
+    lib="Run Counts Bytes Instructions Spec Results Blocks Values Order Bitwise Choice Facts Wide High Rotate Quotients OneOperand Narrowing TwoResults Long LongShift LongProduct LongQuotient Carryless FloatValues FloatSigns RoundTrip FloatCasts Patterns Grid Units Remainders Segments LongFloats FloatRemainder Atomic AtomicResults LongNarrowing FloatBits FloatToLong".split()+list(G)+others
     open("src/Lib.antt","w").write("-- Copyright 2026 Anthropic PBC\n-- SPDX-License-Identifier: Apache-2.0\n\n-- The ARM64 backend's scalar operations, proved against the language's semantics.\n\n"+"".join(f"pub mod {m}\n" for m in lib))
 

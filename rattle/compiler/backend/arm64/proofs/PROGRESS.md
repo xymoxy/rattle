@@ -103,9 +103,11 @@ Updated: 2026-12-20 (local branch `experiment/arm64-proof`).
 - Stage 2: all 5 crates proved and typed. 11 deliberate errors in `arm64.rt`, `buf.rt` and `emit.rt` were all refused, and 2 unchanged controls admitted.
 - The compiler builds itself with the changed backend, in two stages, and its native tests pass.
 
-### Known bugs, found by running programs
-- Casts between floats and 128-bit integers in `emit_assign` are wrong, also in v0.1.3. Float to `i128`/`u128` stops at 64 bits (`1e20 as i128`), and 128 bits to a float rounds more than once or loses everything (`-1i128 as f64`).
-- From reading only: a saturating cast from `i128` to `u64` gives `u64::MAX` for numbers from 2^63 on.
+### 128-bit casts: fixed, and proved but for those to floats
+- Float to `i128`/`u128` stopped at 64 bits, and 128 bits to a float rounded more than once. Both are in v0.1.3. Two saturating casts (`i128` to `u64` from 2^63 on, signed to `u128`) were wrong too, but no source program reaches them.
+- `emit_cast_128` in `ops.rt` does all of them now (commit `f059c97c3`, which touches only the backend and its tests, so that it can go to `main` by itself). `tests/casts` compares with rustc.
+- 116 theorems: 108 between integers, 8 from floats. Open: the 8 casts to floats (see `README.md`).
+- Checked after the merge: 3,130 declarations admitted, 0 not; 2,668,984 cases on the processor, 0 differences; 48 deliberate errors refused, 46 controls admitted; stage 2 proved; the compiler builds itself twice and passes its native tests.
 
 ### Step 3.5b, first part: `ops.rt` tied to Stage 1 (`stage2/ops`)
 - `Arm64Ops` (Stage 1) loads as a logic library of Stage 2. The encoders have a second clause with the exact word (`encoders/specs/Words.antt`, written by `ops/words.py`), and `ops/build.py` writes the table from (operation, type) to the theorem of Stage 1 (`Bridge.antt`).
@@ -121,7 +123,7 @@ Updated: 2026-12-20 (local branch `experiment/arm64-proof`).
 ## Next
 
 1. `ops.rt`, what the rest needs: numeric words for resolved branches (`resolve_labels` gives them only through `decode`), which needs word clauses for `b_rel`, `cbz`, `cbnz` and `b_cond`; and the exact words of `load_imm`. Then shifts, `Min`/`Max`, comparisons, saturation, division, casts, floats, 128 bits, atomics.
-2. 128-bit casts: fixed and partly proved on `proof/casts`.
+2. The rounding lemma for the casts from 128 bits to floats.
 3. `emit_helpers` with the real types, as `emit_frame` has them. Open: `resolve_callee`, `eval_function_pointer`, `emit_read_constant` and `emit_read_variant`. The real `Types::declaration`, `arguments_of`, `instantiate` and `method` promise relations to the program (`Declares`, `Learns`, `Agrees`), not lookups, so the theorems have to speak of whatever these calls return. The real `Interner` and `HashMap` compile and prove with no contract of their own.
 4. `emit_assign`, with the real types and the contracts of `ops`.
 5. `emit_intrinsic`, `measure_body`, `emit_body`, `compile_function`, the optimizers (`copies.rt`, `copies/doubles.rt`, the rest of `promote.rt`), `emit_vector`, then Stage 3.
