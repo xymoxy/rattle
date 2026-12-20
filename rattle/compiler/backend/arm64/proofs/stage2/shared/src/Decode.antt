@@ -7,11 +7,13 @@ from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
 from RattleArm64.Decode use decode
 from RattleArm64.Syntax use
     add_sub_ext, add_sub_imm, add_sub_shift, adr, bitfield, blr, br, branch_cond, branch_imm,
-    branch_reg, compare_branch, cond_select, csel, csinc, decode_atomic_size, hint, load_store,
-    load_u, logical_shift, mov_wide, movk, movn, movz, mul_add_sub, nop, op_orr, ret, sbfm, store_m,
-    ubfm, unscaled_off, unsigned_off
+    branch_reg, compare_branch, cond_select, csel, csinc, decode_atomic_size, fadd, fmadd, fmul,
+    fp_bin, fp_from_int, fp_mov_gpr, fp_mul_add, fp_to_int, hint, load_store, load_u,
+    logical_shift, mov_wide, movk, movn, movz, mul_add_sub, nop, op_orr, ret, sbfm, store_m, ubfm,
+    unscaled_off, unsigned_off
 from RattleArm64.Words use cond_decode, lsl, sign_extend, uxtx
-from std.Bool use false, true
+from RattleIeee.Float use Format, binary32, binary64
+from std.Bool use Bool, cond, false, true
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some
 from std.Path use refl, ◌≡◌
@@ -258,3 +260,67 @@ decode_ret = refl
 
 pub decode_nop : decode 0xd503201f ≡ some (hint nop)
 decode_nop = refl
+
+-- ---- Scalar floating-point & FP-integer conversions
+
+pub decode_fmov_from_gpr : (d : Bool) (fd rn : ℕ) → fd < 32 → rn < 32
+    → decode (cond d 0x9e670000 0x1e270000 + rn * 32 + fd)
+      ≡ some (fp_mov_gpr (cond d binary64 binary32) false rn fd)
+decode_fmov_from_gpr false fd rn hfd hrn = grind_qf only (hfd, hrn) steps 8000000
+decode_fmov_from_gpr true fd rn hfd hrn = grind_qf only (hfd, hrn) steps 8000000
+
+pub decode_fmov_to_gpr : (d : Bool) (rd fn_r : ℕ) → rd < 32 → fn_r < 32
+    → decode (cond d 0x9e660000 0x1e260000 + fn_r * 32 + rd)
+      ≡ some (fp_mov_gpr (cond d binary64 binary32) true fn_r rd)
+decode_fmov_to_gpr false rd fn_r hrd hfn = grind_qf only (hrd, hfn) steps 8000000
+decode_fmov_to_gpr true rd fn_r hrd hfn = grind_qf only (hrd, hfn) steps 8000000
+
+pub decode_fadd : (d : Bool) (fd fn_r fm : ℕ) → fd < 32 → fn_r < 32 → fm < 32
+    → decode (0x1e202800 + cond d 0x00400000 0 + fm * 65536 + fn_r * 32 + fd)
+      ≡ some (fp_bin (cond d binary64 binary32) fadd fm fn_r fd)
+decode_fadd false fd fn_r fm hfd hfn hfm = grind_qf only (hfd, hfn, hfm) steps 8000000
+decode_fadd true fd fn_r fm hfd hfn hfm = grind_qf only (hfd, hfn, hfm) steps 8000000
+
+pub decode_fmul : (d : Bool) (fd fn_r fm : ℕ) → fd < 32 → fn_r < 32 → fm < 32
+    → decode (0x1e200800 + cond d 0x00400000 0 + fm * 65536 + fn_r * 32 + fd)
+      ≡ some (fp_bin (cond d binary64 binary32) fmul fm fn_r fd)
+decode_fmul false fd fn_r fm hfd hfn hfm = grind_qf only (hfd, hfn, hfm) steps 8000000
+decode_fmul true fd fn_r fm hfd hfn hfm = grind_qf only (hfd, hfn, hfm) steps 8000000
+
+pub decode_fmadd : (d : Bool) (fd fn_r fm fa : ℕ) → fd < 32 → fn_r < 32 → fm < 32 → fa < 32
+    → decode (0x1f000000 + cond d 0x00400000 0 + fm * 65536 + fa * 1024 + fn_r * 32 + fd)
+      ≡ some (fp_mul_add (cond d binary64 binary32) fmadd fm fa fn_r fd)
+decode_fmadd false fd fn_r fm fa hfd hfn hfm hfa = grind_qf only (hfd, hfn, hfm, hfa) steps 8000000
+decode_fmadd true fd fn_r fm fa hfd hfn hfm hfa = grind_qf only (hfd, hfn, hfm, hfa) steps 8000000
+
+pub decode_scvtf : (int64 d : Bool) (fd rn : ℕ) → fd < 32 → rn < 32
+    → decode (cond int64 0x80000000 0 + 0x1e220000 + cond d 0x00400000 0 + rn * 32 + fd)
+      ≡ some (fp_from_int int64 true (cond d binary64 binary32) rn fd)
+decode_scvtf false false fd rn hfd hrn = grind_qf only (hfd, hrn) steps 8000000
+decode_scvtf false true fd rn hfd hrn = grind_qf only (hfd, hrn) steps 8000000
+decode_scvtf true false fd rn hfd hrn = grind_qf only (hfd, hrn) steps 8000000
+decode_scvtf true true fd rn hfd hrn = grind_qf only (hfd, hrn) steps 8000000
+
+pub decode_ucvtf : (int64 d : Bool) (fd rn : ℕ) → fd < 32 → rn < 32
+    → decode (cond int64 0x80000000 0 + 0x1e230000 + cond d 0x00400000 0 + rn * 32 + fd)
+      ≡ some (fp_from_int int64 false (cond d binary64 binary32) rn fd)
+decode_ucvtf false false fd rn hfd hrn = grind_qf only (hfd, hrn) steps 8000000
+decode_ucvtf false true fd rn hfd hrn = grind_qf only (hfd, hrn) steps 8000000
+decode_ucvtf true false fd rn hfd hrn = grind_qf only (hfd, hrn) steps 8000000
+decode_ucvtf true true fd rn hfd hrn = grind_qf only (hfd, hrn) steps 8000000
+
+pub decode_fcvtzs : (int64 d : Bool) (rd fn_r : ℕ) → rd < 32 → fn_r < 32
+    → decode (cond int64 0x80000000 0 + 0x1e380000 + cond d 0x00400000 0 + fn_r * 32 + rd)
+      ≡ some (fp_to_int int64 true (cond d binary64 binary32) fn_r rd)
+decode_fcvtzs false false rd fn_r hrd hfn = grind_qf only (hrd, hfn) steps 8000000
+decode_fcvtzs false true rd fn_r hrd hfn = grind_qf only (hrd, hfn) steps 8000000
+decode_fcvtzs true false rd fn_r hrd hfn = grind_qf only (hrd, hfn) steps 8000000
+decode_fcvtzs true true rd fn_r hrd hfn = grind_qf only (hrd, hfn) steps 8000000
+
+pub decode_fcvtzu : (int64 d : Bool) (rd fn_r : ℕ) → rd < 32 → fn_r < 32
+    → decode (cond int64 0x80000000 0 + 0x1e390000 + cond d 0x00400000 0 + fn_r * 32 + rd)
+      ≡ some (fp_to_int int64 false (cond d binary64 binary32) fn_r rd)
+decode_fcvtzu false false rd fn_r hrd hfn = grind_qf only (hrd, hfn) steps 8000000
+decode_fcvtzu false true rd fn_r hrd hfn = grind_qf only (hrd, hfn) steps 8000000
+decode_fcvtzu true false rd fn_r hrd hfn = grind_qf only (hrd, hfn) steps 8000000
+decode_fcvtzu true true rd fn_r hrd hfn = grind_qf only (hrd, hfn) steps 8000000

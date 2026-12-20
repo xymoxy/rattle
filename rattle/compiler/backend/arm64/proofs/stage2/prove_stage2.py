@@ -286,6 +286,7 @@ def build_encoders_source(out_rt: Path) -> None:
         ("cmp_reg", "    requires { rn < 32 × rm < 32 }\n    ensures { specs.DecodesSubsReg 31 rn rm result }"),
         ("ubfm64", "    requires { rd < 32 × rn < 32 × immr < 64 × imms < 64 }\n    ensures { specs.DecodesUbfm64 rd rn immr imms result }"),
         ("sbfm64", "    requires { rd < 32 × rn < 32 × immr < 64 × imms < 64 }\n    ensures { specs.DecodesSbfm64 rd rn immr imms result }"),
+        ("asr_imm", "    requires { rd < 32 × rn < 32 }\n    ensures { specs.DecodesSbfm64 rd rn (k % 64) 63 result }"),
         ("uxt", "    requires { rd < 32 × rn < 32 }\n    ensures { specs.DecodesUxt w rd rn result }"),
         ("sxt", "    requires { rd < 32 × rn < 32 }\n    ensures { specs.DecodesSxt w rd rn result }"),
         ("mul", "    requires { rd < 32 × rn < 32 × rm < 32 }\n    ensures { specs.DecodesMul rd rn rm result }"),
@@ -304,6 +305,16 @@ def build_encoders_source(out_rt: Path) -> None:
         ("b_cond", "    requires { specs.SignedInRange 19 words }\n    ensures { specs.DecodesBCond c words result }"),
         ("cbz", "    requires { rt < 32 × specs.SignedInRange 19 words }\n    ensures { specs.DecodesCbz rt words result }"),
         ("cbnz", "    requires { rt < 32 × specs.SignedInRange 19 words }\n    ensures { specs.DecodesCbnz rt words result }"),
+        ("ftype", "    ensures { result ≡ specs.ftype_word is_double }"),
+        ("fmov_from_gpr", "    requires { fd < 32 × rn < 32 }\n    ensures { specs.DecodesFmovFromGpr is_double fd rn result }"),
+        ("fmov_to_gpr", "    requires { rd < 32 × fn_reg < 32 }\n    ensures { specs.DecodesFmovToGpr is_double rd fn_reg result }"),
+        ("fadd", "    requires { fd < 32 × fn_r < 32 × fm < 32 }\n    ensures { specs.DecodesFadd d fd fn_r fm result }"),
+        ("fmul", "    requires { fd < 32 × fn_r < 32 × fm < 32 }\n    ensures { specs.DecodesFmul d fd fn_r fm result }"),
+        ("fmadd", "    requires { fd < 32 × fn_r < 32 × fm < 32 × fa < 32 }\n    ensures { specs.DecodesFmadd d fd fn_r fm fa result }"),
+        ("scvtf", "    requires { fd < 32 × rn < 32 }\n    ensures { specs.DecodesScvtf int64 d fd rn result }"),
+        ("ucvtf", "    requires { fd < 32 × rn < 32 }\n    ensures { specs.DecodesUcvtf int64 d fd rn result }"),
+        ("fcvtzs", "    requires { rd < 32 × fn_r < 32 }\n    ensures { specs.DecodesFcvtzs int64 d rd fn_r result }"),
+        ("fcvtzu", "    requires { rd < 32 × fn_r < 32 }\n    ensures { specs.DecodesFcvtzu int64 d rd fn_r result }"),
     ]
 
     fn_blocks = []

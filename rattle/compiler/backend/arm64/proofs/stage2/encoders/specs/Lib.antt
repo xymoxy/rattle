@@ -8,12 +8,14 @@ from Rattle.arm64_encoders.types use Cond, Width
 from RattleArm64.Decode use decode
 from RattleArm64.Syntax use
     add_sub_ext, add_sub_imm, add_sub_shift, adr, bitfield, blr, br, branch_cond, branch_imm,
-    branch_reg, compare_branch, cond_select, csel, csinc, decode_atomic_size, load_store, load_u,
-    logical_shift, mov_wide, movk, movn, movz, mul_add_sub, op_orr, sbfm, store_m, ubfm,
-    unscaled_off, unsigned_off
+    branch_reg, compare_branch, cond_select, csel, csinc, decode_atomic_size, fadd, fmadd, fmul,
+    fp_bin, fp_from_int, fp_mov_gpr, fp_mul_add, fp_to_int, load_store, load_u, logical_shift,
+    mov_wide, movk, movn, movz, mul_add_sub, op_orr, sbfm, store_m, ubfm, unscaled_off,
+    unsigned_off
 from RattleArm64.Words use cond_decode, from_signed, lsl, uxtx
+from RattleIeee.Float use binary32, binary64
 from RattleIntegers.Integer use negsuc, pos, ℤ
-from std.Bool use false, true
+from std.Bool use Bool, cond, false, true
 from std.Option use some
 from std.Path use ◌≡◌
 
@@ -183,3 +185,33 @@ DecodesBr rn w = decode w ≡ some (branch_reg br rn)
 
 abbrev pub DecodesBlr : (rn w : ℕ) → Type 0
 DecodesBlr rn w = decode w ≡ some (branch_reg blr rn)
+
+abbrev pub ftype_word : Bool → ℕ
+ftype_word d = cond d 0x00400000 0
+
+abbrev pub DecodesFmovFromGpr : Bool → (fd rn w : ℕ) → Type 0
+DecodesFmovFromGpr d fd rn w = decode w ≡ some (fp_mov_gpr (cond d binary64 binary32) false rn fd)
+
+abbrev pub DecodesFmovToGpr : Bool → (rd fn_r w : ℕ) → Type 0
+DecodesFmovToGpr d rd fn_r w = decode w ≡ some (fp_mov_gpr (cond d binary64 binary32) true fn_r rd)
+
+abbrev pub DecodesFadd : Bool → (fd fn_r fm w : ℕ) → Type 0
+DecodesFadd d fd fn_r fm w = decode w ≡ some (fp_bin (cond d binary64 binary32) fadd fm fn_r fd)
+
+abbrev pub DecodesFmul : Bool → (fd fn_r fm w : ℕ) → Type 0
+DecodesFmul d fd fn_r fm w = decode w ≡ some (fp_bin (cond d binary64 binary32) fmul fm fn_r fd)
+
+abbrev pub DecodesFmadd : Bool → (fd fn_r fm fa w : ℕ) → Type 0
+DecodesFmadd d fd fn_r fm fa w = decode w ≡ some (fp_mul_add (cond d binary64 binary32) fmadd fm fa fn_r fd)
+
+abbrev pub DecodesScvtf : Bool → Bool → (fd rn w : ℕ) → Type 0
+DecodesScvtf int64 d fd rn w = decode w ≡ some (fp_from_int int64 true (cond d binary64 binary32) rn fd)
+
+abbrev pub DecodesUcvtf : Bool → Bool → (fd rn w : ℕ) → Type 0
+DecodesUcvtf int64 d fd rn w = decode w ≡ some (fp_from_int int64 false (cond d binary64 binary32) rn fd)
+
+abbrev pub DecodesFcvtzs : Bool → Bool → (rd fn_r w : ℕ) → Type 0
+DecodesFcvtzs int64 d rd fn_r w = decode w ≡ some (fp_to_int int64 true (cond d binary64 binary32) fn_r rd)
+
+abbrev pub DecodesFcvtzu : Bool → Bool → (rd fn_r w : ℕ) → Type 0
+DecodesFcvtzu int64 d rd fn_r w = decode w ≡ some (fp_to_int int64 false (cond d binary64 binary32) fn_r rd)

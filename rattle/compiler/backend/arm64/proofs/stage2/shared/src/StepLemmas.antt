@@ -3,19 +3,22 @@
 
 -- Single-instruction execution & framing lemmas on `RattleArm64` for Stage 2 emitters.
 
-from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Arm64Stage2.Exec use Execs, exec_one
 from RattleArm64.Decode use decode
+use RattleArm64.Simd as Sm
 from RattleArm64.Step use
-    Registers, all_read, all_write, exec_instr, read_sp, read_xzr, sp_aligned
+    Registers, all_read, all_write, bits_of, exec_instr, read_gpr_w, read_sp, read_xzr, sp_aligned
 from RattleArm64.Syntax use
-    add_sub_ext, add_sub_imm, add_sub_shift, atomic_size_bytes, bitfield, decode_atomic_size,
-    load_store, load_u, logical_shift, mov_wide, movk, movn, movz, mul_add_sub, op_orr, store_m,
-    ubfm, unscaled_off, unsigned_off
+    add_sub_ext, add_sub_imm, add_sub_shift, atomic_size_bytes, bitfield, decode_atomic_size, fadd,
+    fmadd, fmul, fp_bin, fp_from_int, fp_mov_gpr, fp_mul_add, fp_to_int, load_store, load_u,
+    logical_shift, mov_wide, movk, movn, movz, mul_add_sub, op_orr, sbfm, store_m, ubfm,
+    unscaled_off, unsigned_off
 from RattleArm64.Words use bit_not, lsl, read_le, trunc, uxtx, write_le
 from RattleFunction.Processor use Cpu
+from RattleIeee.Float use Format, binary32, binary64
 from native.Bits use bit_and-two-pow-sub-one, mul-two-pow-bit_and, two-pow-pos
-from native.Bool use eqb
+from native.Bool use eqb, ltb
 from native.Nat use mod-eq_of_lt, mod-lt
 from std.Bool use Bool, cond, false, true
 from std.List use [], ◌∷◌
@@ -847,3 +850,391 @@ exec_stur w sz rt rn simm hsz hrt hrn dec =
             other_tpidrro = refl;
             other_excl = refl;
           }))
+
+-- ---- General frame allowing vector register modifications (`VFrame`)
+
+pub record VFrame (mod_x mod_v : ℕ → Bool) (mod_sp mod_nzcv mod_mem : Bool)
+    (before after : Cpu Registers) : Type 0 where
+  pub other_x : (i : ℕ) → mod_x i ≡ false → after.registers.x i ≡ before.registers.x i
+  pub other_v : (i : ℕ) → mod_v i ≡ false → after.registers.v i ≡ before.registers.v i
+  pub other_sp : mod_sp ≡ false → after.registers.sp ≡ before.registers.sp
+  pub other_nzcv : mod_nzcv ≡ false → after.registers.nzcv ≡ before.registers.nzcv
+  pub other_mem : mod_mem ≡ false → after.bytes ≡ before.bytes
+  pub other_fpcr : after.registers.fpcr ≡ before.registers.fpcr
+  pub other_fpsr : after.registers.fpsr ≡ before.registers.fpsr
+  pub other_tpidrro : after.registers.tpidrro ≡ before.registers.tpidrro
+  pub other_excl : after.registers.exclusive ≡ before.registers.exclusive
+
+pub vframe_of_frame : {mx mv : ℕ → Bool} {ms mn mm : Bool} {a b : Cpu Registers}
+    → Frame mx ms mn mm a b → VFrame mx mv ms mn mm a b
+vframe_of_frame f = record {
+  other_x = f.other_x;
+  other_v = λ i _. ap (λ fv. fv i) f.other_v;
+  other_sp = f.other_sp;
+  other_nzcv = f.other_nzcv;
+  other_mem = f.other_mem;
+  other_fpcr = f.other_fpcr;
+  other_fpsr = f.other_fpsr;
+  other_tpidrro = f.other_tpidrro;
+  other_excl = f.other_excl;
+}
+
+pub vframe_trans : {mx mv : ℕ → Bool} {ms mn mm : Bool} {a b c : Cpu Registers}
+    → VFrame mx mv ms mn mm a b → VFrame mx mv ms mn mm b c → VFrame mx mv ms mn mm a c
+vframe_trans f1 f2 = record {
+  other_x = λ i h. f2.other_x i h ∙ f1.other_x i h;
+  other_v = λ i h. f2.other_v i h ∙ f1.other_v i h;
+  other_sp = λ h. f2.other_sp h ∙ f1.other_sp h;
+  other_nzcv = λ h. f2.other_nzcv h ∙ f1.other_nzcv h;
+  other_mem = λ h. f2.other_mem h ∙ f1.other_mem h;
+  other_fpcr = f2.other_fpcr ∙ f1.other_fpcr;
+  other_fpsr = f2.other_fpsr ∙ f1.other_fpsr;
+  other_tpidrro = f2.other_tpidrro ∙ f1.other_tpidrro;
+  other_excl = f2.other_excl ∙ f1.other_excl;
+}
+
+pub vframe_weaken : {mx1 mx2 mv1 mv2 : ℕ → Bool} {ms1 ms2 mn1 mn2 mm1 mm2 : Bool}
+    {a b : Cpu Registers}
+    → ((i : ℕ) → mx2 i ≡ false → mx1 i ≡ false)
+    → ((i : ℕ) → mv2 i ≡ false → mv1 i ≡ false)
+    → (ms2 ≡ false → ms1 ≡ false)
+    → (mn2 ≡ false → mn1 ≡ false)
+    → (mm2 ≡ false → mm1 ≡ false)
+    → VFrame mx1 mv1 ms1 mn1 mm1 a b
+    → VFrame mx2 mv2 ms2 mn2 mm2 a b
+vframe_weaken wx wv ws wn wm f = record {
+  other_x = λ i h. f.other_x i (wx i h);
+  other_v = λ i h. f.other_v i (wv i h);
+  other_sp = λ h. f.other_sp (ws h);
+  other_nzcv = λ h. f.other_nzcv (wn h);
+  other_mem = λ h. f.other_mem (wm h);
+  other_fpcr = f.other_fpcr;
+  other_fpsr = f.other_fpsr;
+  other_tpidrro = f.other_tpidrro;
+  other_excl = f.other_excl;
+}
+
+-- ---- Arithmetic right shift by 63 (`asr_imm rd, rn, #63` = `sbfm64 rd, rn, #63, #63`)
+
+pub exec_asr_imm63 : (w rd rn : ℕ) → rd < 31 → rn < 32
+    → decode w ≡ some (bitfield true sbfm 63 63 rn rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x rd ≡ cond (ltb (trunc 64 (read_xzr before.registers rn)) (2 ^ 63)) 0 (2 ^ 64 - 1))
+          × Frame (λ i. eqb i rd) false false false before after)
+exec_asr_imm63 w rd rn hrd hrn dec =
+    exec_one w (bitfield true sbfm 63 63 rn rd) dec refl λ rights cpu _.
+      let x = trunc 64 (read_xzr cpu.registers rn) in
+      let val = cond (ltb x (2 ^ 63)) 0 (2 ^ 64 - 1) in
+      let r1 = record cpu.registers {
+        pc = trunc 64 (cpu.registers.pc + 4);
+        x = λ i. cond (eqb i rd) val (cpu.registers.x i);
+      } in
+      let next = record cpu { registers = r1 } in
+      let hne : eqb rd 31 ≡ false = grind_qf only hrd in
+      let hbit : (x / 2 ^ 63) % 2 ≡ cond (ltb x (2 ^ 63)) 0 1 =
+        let hlt : x < 2 ^ 64 = mod-lt (read_xzr cpu.registers rn) (two-pow-pos 64) in
+        let hsp : (x < 2 ^ 63) ⊎ (2 ^ 63 ≤ x) = omega in
+        elim hsp [
+          | inl h ↦ grind_qf only (h, hlt)
+          | inr h ↦ grind_qf only (h, hlt)
+        ] in
+      let hexec : exec_instr rights (bitfield true sbfm 63 63 rn rd) cpu ≡ some next =
+        let hsp : (ltb x (2 ^ 63) ≡ true) ⊎ (ltb x (2 ^ 63) ≡ false) = grind_qf in
+        elim hsp [
+          | inl ht ↦ grind_qf only (hne, hbit, ht)
+          | inr hf ↦ grind_qf only (hne, hbit, hf)
+        ] in
+      (next, hexec, refl,
+        (grind_qf, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_v = refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+-- ---- Scalar floating-point & FP-integer conversion execution lemmas
+
+pub exec_fmov_from_gpr : (w : ℕ) (d : Bool) (fd rn : ℕ) → fd < 32 → rn < 32
+    → decode w ≡ some (fp_mov_gpr (cond d binary64 binary32) false rn fd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.v fd ≡ read_gpr_w d before.registers rn)
+          × VFrame (λ _. false) (λ i. eqb i fd) false false false before after)
+exec_fmov_from_gpr w d fd rn _ _ dec =
+    exec_one w (fp_mov_gpr (cond d binary64 binary32) false rn fd) dec refl λ rights cpu _.
+      let val = read_gpr_w d cpu.registers rn in
+      let r1 = record cpu.registers {
+        pc = trunc 64 (cpu.registers.pc + 4);
+        v = λ i. cond (eqb i fd) (trunc 128 val) (cpu.registers.v i);
+      } in
+      let next = record cpu { registers = r1 } in
+      let hval_lt : val < 2 ^ 128 =
+        elim d as (λ b. read_gpr_w b cpu.registers rn < 2 ^ 128) [
+          | false ↦ omega only (mod-lt (read_xzr cpu.registers rn) (two-pow-pos 32))
+          | true ↦ omega only (mod-lt (read_xzr cpu.registers rn) (two-pow-pos 64))
+        ] in
+      let hexec : exec_instr rights (fp_mov_gpr (cond d binary64 binary32) false rn fd) cpu ≡ some next =
+        elim d as (λ b. exec_instr rights (fp_mov_gpr (cond b binary64 binary32) false rn fd) cpu ≡ some (record cpu { registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4); v = λ i. cond (eqb i fd) (trunc 128 (read_gpr_w b cpu.registers rn)) (cpu.registers.v i) } })) [
+          | false ↦ refl
+          | true ↦ refl
+        ] in
+      (next, hexec, refl,
+        (grind_qf only (mod-eq_of_lt hval_lt), record {
+          other_x = λ _ _. refl;
+          other_v = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+pub exec_fmov_to_gpr : (w : ℕ) (d : Bool) (rd fn_r : ℕ) → rd < 31 → fn_r < 32
+    → decode w ≡ some (fp_mov_gpr (cond d binary64 binary32) true fn_r rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x rd ≡ trunc (cond d 64 32) (before.registers.v fn_r))
+          × VFrame (λ i. eqb i rd) (λ _. false) false false false before after)
+exec_fmov_to_gpr w d rd fn_r hrd _ dec =
+    exec_one w (fp_mov_gpr (cond d binary64 binary32) true fn_r rd) dec refl λ rights cpu _.
+      let bits = cond d 64 32 in
+      let val = trunc bits (cpu.registers.v fn_r) in
+      let r1 = record cpu.registers {
+        pc = trunc 64 (cpu.registers.pc + 4);
+        x = λ i. cond (eqb i rd) val (cpu.registers.x i);
+      } in
+      let next = record cpu { registers = r1 } in
+      let hne : eqb rd 31 ≡ false = grind_qf only hrd in
+      let hexec : exec_instr rights (fp_mov_gpr (cond d binary64 binary32) true fn_r rd) cpu ≡ some next =
+        elim d as (λ b. exec_instr rights (fp_mov_gpr (cond b binary64 binary32) true fn_r rd) cpu ≡ some (record cpu { registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4); x = λ i. cond (eqb i rd) (trunc (cond b 64 32) (cpu.registers.v fn_r)) (cpu.registers.x i) } })) [
+          | false ↦ grind_qf only (hne, mod-eq_of_lt (mod-lt (cpu.registers.v fn_r) (two-pow-pos 32)))
+          | true ↦ grind_qf only (hne, mod-eq_of_lt (mod-lt (cpu.registers.v fn_r) (two-pow-pos 64)))
+        ] in
+      (next, hexec, refl,
+        (grind_qf, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_v = λ _ _. refl;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+pub exec_fadd : (w : ℕ) (d : Bool) (fd fn_r fm : ℕ) → fd < 32 → fn_r < 32 → fm < 32
+    → decode w ≡ some (fp_bin (cond d binary64 binary32) fadd fm fn_r fd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.v fd ≡ trunc 128 (Sm.fp_add (cond d binary64 binary32) (before.registers.v fn_r) (before.registers.v fm)))
+          × VFrame (λ _. false) (λ i. eqb i fd) false false false before after)
+exec_fadd w d fd fn_r fm _ _ _ dec =
+    exec_one w (fp_bin (cond d binary64 binary32) fadd fm fn_r fd) dec refl λ _ cpu _.
+      let val = trunc 128 (Sm.fp_add (cond d binary64 binary32) (cpu.registers.v fn_r) (cpu.registers.v fm)) in
+      let next = record cpu {
+        registers = record cpu.registers {
+          pc = trunc 64 (cpu.registers.pc + 4);
+          v = λ i. cond (eqb i fd) val (cpu.registers.v i);
+        };
+      } in
+      (next, refl, refl,
+        (grind_qf, record {
+          other_x = λ _ _. refl;
+          other_v = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+pub exec_fmul : (w : ℕ) (d : Bool) (fd fn_r fm : ℕ) → fd < 32 → fn_r < 32 → fm < 32
+    → decode w ≡ some (fp_bin (cond d binary64 binary32) fmul fm fn_r fd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.v fd ≡ trunc 128 (Sm.fp_mul (cond d binary64 binary32) (before.registers.v fn_r) (before.registers.v fm)))
+          × VFrame (λ _. false) (λ i. eqb i fd) false false false before after)
+exec_fmul w d fd fn_r fm _ _ _ dec =
+    exec_one w (fp_bin (cond d binary64 binary32) fmul fm fn_r fd) dec refl λ _ cpu _.
+      let val = trunc 128 (Sm.fp_mul (cond d binary64 binary32) (cpu.registers.v fn_r) (cpu.registers.v fm)) in
+      let next = record cpu {
+        registers = record cpu.registers {
+          pc = trunc 64 (cpu.registers.pc + 4);
+          v = λ i. cond (eqb i fd) val (cpu.registers.v i);
+        };
+      } in
+      (next, refl, refl,
+        (grind_qf, record {
+          other_x = λ _ _. refl;
+          other_v = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+pub exec_fmadd : (w : ℕ) (d : Bool) (fd fn_r fm fa : ℕ) → fd < 32 → fn_r < 32 → fm < 32 → fa < 32
+    → decode w ≡ some (fp_mul_add (cond d binary64 binary32) fmadd fm fa fn_r fd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.v fd ≡ trunc 128 (Sm.fp_madd (cond d binary64 binary32) (before.registers.v fn_r) (before.registers.v fm) (before.registers.v fa)))
+          × VFrame (λ _. false) (λ i. eqb i fd) false false false before after)
+exec_fmadd w d fd fn_r fm fa _ _ _ _ dec =
+    exec_one w (fp_mul_add (cond d binary64 binary32) fmadd fm fa fn_r fd) dec refl λ _ cpu _.
+      let val = trunc 128 (Sm.fp_madd (cond d binary64 binary32) (cpu.registers.v fn_r) (cpu.registers.v fm) (cpu.registers.v fa)) in
+      let next = record cpu {
+        registers = record cpu.registers {
+          pc = trunc 64 (cpu.registers.pc + 4);
+          v = λ i. cond (eqb i fd) val (cpu.registers.v i);
+        };
+      } in
+      (next, refl, refl,
+        (grind_qf, record {
+          other_x = λ _ _. refl;
+          other_v = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+pub exec_scvtf : (w : ℕ) (int64 d : Bool) (fd rn : ℕ) → fd < 32 → rn < 32
+    → decode w ≡ some (fp_from_int int64 true (cond d binary64 binary32) rn fd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.v fd ≡ trunc 128 (Sm.scvtf (bits_of int64) (cond d binary64 binary32) (read_gpr_w int64 before.registers rn)))
+          × VFrame (λ _. false) (λ i. eqb i fd) false false false before after)
+exec_scvtf w int64 d fd rn _ _ dec =
+    exec_one w (fp_from_int int64 true (cond d binary64 binary32) rn fd) dec refl λ _ cpu _.
+      let val = trunc 128 (Sm.scvtf (bits_of int64) (cond d binary64 binary32) (read_gpr_w int64 cpu.registers rn)) in
+      let next = record cpu {
+        registers = record cpu.registers {
+          pc = trunc 64 (cpu.registers.pc + 4);
+          v = λ i. cond (eqb i fd) val (cpu.registers.v i);
+        };
+      } in
+      (next, refl, refl,
+        (grind_qf, record {
+          other_x = λ _ _. refl;
+          other_v = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+pub exec_ucvtf : (w : ℕ) (int64 d : Bool) (fd rn : ℕ) → fd < 32 → rn < 32
+    → decode w ≡ some (fp_from_int int64 false (cond d binary64 binary32) rn fd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.v fd ≡ trunc 128 (Sm.ucvtf (bits_of int64) (cond d binary64 binary32) (read_gpr_w int64 before.registers rn)))
+          × VFrame (λ _. false) (λ i. eqb i fd) false false false before after)
+exec_ucvtf w int64 d fd rn _ _ dec =
+    exec_one w (fp_from_int int64 false (cond d binary64 binary32) rn fd) dec refl λ _ cpu _.
+      let val = trunc 128 (Sm.ucvtf (bits_of int64) (cond d binary64 binary32) (read_gpr_w int64 cpu.registers rn)) in
+      let next = record cpu {
+        registers = record cpu.registers {
+          pc = trunc 64 (cpu.registers.pc + 4);
+          v = λ i. cond (eqb i fd) val (cpu.registers.v i);
+        };
+      } in
+      (next, refl, refl,
+        (grind_qf, record {
+          other_x = λ _ _. refl;
+          other_v = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+pub exec_fcvtzs : (w : ℕ) (int64 d : Bool) (rd fn_r : ℕ) → rd < 31 → fn_r < 32
+    → decode w ≡ some (fp_to_int int64 true (cond d binary64 binary32) fn_r rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x rd ≡ trunc (bits_of int64) (Sm.fcvtzs (cond d binary64 binary32) (bits_of int64) (before.registers.v fn_r)))
+          × VFrame (λ i. eqb i rd) (λ _. false) false false false before after)
+exec_fcvtzs w int64 d rd fn_r hrd _ dec =
+    exec_one w (fp_to_int int64 true (cond d binary64 binary32) fn_r rd) dec refl λ rights cpu _.
+      let val = trunc (bits_of int64) (Sm.fcvtzs (cond d binary64 binary32) (bits_of int64) (cpu.registers.v fn_r)) in
+      let next = record cpu {
+        registers = record cpu.registers {
+          pc = trunc 64 (cpu.registers.pc + 4);
+          x = λ i. cond (eqb i rd) val (cpu.registers.x i);
+        };
+      } in
+      let hne : eqb rd 31 ≡ false = grind_qf only hrd in
+      let hexec : exec_instr rights (fp_to_int int64 true (cond d binary64 binary32) fn_r rd) cpu ≡ some next =
+        elim int64 as (λ b. exec_instr rights (fp_to_int b true (cond d binary64 binary32) fn_r rd) cpu ≡ some (record cpu { registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4); x = λ i. cond (eqb i rd) (trunc (bits_of b) (Sm.fcvtzs (cond d binary64 binary32) (bits_of b) (cpu.registers.v fn_r))) (cpu.registers.x i) } })) [
+          | false ↦ grind_qf only hne
+          | true ↦ grind_qf only hne
+        ] in
+      (next, hexec, refl,
+        (grind_qf, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_v = λ _ _. refl;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+pub exec_fcvtzu : (w : ℕ) (int64 d : Bool) (rd fn_r : ℕ) → rd < 31 → fn_r < 32
+    → decode w ≡ some (fp_to_int int64 false (cond d binary64 binary32) fn_r rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x rd ≡ trunc (bits_of int64) (Sm.fcvtzu (cond d binary64 binary32) (bits_of int64) (before.registers.v fn_r)))
+          × VFrame (λ i. eqb i rd) (λ _. false) false false false before after)
+exec_fcvtzu w int64 d rd fn_r hrd _ dec =
+    exec_one w (fp_to_int int64 false (cond d binary64 binary32) fn_r rd) dec refl λ rights cpu _.
+      let val = trunc (bits_of int64) (Sm.fcvtzu (cond d binary64 binary32) (bits_of int64) (cpu.registers.v fn_r)) in
+      let next = record cpu {
+        registers = record cpu.registers {
+          pc = trunc 64 (cpu.registers.pc + 4);
+          x = λ i. cond (eqb i rd) val (cpu.registers.x i);
+        };
+      } in
+      let hne : eqb rd 31 ≡ false = grind_qf only hrd in
+      let hexec : exec_instr rights (fp_to_int int64 false (cond d binary64 binary32) fn_r rd) cpu ≡ some next =
+        elim int64 as (λ b. exec_instr rights (fp_to_int b false (cond d binary64 binary32) fn_r rd) cpu ≡ some (record cpu { registers = record cpu.registers { pc = trunc 64 (cpu.registers.pc + 4); x = λ i. cond (eqb i rd) (trunc (bits_of b) (Sm.fcvtzu (cond d binary64 binary32) (bits_of b) (cpu.registers.v fn_r))) (cpu.registers.x i) } })) [
+          | false ↦ grind_qf only hne
+          | true ↦ grind_qf only hne
+        ] in
+      (next, hexec, refl,
+        (grind_qf, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_v = λ _ _. refl;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))

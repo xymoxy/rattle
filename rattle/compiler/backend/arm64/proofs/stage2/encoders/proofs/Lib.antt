@@ -12,12 +12,13 @@ from Arm64Stage2.Bits use
 from Arm64Stage2.Decode use
     decode_add_imm, decode_add_imm12, decode_add_reg_lsl, decode_add_sp_reg, decode_adds_imm,
     decode_adr, decode_b_cond, decode_b_rel, decode_bl_rel, decode_blr, decode_br, decode_cbnz,
-    decode_cbz, decode_csel, decode_cset, decode_ldr_uoff, decode_ldur, decode_madd, decode_mov_reg,
-    decode_movk, decode_movn, decode_movz, decode_sbfm64, decode_str_uoff, decode_stur,
-    decode_sub_imm, decode_sub_imm12, decode_sub_reg, decode_sub_sp_reg, decode_subs_imm,
-    decode_subs_reg, decode_ubfm64
+    decode_cbz, decode_csel, decode_cset, decode_fadd, decode_fcvtzs, decode_fcvtzu, decode_fmadd,
+    decode_fmov_from_gpr, decode_fmov_to_gpr, decode_fmul, decode_ldr_uoff, decode_ldur,
+    decode_madd, decode_mov_reg, decode_movk, decode_movn, decode_movz, decode_sbfm64, decode_scvtf,
+    decode_str_uoff, decode_stur, decode_sub_imm, decode_sub_imm12, decode_sub_reg,
+    decode_sub_sp_reg, decode_subs_imm, decode_subs_reg, decode_ubfm64, decode_ucvtf
 from Rattle.arm64_encoders.specs use
-    SignedInRange, cond_code, invert_code, width_bits
+    SignedInRange, cond_code, ftype_word, invert_code, width_bits
 from Rattle.arm64_encoders.types use Cond, Width
 from RattleArm64.Decode use decode
 from RattleArm64.Words use from_signed, sign_extend
@@ -27,7 +28,8 @@ from native.Bits use
     bit_and-bit_or_distrib_left, bit_and-bit_or_distrib_right, bit_and-eq-zero, bit_and_comm,
     bit_or-eq-add, mul-two-pow-bit_and, two-pow-le-two-pow, two-pow-lt-two-pow, two-pow-pos
 from native.Nat use add-mul-mod_self_left, div-add-mod, mod-eq_of_lt, mod-lt, pow-add
-from std.Logic use inl, inr
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -221,14 +223,17 @@ sign_extend_in_range bits (negsuc n) hpos hlt hrange =
 mod _ where
   from Rattle.arm64_encoders.crate.needs use
       add_imm-returns-goal, add_imm12-returns-goal, add_reg-returns-goal, add_sp_reg-returns-goal,
-      adds_imm-returns-goal, adr-returns-goal, b_cond-returns-goal, b_rel-returns-goal,
-      bl_rel-returns-goal, blr-returns-goal, br-returns-goal, cbnz-returns-goal, cbz-returns-goal,
-      csel-returns-goal, cset-returns-goal, ldr_uoff-returns-goal, ldur-returns-goal,
+      adds_imm-returns-goal, adr-returns-goal, asr_imm-returns-goal, b_cond-returns-goal,
+      b_rel-returns-goal, bl_rel-returns-goal, blr-returns-goal, br-returns-goal,
+      cbnz-returns-goal, cbz-returns-goal, csel-returns-goal, cset-returns-goal, fadd-returns-goal,
+      fcvtzs-returns-goal, fcvtzu-returns-goal, fmadd-returns-goal, fmov_from_gpr-returns-goal,
+      fmov_to_gpr-returns-goal, fmul-returns-goal, ldr_uoff-returns-goal, ldur-returns-goal,
       mask_signed-returns-goal, mov_reg-returns-goal, movk-returns-goal, movn-returns-goal,
       movz-returns-goal, mul-returns-goal, rd_rn-returns-goal, rd_rn_imm12-returns-goal,
-      rd_rn_rm-returns-goal, sbfm64-returns-goal, str_uoff-returns-goal, stur-returns-goal,
-      sub_imm-returns-goal, sub_imm12-returns-goal, sub_reg-returns-goal, sub_sp_reg-returns-goal,
-      subs_imm-returns-goal, subs_reg-returns-goal, ubfm64-returns-goal
+      rd_rn_rm-returns-goal, sbfm64-returns-goal, scvtf-returns-goal, str_uoff-returns-goal,
+      stur-returns-goal, sub_imm-returns-goal, sub_imm12-returns-goal, sub_reg-returns-goal,
+      sub_sp_reg-returns-goal, subs_imm-returns-goal, subs_reg-returns-goal, ubfm64-returns-goal,
+      ucvtf-returns-goal
 
   pub rd_rn-returns {𝓁} : rd_rn-returns-goal {𝓁}
   rd_rn-returns known =
@@ -720,3 +725,220 @@ mod _ where
       let hse = sign_extend_in_range 19 known.args.words omega omega hrange in
       ap decode hpack ∙ decode_cbnz known.args.rt imm19 hrt himm19
       ∙ ap (λ s. some (RattleArm64.Syntax.compare_branch std.Bool.true std.Bool.true s known.args.rt)) hse
+
+  pub asr_imm-returns {𝓁} : asr_imm-returns-goal {𝓁}
+  asr_imm-returns known =
+      let hk : bit_and known.args.k 63 ≡ known.args.k % 64 = bit_and_mask known.args.k 6 in
+      subst (λ s. decode known.sbfm64.result ≡ some (RattleArm64.Syntax.bitfield std.Bool.true RattleArm64.Syntax.sbfm s 63 known.args.rn known.args.rd))
+        hk known.sbfm64.ensures.value
+
+  pub fmov_from_gpr-returns {𝓁} : fmov_from_gpr-returns-goal {𝓁}
+  fmov_from_gpr-returns known =
+      let (hfd, hrn) = known.requires in
+      elim known.if-is_double.branch [
+        | inl wt ↦
+            let hpack : bit_or 0x9e670000 wt.rd_rn.result ≡ 0x9e670000 + known.args.rn * 32 + known.args.fd =
+              ap (bit_or 0x9e670000) wt.rd_rn.ensures.value
+              ∙ bit_or_aligned 0x9e670000 (known.args.rn * 32 + known.args.fd) 10 omega (omega only (hfd, hrn))
+              ∙ omega in
+            subst (λ d. decode known.if-is_double.value ≡ some (RattleArm64.Syntax.fp_mov_gpr (cond d RattleIeee.Float.binary64 RattleIeee.Float.binary32) false known.args.rn known.args.fd))
+              (sym wt.if-is_double.is)
+              (ap decode (wt.value-is ∙ hpack) ∙ decode_fmov_from_gpr true known.args.fd known.args.rn hfd hrn)
+        | inr wf ↦
+            let hpack : bit_or 0x1e270000 wf.rd_rn-else-is_double.result ≡ 0x1e270000 + known.args.rn * 32 + known.args.fd =
+              ap (bit_or 0x1e270000) wf.rd_rn-else-is_double.ensures.value
+              ∙ bit_or_aligned 0x1e270000 (known.args.rn * 32 + known.args.fd) 10 omega (omega only (hfd, hrn))
+              ∙ omega in
+            subst (λ d. decode known.if-is_double.value ≡ some (RattleArm64.Syntax.fp_mov_gpr (cond d RattleIeee.Float.binary64 RattleIeee.Float.binary32) false known.args.rn known.args.fd))
+              (sym wf.if-is_double.is)
+              (ap decode (wf.value-is ∙ hpack) ∙ decode_fmov_from_gpr false known.args.fd known.args.rn hfd hrn)
+      ]
+
+  pub fmov_to_gpr-returns {𝓁} : fmov_to_gpr-returns-goal {𝓁}
+  fmov_to_gpr-returns known =
+      let (hrd, hfn) = known.requires in
+      elim known.if-is_double.branch [
+        | inl wt ↦
+            let hpack : bit_or 0x9e660000 wt.rd_rn.result ≡ 0x9e660000 + known.args.fn_reg * 32 + known.args.rd =
+              ap (bit_or 0x9e660000) wt.rd_rn.ensures.value
+              ∙ bit_or_aligned 0x9e660000 (known.args.fn_reg * 32 + known.args.rd) 10 omega (omega only (hrd, hfn))
+              ∙ omega in
+            subst (λ d. decode known.if-is_double.value ≡ some (RattleArm64.Syntax.fp_mov_gpr (cond d RattleIeee.Float.binary64 RattleIeee.Float.binary32) true known.args.fn_reg known.args.rd))
+              (sym wt.if-is_double.is)
+              (ap decode (wt.value-is ∙ hpack) ∙ decode_fmov_to_gpr true known.args.rd known.args.fn_reg hrd hfn)
+        | inr wf ↦
+            let hpack : bit_or 0x1e260000 wf.rd_rn-else-is_double.result ≡ 0x1e260000 + known.args.fn_reg * 32 + known.args.rd =
+              ap (bit_or 0x1e260000) wf.rd_rn-else-is_double.ensures.value
+              ∙ bit_or_aligned 0x1e260000 (known.args.fn_reg * 32 + known.args.rd) 10 omega (omega only (hrd, hfn))
+              ∙ omega in
+            subst (λ d. decode known.if-is_double.value ≡ some (RattleArm64.Syntax.fp_mov_gpr (cond d RattleIeee.Float.binary64 RattleIeee.Float.binary32) true known.args.fn_reg known.args.rd))
+              (sym wf.if-is_double.is)
+              (ap decode (wf.value-is ∙ hpack) ∙ decode_fmov_to_gpr false known.args.rd known.args.fn_reg hrd hfn)
+      ]
+
+  bit_or_fp_bin : (hi mid : ℕ) (d : Bool) (fd fn_r fm ft rr : ℕ)
+      → (hi % 2 ^ 21 ≡ 0) → (bit_and hi 0x00400000 ≡ 0)
+      → (mid % 2 ^ 10 ≡ 0) → (mid < 2 ^ 16)
+      → fd < 32 → fn_r < 32 → fm < 32
+      → ft ≡ ftype_word d
+      → rr ≡ fm * 65536 + fn_r * 32 + fd
+      → bit_or (bit_or (hi + mid) ft) rr ≡ (hi + mid) + ftype_word d + fm * 65536 + fn_r * 32 + fd
+  bit_or_fp_bin hi mid d fd fn_r fm ft rr hhi21 hdisj_hi hmid10 hmid16 hfd hfn hfm hft hrr =
+      let low = fn_r * 32 + fd in
+      let hlow_lt : low < 2 ^ 10 = omega only (hfd, hfn) in
+      let hfm_low : fm * 65536 + low ≡ bit_or (fm * 65536) low =
+        sym (bit_or_aligned (fm * 65536) low 10 (omega only hfm) hlow_lt) in
+      let hhm_or : (hi + ftype_word d) + mid ≡ bit_or (hi + ftype_word d) mid =
+        let hft21 : ftype_word d % 2 ^ 21 ≡ 0 = elim d as (λ b. ftype_word b % 2 ^ 21 ≡ 0) [ false ↦ omega | true ↦ omega ] in
+        sym (bit_or_aligned (hi + ftype_word d) mid 21 (omega only (hhi21, hft21)) (omega only hmid16)) in
+      let h1 : bit_or (hi + mid) ft ≡ (hi + ftype_word d) + mid =
+        elim d as (λ b. (ft' : ℕ) → ft' ≡ ftype_word b → bit_or (hi + mid) ft' ≡ (hi + ftype_word b) + mid) [
+          | false ↦ λ _ hf. ap (bit_or (hi + mid)) hf ∙ bit_or_aligned (hi + mid) 0 0 omega omega ∙ omega
+          | true ↦ λ _ hf.
+              let hhm : hi + mid ≡ bit_or hi mid = sym (bit_or_aligned hi mid 21 hhi21 (omega only hmid16)) in
+              let hdisj_mid : bit_and mid 0x00400000 ≡ 0 = bit_and_comm mid 0x00400000 ∙ bit_and-eq-zero 22 0x00400000 mid omega (omega only hmid16) in
+              let hdisj : bit_and (hi + mid) 0x00400000 ≡ 0 =
+                ap (λ x. bit_and x 0x00400000) hhm ∙ bit_and-bit_or_distrib_right hi mid 0x00400000
+                ∙ ap (λ x. bit_or x (bit_and mid 0x00400000)) hdisj_hi ∙ ap (bit_or 0) hdisj_mid ∙ bit_or_aligned 0 0 0 omega omega in
+              ap (bit_or (hi + mid)) hf ∙ bit_or-eq-add (hi + mid) 0x00400000 hdisj ∙ omega
+        ] ft hft in
+      let hft21 : ftype_word d % 2 ^ 21 ≡ 0 = elim d as (λ b. ftype_word b % 2 ^ 21 ≡ 0) [ false ↦ omega | true ↦ omega ] in
+      let hdisj_1 : bit_and (hi + ftype_word d) (fm * 65536 + low) ≡ 0 =
+        bit_and-eq-zero 21 (hi + ftype_word d) (fm * 65536 + low) (omega only (hhi21, hft21)) (omega only (hfm, hlow_lt)) in
+      let hdisj_2a : bit_and mid (fm * 65536) ≡ 0 =
+        bit_and_comm mid (fm * 65536) ∙ bit_and-eq-zero 16 (fm * 65536) mid (omega only hfm) hmid16 in
+      let hdisj_2b : bit_and mid low ≡ 0 =
+        bit_and-eq-zero 10 mid low hmid10 hlow_lt in
+      let hdisj_2 : bit_and mid (fm * 65536 + low) ≡ 0 =
+        ap (bit_and mid) hfm_low ∙ bit_and-bit_or_distrib_left mid (fm * 65536) low
+        ∙ ap (λ x. bit_or x (bit_and mid low)) hdisj_2a ∙ ap (bit_or 0) hdisj_2b ∙ bit_or_aligned 0 0 0 omega omega in
+      let hdisj_all : bit_and ((hi + ftype_word d) + mid) (fm * 65536 + low) ≡ 0 =
+        ap (λ x. bit_and x (fm * 65536 + low)) hhm_or ∙ bit_and-bit_or_distrib_right (hi + ftype_word d) mid (fm * 65536 + low)
+        ∙ ap (λ x. bit_or x (bit_and mid (fm * 65536 + low))) hdisj_1 ∙ ap (bit_or 0) hdisj_2 ∙ bit_or_aligned 0 0 0 omega omega in
+      ap (λ t. bit_or t rr) h1
+      ∙ ap (bit_or ((hi + ftype_word d) + mid)) (hrr ∙ omega)
+      ∙ bit_or-eq-add ((hi + ftype_word d) + mid) (fm * 65536 + low) hdisj_all
+      ∙ omega
+
+  pub fadd-returns {𝓁} : fadd-returns-goal {𝓁}
+  fadd-returns known =
+      let (hfd, hfn, hfm) = known.requires in
+      let hpack = bit_or_fp_bin 0x1e200000 0x2800 known.args.d known.args.fd known.args.fn_r known.args.fm known.ftype.result known.rd_rn_rm.result omega refl omega omega hfd hfn hfm known.ftype.ensures.value known.rd_rn_rm.ensures.value in
+      ap decode hpack ∙ decode_fadd known.args.d known.args.fd known.args.fn_r known.args.fm hfd hfn hfm
+
+  pub fmul-returns {𝓁} : fmul-returns-goal {𝓁}
+  fmul-returns known =
+      let (hfd, hfn, hfm) = known.requires in
+      let hpack = bit_or_fp_bin 0x1e200000 0x0800 known.args.d known.args.fd known.args.fn_r known.args.fm known.ftype.result known.rd_rn_rm.result omega refl omega omega hfd hfn hfm known.ftype.ensures.value known.rd_rn_rm.ensures.value in
+      ap decode hpack ∙ decode_fmul known.args.d known.args.fd known.args.fn_r known.args.fm hfd hfn hfm
+
+  pub fmadd-returns {𝓁} : fmadd-returns-goal {𝓁}
+  fmadd-returns known =
+      let (hfd, hfn, hfm, hfa) = known.requires in
+      let hft = known.ftype.ensures.value in
+      let hr = known.rd_rn.ensures.value in
+      let hfm_m = bit_and_lt known.args.fm 5 hfm in
+      let hfa_m = bit_and_lt known.args.fa 5 hfa in
+      let hfm_s : (bit_and known.args.fm 31 * 65536) % 2 ^ 32 ≡ known.args.fm * 65536 =
+        ap (λ x. (x * 65536) % 2 ^ 32) hfm_m ∙ mod-eq_of_lt (omega only hfm) in
+      let hfa_s : (bit_and known.args.fa 31 * 1024) % 2 ^ 32 ≡ known.args.fa * 1024 =
+        ap (λ x. (x * 1024) % 2 ^ 32) hfa_m ∙ mod-eq_of_lt (omega only hfa) in
+      let base = 0x1f000000 + ftype_word known.args.d in
+      let h0 : bit_or 0x1f000000 known.ftype.result ≡ base =
+        elim known.args.d as (λ d. (ft : ℕ) → ft ≡ ftype_word d → bit_or 0x1f000000 ft ≡ 0x1f000000 + ftype_word d) [
+          | false ↦ λ _ hf. ap (bit_or 0x1f000000) hf ∙ bit_or_aligned 0x1f000000 0 22 omega omega
+          | true ↦ λ _ hf. ap (bit_or 0x1f000000) hf ∙ bit_or_aligned 0x1f000000 0x00400000 23 omega omega
+        ] known.ftype.result hft in
+      let s1 = bit_or_aligned base (known.args.fm * 65536) 21 (elim known.args.d as (λ d. (0x1f000000 + ftype_word d) % 2 ^ 21 ≡ 0) [ false ↦ omega | true ↦ omega ]) (omega only hfm) in
+      let s2 = bit_or_aligned (base + known.args.fm * 65536) (known.args.fa * 1024) 15 (elim known.args.d as (λ d. (0x1f000000 + ftype_word d + known.args.fm * 65536) % 2 ^ 15 ≡ 0) [ false ↦ omega only hfm | true ↦ omega only hfm ]) (omega only hfa) in
+      let s3 = bit_or_aligned (base + known.args.fm * 65536 + known.args.fa * 1024) (known.args.fn_r * 32 + known.args.fd) 10 (elim known.args.d as (λ d. (0x1f000000 + ftype_word d + known.args.fm * 65536 + known.args.fa * 1024) % 2 ^ 10 ≡ 0) [ false ↦ omega only (hfm, hfa) | true ↦ omega only (hfm, hfa) ]) (omega only (hfd, hfn)) in
+      let hpack : bit_or (bit_or (bit_or (bit_or 0x1f000000 known.ftype.result) ((bit_and known.args.fm 31 * 65536) % 2 ^ 32)) ((bit_and known.args.fa 31 * 1024) % 2 ^ 32)) known.rd_rn.result
+          ≡ 0x1f000000 + ftype_word known.args.d + known.args.fm * 65536 + known.args.fa * 1024 + known.args.fn_r * 32 + known.args.fd =
+        ap (λ x. bit_or (bit_or (bit_or x ((bit_and known.args.fm 31 * 65536) % 2 ^ 32)) ((bit_and known.args.fa 31 * 1024) % 2 ^ 32)) known.rd_rn.result) h0
+        ∙ ap (λ x. bit_or (bit_or (bit_or base x) ((bit_and known.args.fa 31 * 1024) % 2 ^ 32)) known.rd_rn.result) hfm_s
+        ∙ ap (λ x. bit_or (bit_or (bit_or base (known.args.fm * 65536)) x) known.rd_rn.result) hfa_s
+        ∙ ap (bit_or (bit_or (bit_or base (known.args.fm * 65536)) (known.args.fa * 1024))) hr
+        ∙ ap (λ t. bit_or (bit_or t (known.args.fa * 1024)) (known.args.fn_r * 32 + known.args.fd)) s1
+        ∙ ap (λ t. bit_or t (known.args.fn_r * 32 + known.args.fd)) s2
+        ∙ s3 ∙ omega in
+      ap decode hpack ∙ decode_fmadd known.args.d known.args.fd known.args.fn_r known.args.fm known.args.fa hfd hfn hfm hfa
+
+  pack_fp_int_cvt : (op : ℕ) (int64 d : Bool) (rn rd sf ft rr : ℕ)
+      → (op % 2 ^ 16 ≡ 0) → (bit_and op 0x00400000 ≡ 0) → (op < 2 ^ 31)
+      → rn < 32 → rd < 32
+      → sf ≡ cond int64 0x80000000 0
+      → ft ≡ ftype_word d
+      → rr ≡ rn * 32 + rd
+      → bit_or (bit_or (bit_or sf op) ft) rr
+        ≡ cond int64 0x80000000 0 + op + ftype_word d + rn * 32 + rd
+  pack_fp_int_cvt op false false rn rd sf ft rr hop_mod _ hop_lt hrn hrd hsf hft hrr =
+      let hz1 : bit_or 0 op ≡ op = bit_or_aligned 0 op 31 omega hop_lt ∙ omega in
+      ap (λ a. bit_or (bit_or (bit_or a op) ft) rr) hsf
+      ∙ ap (λ b. bit_or (bit_or (bit_or 0 op) b) rr) hft
+      ∙ ap (bit_or (bit_or (bit_or 0 op) 0)) hrr
+      ∙ ap (λ t. bit_or (bit_or t 0) (rn * 32 + rd)) hz1
+      ∙ ap (λ t. bit_or t (rn * 32 + rd)) (bit_or_aligned op 0 0 omega omega ∙ omega)
+      ∙ bit_or_aligned op (rn * 32 + rd) 16 hop_mod (omega only (hrn, hrd))
+      ∙ omega
+  pack_fp_int_cvt op false true rn rd sf ft rr hop_mod hdisj hop_lt hrn hrd hsf hft hrr =
+      let h0 : bit_or 0 op ≡ op = bit_or_aligned 0 op 31 omega hop_lt ∙ omega in
+      ap (λ a. bit_or (bit_or (bit_or a op) ft) rr) hsf
+      ∙ ap (λ b. bit_or (bit_or (bit_or 0 op) b) rr) hft
+      ∙ ap (bit_or (bit_or (bit_or 0 op) 0x00400000)) hrr
+      ∙ ap (λ t. bit_or (bit_or t 0x00400000) (rn * 32 + rd)) h0
+      ∙ ap (λ t. bit_or t (rn * 32 + rd)) (bit_or-eq-add op 0x00400000 hdisj)
+      ∙ bit_or_aligned (op + 0x00400000) (rn * 32 + rd) 16 (omega only hop_mod) (omega only (hrn, hrd))
+      ∙ omega
+  pack_fp_int_cvt op true false rn rd sf ft rr hop_mod _ hop_lt hrn hrd hsf hft hrr =
+      ap (λ a. bit_or (bit_or (bit_or a op) ft) rr) hsf
+      ∙ ap (λ b. bit_or (bit_or (bit_or 0x80000000 op) b) rr) hft
+      ∙ ap (bit_or (bit_or (bit_or 0x80000000 op) 0)) hrr
+      ∙ ap (λ t. bit_or (bit_or t 0) (rn * 32 + rd)) (bit_or_aligned 0x80000000 op 31 omega hop_lt)
+      ∙ ap (λ t. bit_or t (rn * 32 + rd)) (bit_or_aligned (0x80000000 + op) 0 0 omega omega ∙ omega)
+      ∙ bit_or_aligned (0x80000000 + op) (rn * 32 + rd) 16 (omega only hop_mod) (omega only (hrn, hrd))
+      ∙ omega
+  pack_fp_int_cvt op true true rn rd sf ft rr hop_mod hdisj hop_lt hrn hrd hsf hft hrr =
+      let hdisj_all : bit_and (0x80000000 + op) 0x00400000 ≡ 0 =
+        ap (λ x. bit_and x 0x00400000) (sym (bit_or_aligned 0x80000000 op 31 omega hop_lt))
+        ∙ bit_and-bit_or_distrib_right 0x80000000 op 0x00400000
+        ∙ ap (λ x. bit_or x (bit_and op 0x00400000)) (bit_and-eq-zero 31 0x80000000 0x00400000 omega omega)
+        ∙ ap (bit_or 0) hdisj ∙ bit_or_aligned 0 0 0 omega omega in
+      ap (λ a. bit_or (bit_or (bit_or a op) ft) rr) hsf
+      ∙ ap (λ b. bit_or (bit_or (bit_or 0x80000000 op) b) rr) hft
+      ∙ ap (bit_or (bit_or (bit_or 0x80000000 op) 0x00400000)) hrr
+      ∙ ap (λ t. bit_or (bit_or t 0x00400000) (rn * 32 + rd)) (bit_or_aligned 0x80000000 op 31 omega hop_lt)
+      ∙ ap (λ t. bit_or t (rn * 32 + rd)) (bit_or-eq-add (0x80000000 + op) 0x00400000 hdisj_all)
+      ∙ bit_or_aligned (0x80000000 + op + 0x00400000) (rn * 32 + rd) 16 (omega only hop_mod) (omega only (hrn, hrd))
+      ∙ omega
+
+  pub scvtf-returns {𝓁} : scvtf-returns-goal {𝓁}
+  scvtf-returns known =
+      let (hfd, hrn) = known.requires in
+      let hsf : known.if-int64.sf ≡ cond known.args.int64 0x80000000 0 =
+        elim known.if-int64.branch [ | inl wt ↦ wt.sf-is ∙ grind_qf only wt.if-int64.is | inr wf ↦ wf.sf-is ∙ grind_qf only wf.if-int64.is ] in
+      let hpack = pack_fp_int_cvt 0x1e220000 known.args.int64 known.args.d known.args.rn known.args.fd known.if-int64.sf known.ftype.result known.rd_rn.result omega refl omega hrn hfd hsf known.ftype.ensures.value known.rd_rn.ensures.value in
+      ap decode hpack ∙ decode_scvtf known.args.int64 known.args.d known.args.fd known.args.rn hfd hrn
+
+  pub ucvtf-returns {𝓁} : ucvtf-returns-goal {𝓁}
+  ucvtf-returns known =
+      let (hfd, hrn) = known.requires in
+      let hsf : known.if-int64.sf ≡ cond known.args.int64 0x80000000 0 =
+        elim known.if-int64.branch [ | inl wt ↦ wt.sf-is ∙ grind_qf only wt.if-int64.is | inr wf ↦ wf.sf-is ∙ grind_qf only wf.if-int64.is ] in
+      let hpack = pack_fp_int_cvt 0x1e230000 known.args.int64 known.args.d known.args.rn known.args.fd known.if-int64.sf known.ftype.result known.rd_rn.result omega refl omega hrn hfd hsf known.ftype.ensures.value known.rd_rn.ensures.value in
+      ap decode hpack ∙ decode_ucvtf known.args.int64 known.args.d known.args.fd known.args.rn hfd hrn
+
+  pub fcvtzs-returns {𝓁} : fcvtzs-returns-goal {𝓁}
+  fcvtzs-returns known =
+      let (hrd, hfn) = known.requires in
+      let hsf : known.if-int64.sf ≡ cond known.args.int64 0x80000000 0 =
+        elim known.if-int64.branch [ | inl wt ↦ wt.sf-is ∙ grind_qf only wt.if-int64.is | inr wf ↦ wf.sf-is ∙ grind_qf only wf.if-int64.is ] in
+      let hpack = pack_fp_int_cvt 0x1e380000 known.args.int64 known.args.d known.args.fn_r known.args.rd known.if-int64.sf known.ftype.result known.rd_rn.result omega refl omega hfn hrd hsf known.ftype.ensures.value known.rd_rn.ensures.value in
+      ap decode hpack ∙ decode_fcvtzs known.args.int64 known.args.d known.args.rd known.args.fn_r hrd hfn
+
+  pub fcvtzu-returns {𝓁} : fcvtzu-returns-goal {𝓁}
+  fcvtzu-returns known =
+      let (hrd, hfn) = known.requires in
+      let hsf : known.if-int64.sf ≡ cond known.args.int64 0x80000000 0 =
+        elim known.if-int64.branch [ | inl wt ↦ wt.sf-is ∙ grind_qf only wt.if-int64.is | inr wf ↦ wf.sf-is ∙ grind_qf only wf.if-int64.is ] in
+      let hpack = pack_fp_int_cvt 0x1e390000 known.args.int64 known.args.d known.args.fn_r known.args.rd known.if-int64.sf known.ftype.result known.rd_rn.result omega refl omega hfn hrd hsf known.ftype.ensures.value known.rd_rn.ensures.value in
+      ap decode hpack ∙ decode_fcvtzu known.args.int64 known.args.d known.args.rd known.args.fn_r hrd hfn
