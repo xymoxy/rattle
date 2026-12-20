@@ -20,7 +20,7 @@ from Rattle.arm64_encoders.specs.Words use w_add_reg, w_adds_reg, w_addv_8b, w_a
 from Rattle.arm64_buf.specs use imm_words
 from Rattle.arm64_encoders.types use Cond
 -- END GENERATED imports
-from Rattle.arm64_encoders.specs.Words use w_asr_imm, w_fabs, w_fadd, w_fcmp, w_fdiv, w_fmax, w_fmin, w_fmov_from_gpr, w_fmov_to_gpr, w_fmul, w_fneg, w_frinta, w_frintm, w_frintn, w_frintp, w_frintz, w_fsqrt, w_fsub, w_lsl_imm, w_smulh
+from Rattle.arm64_encoders.specs.Words use w_asr_imm, w_fabs, w_fadd, w_fcmp, w_fdiv, w_fmax, w_fmin, w_fmov_from_gpr, w_fmov_to_gpr, w_fmul, w_fneg, w_frinta, w_frintm, w_frintn, w_frintp, w_frintz, w_fsqrt, w_fsub, w_lsl_imm, w_sdiv, w_smulh
 from Rattle.arm64_encoders.types use Width
 from Rattle.arm64_ops.specs.Meaning use binary_op_of, format_of, int_ty_of, unary_op_of
 pub from Rattle.arm64_ops.specs.Window use EmitsWindow, EmitsWords
@@ -386,11 +386,22 @@ abbrev pub EmitsUnaryFloat : CodeBuf → CodeBuf → UnaryOp → Format → Type
 EmitsUnaryFloat old new op fmt =
     (ws : List ℕ) × EmitsWindow old new ws × UnaryFloatCorrect op fmt ws
 
+abbrev pub sat_sdiv_words : IntTy → List ℕ
+sat_sdiv_words ity =
+    cond (ltb (bits_spec ity) 64)
+      (([ w_sdiv 0 0 1 ] ++ imm_words 9 (signed_max_spec ity)) ++ [ w_cmp_reg 0 9, w_csel 0 9 0 Cond.Gt ])
+      [ w_sdiv 9 0 1, w_and_reg 10 0 1, w_and_reg 10 10 9, w_lsr_imm 10 10 63, w_sub_reg 0 9 10 ]
+
+abbrev pub float_rem_words : Bool → List ℕ
+float_rem_words false = [ 0xd2b00009, 0x8a090004, 0xd29fffe9, 0xf2afffe9, 0x8a090000, 0x8a090021, 0xd2aff802, 0xd2aff009, 0xeb09001f, 0x54000362, 0xeb09003f, 0x54000328, 0xb4000301, 0xaa0003e2, 0xaa0103e0, 0xaa0003e3, 0x1e270000, 0x1e202800, 0x1e260000, 0xeb02001f, 0x54ffff69, 0xd2a7e009, 0x14000007, 0xeb01007f, 0x54000180, 0x1e270060, 0x1e270121, 0x1e210800, 0x1e260003, 0xeb03005f, 0x54ffff23, 0x1e270040, 0x1e270061, 0x1e213800, 0x1e260002, 0x17fffff4, 0xaa040040 ]
+float_rem_words true = [ 0xd2f00009, 0x8a090004, 0xd29fffe9, 0xf2bfffe9, 0xf2dfffe9, 0xf2efffe9, 0x8a090000, 0x8a090021, 0xd2efff02, 0xd2effe09, 0xeb09001f, 0x54000362, 0xeb09003f, 0x54000328, 0xb4000301, 0xaa0003e2, 0xaa0103e0, 0xaa0003e3, 0x9e670000, 0x1e602800, 0x9e660000, 0xeb02001f, 0x54ffff69, 0xd2e7fc09, 0x14000007, 0xeb01007f, 0x54000180, 0x9e670060, 0x9e670121, 0x1e610800, 0x9e660003, 0xeb03005f, 0x54ffff23, 0x9e670040, 0x9e670061, 0x1e613800, 0x9e660002, 0x17fffff4, 0xaa040040 ]
+
 abbrev pub handled_binary_float : BinaryOp → Bool
 handled_binary_float (BinaryOp.Add Mode.Strict) = true
 handled_binary_float (BinaryOp.Sub Mode.Strict) = true
 handled_binary_float (BinaryOp.Mul Mode.Strict) = true
 handled_binary_float (BinaryOp.Div Mode.Strict) = true
+handled_binary_float (BinaryOp.Rem Mode.Strict) = true
 handled_binary_float (BinaryOp.Min Mode.Strict) = true
 handled_binary_float (BinaryOp.Max Mode.Strict) = true
 handled_binary_float (BinaryOp.Minimum Mode.Strict) = true
@@ -422,6 +433,7 @@ binary_float_words (BinaryOp.Mul Mode.Strict) fmt =
 binary_float_words (BinaryOp.Div Mode.Strict) fmt =
     let d = is_double_spec fmt in
     [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fdiv d 0 0 1, w_fmov_to_gpr d 0 0 ]
+binary_float_words (BinaryOp.Rem Mode.Strict) fmt = float_rem_words (is_double_spec fmt)
 binary_float_words (BinaryOp.Min Mode.Strict) fmt =
     let d = is_double_spec fmt in
     [ w_fmov_from_gpr d 0 0, w_fmov_from_gpr d 1 1, w_fcmp d 0 1, w_csel 0 1 0 Cond.Gt, w_fcmp d 0 0, w_csel 0 1 0 Cond.Vs ]

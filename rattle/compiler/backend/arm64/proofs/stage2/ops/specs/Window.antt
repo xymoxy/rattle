@@ -39,18 +39,18 @@ app_nil : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
 app_nil [] = refl
 app_nil (x ∷ xs) = ap (λ t. x ∷ t) (app_nil xs)
 
-get_app_left : {A : Type 0} (xs ys : List A) (i : ℕ) → i < length xs → get_elem? (xs ++ ys) i ≡ get_elem? xs i
+pub get_app_left : {A : Type 0} (xs ys : List A) (i : ℕ) → i < length xs → get_elem? (xs ++ ys) i ≡ get_elem? xs i
 get_app_left [] _ _ h = absurd (omega only h)
 get_app_left (x ∷ xs) ys zero _ = refl
 get_app_left (x ∷ xs) ys (suc i) h = get_app_left xs ys i (omega only h)
 
-get_app_right : {A : Type 0} (xs ys : List A) (i : ℕ) → get_elem? (xs ++ ys) (length xs + i) ≡ get_elem? ys i
+pub get_app_right : {A : Type 0} (xs ys : List A) (i : ℕ) → get_elem? (xs ++ ys) (length xs + i) ≡ get_elem? ys i
 get_app_right [] ys i = ap (get_elem? ys) omega
 get_app_right (x ∷ xs) ys i =
     ap (get_elem? (x ∷ (xs ++ ys))) {x = suc (length xs) + i} {y = suc (length xs + i)} omega
     ∙ get_app_right xs ys i
 
-len_app : {A : Type 0} (xs ys : List A) → length (xs ++ ys) ≡ length xs + length ys
+pub len_app : {A : Type 0} (xs ys : List A) → length (xs ++ ys) ≡ length xs + length ys
 len_app [] _ = omega
 len_app (_ ∷ xs) ys = omega only (len_app xs ys)
 

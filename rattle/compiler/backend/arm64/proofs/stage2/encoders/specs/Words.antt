@@ -44,6 +44,9 @@ w_subs_reg rd rn rm = 0xeb000000 + rm * 65536 + rn * 32 + rd
 abbrev pub w_mul : ℕ → ℕ → ℕ → ℕ
 w_mul rd rn rm = 0x9b007c00 + rm * 65536 + rn * 32 + rd
 
+abbrev pub w_msub : ℕ → ℕ → ℕ → ℕ → ℕ
+w_msub rd rn rm ra = 0x9b008000 + rm * 65536 + ra * 1024 + rn * 32 + rd
+
 abbrev pub w_adds_reg : ℕ → ℕ → ℕ → ℕ
 w_adds_reg rd rn rm = 0xab000000 + rm * 65536 + rn * 32 + rd
 

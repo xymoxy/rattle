@@ -5,23 +5,35 @@
 -- every straight-line arm emits `unary_float_words` / `binary_float_words`,
 -- and `FloatBridge` supplies the Stage 1 theorem from `Arm64Ops.FloatOperations`.
 
-from Prim.Native.Nat use suc, zero, ℕ
-from Rattle.arm64_buf.specs use EmitsLoadImm, imm_words
-from Rattle.arm64_buf.types use CodeBuf
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_buf.specs use BufAppended, EmitsLoadImm, LabelBound, PatchesInBounds, ResolvedWindow, imm_words, patch_word
+from Rattle.arm64_buf.types use BranchKind, BranchPatch, CodeBuf
 from Rattle.arm64_encoders.specs.Words use
-    w_and_reg, w_csel, w_cset, w_fabs, w_fadd, w_fcmp, w_fdiv, w_fmax, w_fmin,
+    w_and_reg, w_cmp_reg, w_csel, w_cset, w_fabs, w_fadd, w_fcmp, w_fdiv, w_fmax, w_fmin,
     w_fmov_from_gpr, w_fmov_to_gpr, w_fmul, w_fneg, w_frinta, w_frintm, w_frintn,
-    w_frintp, w_frintz, w_fsqrt, w_fsub, w_movz, w_orr_reg
+    w_frintp, w_frintz, w_fsqrt, w_fsub, w_lsr_imm, w_mov_reg, w_movz, w_orr_reg, w_sdiv, w_sub_reg
 from Rattle.arm64_encoders.types use Cond
 from Rattle.arm64_ops.crate.proofs use
-    binary_float_done, emits_seq, load_imm_emits, mode_cases, unary_float_done
+    binary_float_done, bits_agree, emits_seq, load_imm_emits, mode_cases, unary_float_done
 from Rattle.arm64_ops.specs use
-    EmitsBinaryFloat, EmitsUnaryFloat, binary_float_words, handled_binary_float,
-    handled_unary_float, is_double_spec, unary_float_words
-from Rattle.arm64_ops.specs.Window use EmitsWords
+    EmitsBinaryFloat, EmitsUnaryFloat, binary_float_words, bits_spec, float_rem_words,
+    handled_binary_float, handled_unary_float, is_double_spec, sat_sdiv_words, signed_max_spec,
+    unary_float_words
+from Rattle.arm64_ops.specs.FloatBridge use binary_float_correct
+from Rattle.arm64_ops.specs.Window use
+    BufWP, EmitsWindow, EmitsWords, buf_app_bind_fresh, buf_app_of_branch, buf_app_of_new_label,
+    buf_app_of_words, buf_app_patches_in_bounds, buf_app_trans, get_app_left, get_app_right,
+    get_some_of_lt, len_app, list_eq_of_get, win_patch_word_at, win_sub_unpatched, wp_of_app,
+    wp_of_bind, wp_ref, wp_step
 from Rattle.arm64_ops.types use BinaryOp, Format, Mode, Rounding, UnaryOp
-from RattleGenerated.Prelude use ThisTarget, [], inl, inr, refl, true, ◌++◌, ◌∷◌, ◌≡◌
-from std.Bool use Bool, cond, false, false≢true
+from RattleGenerated.Prelude use ThisTarget, [], inl, inr, refl, true, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌
+from RattleIntegers.Integer use difference
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, false≢true, ◌&&◌
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some, some_inj
 from std.Path use ap, subst, sym, ◌∙◌
 
 mod Floats ⦃this_target : ThisTarget⦄ where
@@ -29,11 +41,588 @@ mod Floats ⦃this_target : ThisTarget⦄ where
 w1 : (a b : CodeBuf) (r w : ℕ) → EmitsWords a b [ r ] → r ≡ w → EmitsWords a b [ w ]
 w1 a b r w e eq = subst (λ x. EmitsWords a b [ x ]) eq e
 
+-- Helper: prove `get_elem? resolved (off + k) ≡ get_elem? target (off + k)` for an unpatched segment `sub`
+-- matching `target` at offset `off`.
+seg_match : (b0 b1 bf : CodeBuf) (sub target resolved : List ℕ) {base len off tail : ℕ}
+    → PatchesInBounds b0
+    → EmitsWords b0 b1 sub
+    → BufWP b1 bf tail
+    → length b0.words ≡ base + off
+    → off + length sub ≤ len
+    → ResolvedWindow bf base len resolved
+    → ((k : ℕ) → k < length sub → get_elem? target (off + k) ≡ get_elem? sub k)
+    → (i : ℕ) → off ≤ i → i < off + length sub
+    → get_elem? resolved i ≡ get_elem? target i
+seg_match b0 b1 bf sub target resolved {base} {len} {off} hpib esub wp hlen0 hbound win hsame i hlo hhi =
+    let k = i - off in
+    let hk : k < length sub = omega only (hlo, hhi) in
+    elim (get_elem? sub k) as (λ o. get_elem? sub k ≡ o → get_elem? resolved i ≡ get_elem? target i) [
+      | some w ↦ λ hwk.
+          let hres = win_sub_unpatched b0 b1 bf sub resolved {base = base} {len = len} {off = off} {tail = _}
+            hpib esub.0 esub.4 wp.0 wp.1 wp.2 wp.3 wp.4 hlen0 hbound win k w hwk in
+          ap (λ z. get_elem? resolved z) (omega only hlo)
+          ∙ hres
+          ∙ sym hwk
+          ∙ sym (hsame k hk)
+          ∙ ap (get_elem? target) (omega only hlo)
+      | none ↦ λ hn. absurd (get_some_of_lt sub k hk hn)
+    ] refl
+
+-- Helper: `get_elem?` of a branch patch appended at `length bp`.
+patch_get : (b0 b1 bf : CodeBuf) (p0 : BranchPatch) (knd : BranchKind) (lbl : ℕ) {tail : ℕ}
+    → p0 ≡ record { word_idx = length b0.words; label = lbl; kind = knd }
+    → b1.patches ≡ b0.patches ++ [ p0 ]
+    → BufWP b1 bf tail
+    → get_elem? bf.patches (length b0.patches) ≡ some p0
+patch_get b0 b1 bf p0 knd lbl _ hp1 wp =
+    let hlt : length b0.patches < length b1.patches =
+      omega only (ap length hp1, len_app b0.patches [ p0 ]) in
+    let h_len_eq : length b0.patches ≡ length b0.patches + 0 = omega in
+    wp.3 (length b0.patches) hlt
+    ∙ ap (λ xs. get_elem? xs (length b0.patches)) hp1
+    ∙ ap (get_elem? (b0.patches ++ [ p0 ])) h_len_eq
+    ∙ get_app_right b0.patches [ p0 ] 0
+
+frem_l_eq : (l0 l1 l2 l3 t0 t1 t2 t3 : ℕ) (xs0 xs1 xs2 xs3 xs4 : List (Option ℕ))
+    → l0 < length xs0 → l1 < length xs0 → l2 < length xs0 → l3 < length xs0
+    → l0 ≢ l1 → l0 ≢ l2 → l0 ≢ l3 → l1 ≢ l2 → l1 ≢ l3 → l2 ≢ l3
+    → LabelBound xs0 l0 t0 xs1
+    → LabelBound xs1 l2 t2 xs2
+    → LabelBound xs2 l1 t1 xs3
+    → LabelBound xs3 l3 t3 xs4
+    → (get_elem? xs4 l0 ≡ some (some t0))
+      × (get_elem? xs4 l1 ≡ some (some t1))
+      × (get_elem? xs4 l2 ≡ some (some t2))
+      × (get_elem? xs4 l3 ≡ some (some t3))
+frem_l_eq l0 l1 l2 l3 t0 t1 t2 t3 xs0 xs1 xs2 xs3 xs4 h0 h1 h2 h3 n01 n02 n03 n12 n13 n23 lb0 lb2 lb1 lb3 =
+    let g0 : get_elem? xs4 l0 ≡ some (some t0) =
+      lb3.1 l0 (omega only (h0, lb0.0, lb2.0, lb1.0)) ∙ grind_qf only n03
+      ∙ lb1.1 l0 (omega only (h0, lb0.0, lb2.0)) ∙ grind_qf only n01
+      ∙ lb2.1 l0 (omega only (h0, lb0.0)) ∙ grind_qf only n02
+      ∙ lb0.1 l0 h0 ∙ grind_qf in
+    let n21 : l2 ≢ l1 = λ e. n12 (sym e) in
+    let g2 : get_elem? xs4 l2 ≡ some (some t2) =
+      lb3.1 l2 (omega only (h2, lb0.0, lb2.0, lb1.0)) ∙ grind_qf only n23
+      ∙ lb1.1 l2 (omega only (h2, lb0.0, lb2.0)) ∙ grind_qf only n21
+      ∙ lb2.1 l2 (omega only (h2, lb0.0)) ∙ grind_qf in
+    let g1 : get_elem? xs4 l1 ≡ some (some t1) =
+      lb3.1 l1 (omega only (h1, lb0.0, lb2.0, lb1.0)) ∙ grind_qf only n13
+      ∙ lb1.1 l1 (omega only (h1, lb0.0, lb2.0)) ∙ grind_qf in
+    let g3 : get_elem? xs4 l3 ≡ some (some t3) =
+      lb3.1 l3 (omega only (h3, lb0.0, lb2.0, lb1.0)) ∙ grind_qf in
+    (g0, g1, g2, g3)
+
+-- Check `get_elem? target (off + k) ≡ get_elem? sub k` via a decidable helper.
+sub_same : List ℕ → ℕ → List ℕ → Bool
+sub_same _ _ [] = true
+sub_same target off (w ∷ ws) =
+    elim (get_elem? target off) [
+      | some v ↦ eqb v w && sub_same target (off + 1) ws
+      | none ↦ false
+    ]
+
+sub_same_sound : (target sub : List ℕ) (off : ℕ) → sub_same target off sub ≡ true
+    → (k : ℕ) → k < length sub → get_elem? target (off + k) ≡ get_elem? sub k
+unfolding sub_same
+sub_same_sound _ [] _ _ _ h = absurd (omega only h)
+sub_same_sound target (w ∷ ws) off ok k hk =
+    elim (get_elem? target off) as (λ o. get_elem? target off ≡ o → sub_same target off (w ∷ ws) ≡ true → get_elem? target (off + k) ≡ get_elem? (w ∷ ws) k) [
+      | none ↦ λ hn hf. absurd (false≢true (grind_qf only (hn, hf)))
+      | some v ↦ λ hv hok.
+          let heq : eqb v w ≡ true = grind_qf only (hv, hok) in
+          let hrest : sub_same target (off + 1) ws ≡ true = grind_qf only (hv, hok) in
+          elim k as (λ j. j < length (w ∷ ws) → get_elem? target (off + j) ≡ get_elem? (w ∷ ws) j) [
+            | zero ↦ λ _. ap (get_elem? target) omega ∙ hv ∙ ap some (grind_qf only heq)
+            | suc j ↦ λ hj.
+                ap (get_elem? target) omega ∙ sub_same_sound target ws (off + 1) hrest j (omega only hj)
+          ] hk
+    ] refl ok
+
+-- Common proof for `emit_float_remainder` (parameterized by `d`, `o = cond d 2 0`, and `seg0`/`seg4`).
+frem_window : (d : Bool) (o : ℕ) (seg0 seg4 : List ℕ)
+    (b0 n1 n2 n3 n4 : CodeBuf)
+    (s0 c1 s1 c2 c3 s2 c4 s3 c5 s4 c6 c7 s5 c8 s6 c9 s7 c10 s8 c11 c12 s9 : CodeBuf)
+    (l0 l1 l2 l3 : ℕ)
+    → PatchesInBounds b0
+    → length seg0 ≡ o + 9
+    → length seg4 ≡ 1
+    → length (float_rem_words d) ≡ o + 37
+    → ((k : ℕ) → k < length seg0 → get_elem? (float_rem_words d) (0 + k) ≡ get_elem? seg0 k)
+    → ((k : ℕ) → k < 1 → get_elem? (float_rem_words d) ((o + 10) + k) ≡ get_elem? [ w_cmp_reg 1 9 ] k)
+    → ((k : ℕ) → k < 2 → get_elem? (float_rem_words d) ((o + 13) + k) ≡ get_elem? [ w_mov_reg 2 0, w_mov_reg 0 1 ] k)
+    → ((k : ℕ) → k < 5 → get_elem? (float_rem_words d) ((o + 15) + k) ≡ get_elem? [ w_mov_reg 3 0, w_fmov_from_gpr d 0 0, w_fadd d 0 0 0, w_fmov_to_gpr d 0 0, w_cmp_reg 0 2 ] k)
+    → ((k : ℕ) → k < length seg4 → get_elem? (float_rem_words d) ((o + 21) + k) ≡ get_elem? seg4 k)
+    → ((k : ℕ) → k < 1 → get_elem? (float_rem_words d) ((o + 23) + k) ≡ get_elem? [ w_cmp_reg 3 1 ] k)
+    → ((k : ℕ) → k < 4 → get_elem? (float_rem_words d) ((o + 25) + k) ≡ get_elem? [ w_fmov_from_gpr d 0 3, w_fmov_from_gpr d 1 9, w_fmul d 0 0 1, w_fmov_to_gpr d 3 0 ] k)
+    → ((k : ℕ) → k < 1 → get_elem? (float_rem_words d) ((o + 29) + k) ≡ get_elem? [ w_cmp_reg 2 3 ] k)
+    → ((k : ℕ) → k < 4 → get_elem? (float_rem_words d) ((o + 31) + k) ≡ get_elem? [ w_fmov_from_gpr d 0 2, w_fmov_from_gpr d 1 3, w_fsub d 0 0 1, w_fmov_to_gpr d 2 0 ] k)
+    → ((k : ℕ) → k < 1 → get_elem? (float_rem_words d) ((o + 36) + k) ≡ get_elem? [ w_orr_reg 0 2 4 ] k)
+    → get_elem? (float_rem_words d) (o + 9) ≡ some 0x54000362
+    → get_elem? (float_rem_words d) (o + 11) ≡ some 0x54000328
+    → get_elem? (float_rem_words d) (o + 12) ≡ some 0xb4000301
+    → get_elem? (float_rem_words d) (o + 20) ≡ some 0x54ffff69
+    → get_elem? (float_rem_words d) (o + 22) ≡ some 0x14000007
+    → get_elem? (float_rem_words d) (o + 24) ≡ some 0x54000180
+    → get_elem? (float_rem_words d) (o + 30) ≡ some 0x54ffff23
+    → get_elem? (float_rem_words d) (o + 35) ≡ some 0x17fffff4
+    → patch_word (BranchKind.Cond Cond.Hs) (difference (o + 36) (o + 9)) ≡ some 0x54000362
+    → patch_word (BranchKind.Cond Cond.Hi) (difference (o + 36) (o + 11)) ≡ some 0x54000328
+    → patch_word (BranchKind.Cbz 1) (difference (o + 36) (o + 12)) ≡ some 0xb4000301
+    → patch_word (BranchKind.Cond Cond.Ls) (difference (o + 15) (o + 20)) ≡ some 0x54ffff69
+    → patch_word BranchKind.B (difference (o + 29) (o + 22)) ≡ some 0x14000007
+    → patch_word (BranchKind.Cond Cond.Eq) (difference (o + 36) (o + 24)) ≡ some 0x54000180
+    → patch_word (BranchKind.Cond Cond.Lo) (difference (o + 23) (o + 30)) ≡ some 0x54ffff23
+    → patch_word BranchKind.B (difference (o + 23) (o + 35)) ≡ some 0x17fffff4
+    → l0 ≡ length b0.labels → n1.labels ≡ b0.labels ++ [ none ] → n1.words ≡ b0.words → n1.patches ≡ b0.patches → n1.frame ≡ b0.frame → n1.fixups ≡ b0.fixups → n1.short_branches ≡ b0.short_branches
+    → l1 ≡ length n1.labels → n2.labels ≡ n1.labels ++ [ none ] → n2.words ≡ n1.words → n2.patches ≡ n1.patches → n2.frame ≡ n1.frame → n2.fixups ≡ n1.fixups → n2.short_branches ≡ n1.short_branches
+    → l2 ≡ length n2.labels → n3.labels ≡ n2.labels ++ [ none ] → n3.words ≡ n2.words → n3.patches ≡ n2.patches → n3.frame ≡ n2.frame → n3.fixups ≡ n2.fixups → n3.short_branches ≡ n2.short_branches
+    → l3 ≡ length n3.labels → n4.labels ≡ n3.labels ++ [ none ] → n4.words ≡ n3.words → n4.patches ≡ n3.patches → n4.frame ≡ n3.frame → n4.fixups ≡ n3.fixups → n4.short_branches ≡ n3.short_branches
+    → EmitsWords n4 s0 seg0
+    → c1.words ≡ s0.words ++ [ 0xd503201f ] → c1.patches ≡ s0.patches ++ [ record { word_idx = length s0.words; label = l3; kind = BranchKind.Cond Cond.Hs } ] → c1.labels ≡ s0.labels → c1.frame ≡ s0.frame → c1.fixups ≡ s0.fixups → c1.short_branches ≡ s0.short_branches
+    → EmitsWords c1 s1 [ w_cmp_reg 1 9 ]
+    → c2.words ≡ s1.words ++ [ 0xd503201f ] → c2.patches ≡ s1.patches ++ [ record { word_idx = length s1.words; label = l3; kind = BranchKind.Cond Cond.Hi } ] → c2.labels ≡ s1.labels → c2.frame ≡ s1.frame → c2.fixups ≡ s1.fixups → c2.short_branches ≡ s1.short_branches
+    → c3.words ≡ c2.words ++ [ 0xd503201f ] → c3.patches ≡ c2.patches ++ [ record { word_idx = length c2.words; label = l3; kind = BranchKind.Cbz 1 } ] → c3.labels ≡ c2.labels → c3.frame ≡ c2.frame → c3.fixups ≡ c2.fixups → c3.short_branches ≡ c2.short_branches
+    → EmitsWords c3 s2 [ w_mov_reg 2 0, w_mov_reg 0 1 ]
+    → LabelBound s2.labels l0 (length s2.words) c4.labels → c4.words ≡ s2.words → c4.patches ≡ s2.patches → c4.frame ≡ s2.frame → c4.fixups ≡ s2.fixups → c4.short_branches ≡ s2.short_branches
+    → EmitsWords c4 s3 [ w_mov_reg 3 0, w_fmov_from_gpr d 0 0, w_fadd d 0 0 0, w_fmov_to_gpr d 0 0, w_cmp_reg 0 2 ]
+    → c5.words ≡ s3.words ++ [ 0xd503201f ] → c5.patches ≡ s3.patches ++ [ record { word_idx = length s3.words; label = l0; kind = BranchKind.Cond Cond.Ls } ] → c5.labels ≡ s3.labels → c5.frame ≡ s3.frame → c5.fixups ≡ s3.fixups → c5.short_branches ≡ s3.short_branches
+    → EmitsWords c5 s4 seg4
+    → c6.words ≡ s4.words ++ [ 0xd503201f ] → c6.patches ≡ s4.patches ++ [ record { word_idx = length s4.words; label = l1; kind = BranchKind.B } ] → c6.labels ≡ s4.labels → c6.frame ≡ s4.frame → c6.fixups ≡ s4.fixups → c6.short_branches ≡ s4.short_branches
+    → LabelBound c6.labels l2 (length c6.words) c7.labels → c7.words ≡ c6.words → c7.patches ≡ c6.patches → c7.frame ≡ c6.frame → c7.fixups ≡ c6.fixups → c7.short_branches ≡ c6.short_branches
+    → EmitsWords c7 s5 [ w_cmp_reg 3 1 ]
+    → c8.words ≡ s5.words ++ [ 0xd503201f ] → c8.patches ≡ s5.patches ++ [ record { word_idx = length s5.words; label = l3; kind = BranchKind.Cond Cond.Eq } ] → c8.labels ≡ s5.labels → c8.frame ≡ s5.frame → c8.fixups ≡ s5.fixups → c8.short_branches ≡ s5.short_branches
+    → EmitsWords c8 s6 [ w_fmov_from_gpr d 0 3, w_fmov_from_gpr d 1 9, w_fmul d 0 0 1, w_fmov_to_gpr d 3 0 ]
+    → LabelBound s6.labels l1 (length s6.words) c9.labels → c9.words ≡ s6.words → c9.patches ≡ s6.patches → c9.frame ≡ s6.frame → c9.fixups ≡ s6.fixups → c9.short_branches ≡ s6.short_branches
+    → EmitsWords c9 s7 [ w_cmp_reg 2 3 ]
+    → c10.words ≡ s7.words ++ [ 0xd503201f ] → c10.patches ≡ s7.patches ++ [ record { word_idx = length s7.words; label = l2; kind = BranchKind.Cond Cond.Lo } ] → c10.labels ≡ s7.labels → c10.frame ≡ s7.frame → c10.fixups ≡ s7.fixups → c10.short_branches ≡ s7.short_branches
+    → EmitsWords c10 s8 [ w_fmov_from_gpr d 0 2, w_fmov_from_gpr d 1 3, w_fsub d 0 0 1, w_fmov_to_gpr d 2 0 ]
+    → c11.words ≡ s8.words ++ [ 0xd503201f ] → c11.patches ≡ s8.patches ++ [ record { word_idx = length s8.words; label = l2; kind = BranchKind.B } ] → c11.labels ≡ s8.labels → c11.frame ≡ s8.frame → c11.fixups ≡ s8.fixups → c11.short_branches ≡ s8.short_branches
+    → LabelBound c11.labels l3 (length c11.words) c12.labels → c12.words ≡ c11.words → c12.patches ≡ c11.patches → c12.frame ≡ c11.frame → c12.fixups ≡ c11.fixups → c12.short_branches ≡ c11.short_branches
+    → EmitsWords c12 s9 [ w_orr_reg 0 2 4 ]
+    → EmitsWindow b0 s9 (float_rem_words d)
+frem_window d o seg0 seg4 b0 n1 n2 n3 n4
+    s0 c1 s1 c2 c3 s2 c4 s3 c5 s4 c6 c7 s5 c8 s6 c9 s7 c10 s8 c11 c12 s9 l0 l1 l2 l3
+    hpib hseg0_len hseg4_len htot_len
+    hs0 hs1 hs2 hs3 hs4 hs5 hs6 hs7 hs8 hs9
+    ht0 ht1 ht2 ht3 ht4 ht5 ht6 ht7
+    hpw0 hpw1 hpw2 hpw3 hpw4 hpw5 hpw6 hpw7
+    hl0 hn1l hn1w hn1p hn1f hn1x hn1s
+    hl1 hn2l hn2w hn2p hn2f hn2x hn2s
+    hl2 hn3l hn3w hn3p hn3f hn3x hn3s
+    hl3 hn4l hn4w hn4p hn4f hn4x hn4s
+    es0 hc1w hc1p hc1l hc1f hc1x hc1s
+    es1 hc2w hc2p hc2l hc2f hc2x hc2s
+    hc3w hc3p hc3l hc3f hc3x hc3s
+    es2 hlb0 hc4w hc4p hc4f hc4x hc4s
+    es3 hc5w hc5p hc5l hc5f hc5x hc5s
+    es4 hc6w hc6p hc6l hc6f hc6x hc6s
+    hlb2 hc7w hc7p hc7f hc7x hc7s
+    es5 hc8w hc8p hc8l hc8f hc8x hc8s
+    es6 hlb1 hc9w hc9p hc9f hc9x hc9s
+    es7 hc10w hc10p hc10l hc10f hc10x hc10s
+    es8 hc11w hc11p hc11l hc11f hc11x hc11s
+    hlb3 hc12w hc12p hc12f hc12x hc12s
+    es9 =
+    let base = length b0.words in
+    let an1 = buf_app_of_new_label b0 n1 hn1l hn1w hn1p hn1f hn1x hn1s in
+    let an2 = buf_app_of_new_label n1 n2 hn2l hn2w hn2p hn2f hn2x hn2s in
+    let an3 = buf_app_of_new_label n2 n3 hn3l hn3w hn3p hn3f hn3x hn3s in
+    let an4 = buf_app_of_new_label n3 n4 hn4l hn4w hn4p hn4f hn4x hn4s in
+    let a_n = buf_app_trans b0 n3 n4 (buf_app_trans b0 n2 n3 (buf_app_trans b0 n1 n2 an1 an2) an3) an4 in
+    let as0 = buf_app_of_words n4 s0 seg0 es0 in
+    let ac1 = buf_app_of_branch s0 c1 l3 (BranchKind.Cond Cond.Hs) hc1w hc1p hc1l hc1f hc1x hc1s in
+    let as1 = buf_app_of_words c1 s1 [ w_cmp_reg 1 9 ] es1 in
+    let ac2 = buf_app_of_branch s1 c2 l3 (BranchKind.Cond Cond.Hi) hc2w hc2p hc2l hc2f hc2x hc2s in
+    let ac3 = buf_app_of_branch c2 c3 l3 (BranchKind.Cbz 1) hc3w hc3p hc3l hc3f hc3x hc3s in
+    let as2 = buf_app_of_words c3 s2 [ w_mov_reg 2 0, w_mov_reg 0 1 ] es2 in
+    let a_to_s2 = buf_app_trans b0 c3 s2 (buf_app_trans b0 c2 c3 (buf_app_trans b0 s1 c2 (buf_app_trans b0 c1 s1 (buf_app_trans b0 s0 c1 (buf_app_trans b0 n4 s0 a_n as0) ac1) as1) ac2) ac3) as2 in
+    let a_to_c4 = buf_app_bind_fresh b0 s2 c4 l0 a_to_s2 (omega only hl0) hlb0 hc4w hc4p hc4f hc4x hc4s in
+    let as3 = buf_app_of_words c4 s3 [ w_mov_reg 3 0, w_fmov_from_gpr d 0 0, w_fadd d 0 0 0, w_fmov_to_gpr d 0 0, w_cmp_reg 0 2 ] es3 in
+    let ac5 = buf_app_of_branch s3 c5 l0 (BranchKind.Cond Cond.Ls) hc5w hc5p hc5l hc5f hc5x hc5s in
+    let as4 = buf_app_of_words c5 s4 seg4 es4 in
+    let ac6 = buf_app_of_branch s4 c6 l1 BranchKind.B hc6w hc6p hc6l hc6f hc6x hc6s in
+    let a_to_c6 = buf_app_trans b0 s4 c6 (buf_app_trans b0 c5 s4 (buf_app_trans b0 s3 c5 (buf_app_trans b0 c4 s3 a_to_c4 as3) ac5) as4) ac6 in
+    let a_to_c7 = buf_app_bind_fresh b0 c6 c7 l2 a_to_c6 (omega only (hl0, hl1, hl2, ap length hn1l, ap length hn2l, len_app b0.labels [ none ], len_app n1.labels [ none ])) hlb2 hc7w hc7p hc7f hc7x hc7s in
+    let as5 = buf_app_of_words c7 s5 [ w_cmp_reg 3 1 ] es5 in
+    let ac8 = buf_app_of_branch s5 c8 l3 (BranchKind.Cond Cond.Eq) hc8w hc8p hc8l hc8f hc8x hc8s in
+    let as6 = buf_app_of_words c8 s6 [ w_fmov_from_gpr d 0 3, w_fmov_from_gpr d 1 9, w_fmul d 0 0 1, w_fmov_to_gpr d 3 0 ] es6 in
+    let a_to_s6 = buf_app_trans b0 c8 s6 (buf_app_trans b0 s5 c8 (buf_app_trans b0 c7 s5 a_to_c7 as5) ac8) as6 in
+    let a_to_c9 = buf_app_bind_fresh b0 s6 c9 l1 a_to_s6 (omega only (hl0, hl1, ap length hn1l, len_app b0.labels [ none ])) hlb1 hc9w hc9p hc9f hc9x hc9s in
+    let as7 = buf_app_of_words c9 s7 [ w_cmp_reg 2 3 ] es7 in
+    let ac10 = buf_app_of_branch s7 c10 l2 (BranchKind.Cond Cond.Lo) hc10w hc10p hc10l hc10f hc10x hc10s in
+    let as8 = buf_app_of_words c10 s8 [ w_fmov_from_gpr d 0 2, w_fmov_from_gpr d 1 3, w_fsub d 0 0 1, w_fmov_to_gpr d 2 0 ] es8 in
+    let ac11 = buf_app_of_branch s8 c11 l2 BranchKind.B hc11w hc11p hc11l hc11f hc11x hc11s in
+    let a_to_c11 = buf_app_trans b0 s8 c11 (buf_app_trans b0 c10 s8 (buf_app_trans b0 s7 c10 (buf_app_trans b0 c9 s7 a_to_c9 as7) ac10) as8) ac11 in
+    let a_to_c12 = buf_app_bind_fresh b0 c11 c12 l3 a_to_c11 (omega only (hl0, hl1, hl2, hl3, ap length hn1l, ap length hn2l, ap length hn3l, len_app b0.labels [ none ], len_app n1.labels [ none ], len_app n2.labels [ none ])) hlb3 hc12w hc12p hc12f hc12x hc12s in
+    let as9 = buf_app_of_words c12 s9 [ w_orr_reg 0 2 4 ] es9 in
+    let a_all = buf_app_trans b0 c12 s9 a_to_c12 as9 in
+    let a_fin = subst (BufAppended b0 s9) (omega only (hseg0_len, hseg4_len, htot_len)) a_all in
+    -- Word counts at every point
+    let l_n4 : length n4.words ≡ base + 0 = omega only (ap length hn4w, ap length hn3w, ap length hn2w, ap length hn1w) in
+    let l_s0 : length s0.words ≡ base + (o + 9) = omega only (as0.0, l_n4, hseg0_len) in
+    let l_c1 : length c1.words ≡ base + (o + 10) = omega only (ac1.0, l_s0) in
+    let l_s1 : length s1.words ≡ base + (o + 11) = omega only (as1.0, l_c1) in
+    let l_c2 : length c2.words ≡ base + (o + 12) = omega only (ac2.0, l_s1) in
+    let l_c3 : length c3.words ≡ base + (o + 13) = omega only (ac3.0, l_c2) in
+    let l_s2 : length s2.words ≡ base + (o + 15) = omega only (as2.0, l_c3) in
+    let l_c4 : length c4.words ≡ base + (o + 15) = omega only (ap length hc4w, l_s2) in
+    let l_s3 : length s3.words ≡ base + (o + 20) = omega only (as3.0, l_c4) in
+    let l_c5 : length c5.words ≡ base + (o + 21) = omega only (ac5.0, l_s3) in
+    let l_s4 : length s4.words ≡ base + (o + 22) = omega only (as4.0, l_c5, hseg4_len) in
+    let l_c6 : length c6.words ≡ base + (o + 23) = omega only (ac6.0, l_s4) in
+    let l_c7 : length c7.words ≡ base + (o + 23) = omega only (ap length hc7w, l_c6) in
+    let l_s5 : length s5.words ≡ base + (o + 24) = omega only (as5.0, l_c7) in
+    let l_c8 : length c8.words ≡ base + (o + 25) = omega only (ac8.0, l_s5) in
+    let l_s6 : length s6.words ≡ base + (o + 29) = omega only (as6.0, l_c8) in
+    let l_c9 : length c9.words ≡ base + (o + 29) = omega only (ap length hc9w, l_s6) in
+    let l_s7 : length s7.words ≡ base + (o + 30) = omega only (as7.0, l_c9) in
+    let l_c10 : length c10.words ≡ base + (o + 31) = omega only (ac10.0, l_s7) in
+    let l_s8 : length s8.words ≡ base + (o + 35) = omega only (as8.0, l_c10) in
+    let l_c11 : length c11.words ≡ base + (o + 36) = omega only (ac11.0, l_s8) in
+    let l_c12 : length c12.words ≡ base + (o + 36) = omega only (ap length hc12w, l_c11) in
+    -- PatchesInBounds at each unpatched segment start
+    let p_n4 = buf_app_patches_in_bounds b0 n4 hpib a_n in
+    let p_c1 = buf_app_patches_in_bounds b0 c1 hpib (buf_app_trans b0 s0 c1 (buf_app_trans b0 n4 s0 a_n as0) ac1) in
+    let p_c3 = buf_app_patches_in_bounds b0 c3 hpib (buf_app_trans b0 c2 c3 (buf_app_trans b0 s1 c2 (buf_app_trans b0 c1 s1 (buf_app_trans b0 s0 c1 (buf_app_trans b0 n4 s0 a_n as0) ac1) as1) ac2) ac3) in
+    let p_c4 = buf_app_patches_in_bounds b0 c4 hpib a_to_c4 in
+    let p_c5 = buf_app_patches_in_bounds b0 c5 hpib (buf_app_trans b0 s3 c5 (buf_app_trans b0 c4 s3 a_to_c4 as3) ac5) in
+    let p_c7 = buf_app_patches_in_bounds b0 c7 hpib a_to_c7 in
+    let p_c8 = buf_app_patches_in_bounds b0 c8 hpib (buf_app_trans b0 s5 c8 (buf_app_trans b0 c7 s5 a_to_c7 as5) ac8) in
+    let p_c9 = buf_app_patches_in_bounds b0 c9 hpib a_to_c9 in
+    let p_c10 = buf_app_patches_in_bounds b0 c10 hpib (buf_app_trans b0 s7 c10 (buf_app_trans b0 c9 s7 a_to_c9 as7) ac10) in
+    let p_c12 = buf_app_patches_in_bounds b0 c12 hpib a_to_c12 in
+    -- BufWP from each point to s9
+    let w_s9 = wp_ref s9 in
+    let w_c12 = wp_step c12 s9 s9 (wp_of_app c12 s9 as9) w_s9 in
+    let w_c11 = wp_step c11 c12 s9 (wp_of_bind c11 c12 hc12w hc12p) w_c12 in
+    let w_s8 = wp_step s8 c11 s9 (wp_of_app s8 c11 ac11) w_c11 in
+    let w_c10 = wp_step c10 s8 s9 (wp_of_app c10 s8 as8) w_s8 in
+    let w_s7 = wp_step s7 c10 s9 (wp_of_app s7 c10 ac10) w_c10 in
+    let w_c9 = wp_step c9 s7 s9 (wp_of_app c9 s7 as7) w_s7 in
+    let w_s6 = wp_step s6 c9 s9 (wp_of_bind s6 c9 hc9w hc9p) w_c9 in
+    let w_c8 = wp_step c8 s6 s9 (wp_of_app c8 s6 as6) w_s6 in
+    let w_s5 = wp_step s5 c8 s9 (wp_of_app s5 c8 ac8) w_c8 in
+    let w_c7 = wp_step c7 s5 s9 (wp_of_app c7 s5 as5) w_s5 in
+    let w_c6 = wp_step c6 c7 s9 (wp_of_bind c6 c7 hc7w hc7p) w_c7 in
+    let w_s4 = wp_step s4 c6 s9 (wp_of_app s4 c6 ac6) w_c6 in
+    let w_c5 = wp_step c5 s4 s9 (wp_of_app c5 s4 as4) w_s4 in
+    let w_s3 = wp_step s3 c5 s9 (wp_of_app s3 c5 ac5) w_c5 in
+    let w_c4 = wp_step c4 s3 s9 (wp_of_app c4 s3 as3) w_s3 in
+    let w_s2 = wp_step s2 c4 s9 (wp_of_bind s2 c4 hc4w hc4p) w_c4 in
+    let w_c3 = wp_step c3 s2 s9 (wp_of_app c3 s2 as2) w_s2 in
+    let w_c2 = wp_step c2 c3 s9 (wp_of_app c2 c3 ac3) w_c3 in
+    let w_s1 = wp_step s1 c2 s9 (wp_of_app s1 c2 ac2) w_c2 in
+    let w_c1 = wp_step c1 s1 s9 (wp_of_app c1 s1 as1) w_s1 in
+    let w_s0 = wp_step s0 c1 s9 (wp_of_app s0 c1 ac1) w_c1 in
+    -- Label bindings in s9.labels
+    let hll_eq : length s2.labels ≡ length n4.labels = omega only (ap length es2.3, ap length hc3l, ap length hc2l, ap length es1.3, ap length hc1l, ap length es0.3) in
+    let hll_n4 : length n4.labels ≡ length b0.labels + 4 = omega only (ap length hn4l, ap length hn3l, ap length hn2l, ap length hn1l, len_app b0.labels [ none ], len_app n1.labels [ none ], len_app n2.labels [ none ], len_app n3.labels [ none ]) in
+    let hl1_v : l1 ≡ length b0.labels + 1 = omega only (hl0, hl1, ap length hn1l, len_app b0.labels [ none ]) in
+    let hl2_v : l2 ≡ length b0.labels + 2 = omega only (hl0, hl1, hl2, ap length hn1l, ap length hn2l, len_app b0.labels [ none ], len_app n1.labels [ none ]) in
+    let hl3_v : l3 ≡ length b0.labels + 3 = omega only (hl0, hl1, hl2, hl3, ap length hn1l, ap length hn2l, ap length hn3l, len_app b0.labels [ none ], len_app n1.labels [ none ], len_app n2.labels [ none ]) in
+    let hlb2' : LabelBound c4.labels l2 (base + (o + 23)) c7.labels =
+      subst (λ ls. LabelBound ls l2 (base + (o + 23)) c7.labels) (hc6l ∙ es4.3 ∙ hc5l ∙ es3.3)
+        (subst (λ t. LabelBound c6.labels l2 t c7.labels) l_c6 hlb2) in
+    let hlb1' : LabelBound c7.labels l1 (base + (o + 29)) c9.labels =
+      subst (λ ls. LabelBound ls l1 (base + (o + 29)) c9.labels) (es6.3 ∙ hc8l ∙ es5.3)
+        (subst (λ t. LabelBound s6.labels l1 t c9.labels) l_s6 hlb1) in
+    let hlb3' : LabelBound c9.labels l3 (base + (o + 36)) c12.labels =
+      subst (λ ls. LabelBound ls l3 (base + (o + 36)) c12.labels) (hc11l ∙ es8.3 ∙ hc10l ∙ es7.3)
+        (subst (λ t. LabelBound c11.labels l3 t c12.labels) l_c11 hlb3) in
+    let hlb0' : LabelBound s2.labels l0 (base + (o + 15)) c4.labels =
+      subst (λ t. LabelBound s2.labels l0 t c4.labels) l_s2 hlb0 in
+    let (gl0, gl1, gl2, gl3) = frem_l_eq l0 l1 l2 l3 (base + (o + 15)) (base + (o + 29)) (base + (o + 23)) (base + (o + 36))
+      s2.labels c4.labels c7.labels c9.labels c12.labels
+      (omega only (hl0, hll_eq, hll_n4)) (omega only (hl1_v, hll_eq, hll_n4))
+      (omega only (hl2_v, hll_eq, hll_n4)) (omega only (hl3_v, hll_eq, hll_n4))
+      (λ e. omega only (hl0, hl1_v, e)) (λ e. omega only (hl0, hl2_v, e)) (λ e. omega only (hl0, hl3_v, e))
+      (λ e. omega only (hl1_v, hl2_v, e)) (λ e. omega only (hl1_v, hl3_v, e)) (λ e. omega only (hl2_v, hl3_v, e))
+      hlb0' hlb2' hlb1' hlb3' in
+    let gs0 = ap (λ ls. get_elem? ls l0) es9.3 ∙ gl0 in
+    let gs1 = ap (λ ls. get_elem? ls l1) es9.3 ∙ gl1 in
+    let gs2 = ap (λ ls. get_elem? ls l2) es9.3 ∙ gl2 in
+    let gs3 = ap (λ ls. get_elem? ls l3) es9.3 ∙ gl3 in
+    (a_fin,
+     λ resolved win.
+       list_eq_of_get resolved (float_rem_words d) win.0 λ i hi.
+         let hi' : i < o + 37 = subst (λ n. i < n) htot_len (subst (λ n. i < n) win.0 hi) in
+         let br_at = λ (s_b c_b : CodeBuf) (p_idx lbl tgt w_exp tl : ℕ) (knd : BranchKind) (wp_c : BufWP c_b s9 tl)
+             (hcp : c_b.patches ≡ s_b.patches ++ [ record { word_idx = length s_b.words; label = lbl; kind = knd } ])
+             (hl_s : length s_b.words ≡ base + p_idx) (hg_l : get_elem? s9.labels lbl ≡ some (some (base + tgt)))
+             (hpw_e : patch_word knd (difference tgt p_idx) ≡ some w_exp)
+             (ht_e : get_elem? (float_rem_words d) p_idx ≡ some w_exp) (hei : i ≡ p_idx).
+           let p0 : BranchPatch = record { word_idx = length s_b.words; label = lbl; kind = knd } in
+           let hgp = patch_get s_b c_b s9 p0 knd lbl refl hcp wp_c in
+           ap (get_elem? resolved) hei
+           ∙ win_patch_word_at s9 resolved p_idx tgt (length s_b.patches) w_exp p0 win (omega only (hei, hi', htot_len)) hgp hl_s hg_l hpw_e
+           ∙ sym ht_e
+           ∙ ap (get_elem? (float_rem_words d)) (sym hei) in
+         let hsplit_i : (i < o + 9) ⊎ (i ≡ o + 9) ⊎ (i ≡ o + 10) ⊎ (i ≡ o + 11) ⊎ (i ≡ o + 12) ⊎ ((o + 13 ≤ i) × (i < o + 15)) ⊎ ((o + 15 ≤ i) × (i < o + 20)) ⊎ (i ≡ o + 20) ⊎ (i ≡ o + 21) ⊎ (i ≡ o + 22) ⊎ (i ≡ o + 23) ⊎ (i ≡ o + 24) ⊎ ((o + 25 ≤ i) × (i < o + 29)) ⊎ (i ≡ o + 29) ⊎ (i ≡ o + 30) ⊎ ((o + 31 ≤ i) × (i < o + 35)) ⊎ (i ≡ o + 35) ⊎ (i ≡ o + 36) = omega only hi' in
+         elim hsplit_i [
+           | inl h ↦ seg_match n4 s0 s9 seg0 (float_rem_words d) resolved {off = 0} p_n4 es0 w_s0 l_n4 (omega only (hseg0_len, htot_len)) win hs0 i omega (omega only (h, hseg0_len))
+           | inr (inl e) ↦ br_at s0 c1 (o + 9) l3 (o + 36) 0x54000362 _ (BranchKind.Cond Cond.Hs) w_c1 hc1p l_s0 gs3 hpw0 ht0 e
+           | inr (inr (inl e)) ↦ seg_match c1 s1 s9 [ w_cmp_reg 1 9 ] (float_rem_words d) resolved {off = o + 10} p_c1 es1 w_s1 l_c1 (omega only htot_len) win hs1 i (omega only e) (omega only e)
+           | inr (inr (inr (inl e))) ↦ br_at s1 c2 (o + 11) l3 (o + 36) 0x54000328 _ (BranchKind.Cond Cond.Hi) w_c2 hc2p l_s1 gs3 hpw1 ht1 e
+           | inr (inr (inr (inr (inl e)))) ↦ br_at c2 c3 (o + 12) l3 (o + 36) 0xb4000301 _ (BranchKind.Cbz 1) w_c3 hc3p l_c2 gs3 hpw2 ht2 e
+           | inr (inr (inr (inr (inr (inl (h1, h2)))))) ↦ seg_match c3 s2 s9 [ w_mov_reg 2 0, w_mov_reg 0 1 ] (float_rem_words d) resolved {off = o + 13} p_c3 es2 w_s2 l_c3 (omega only htot_len) win hs2 i h1 (omega only h2)
+           | inr (inr (inr (inr (inr (inr (inl (h1, h2))))))) ↦ seg_match c4 s3 s9 [ w_mov_reg 3 0, w_fmov_from_gpr d 0 0, w_fadd d 0 0 0, w_fmov_to_gpr d 0 0, w_cmp_reg 0 2 ] (float_rem_words d) resolved {off = o + 15} p_c4 es3 w_s3 l_c4 (omega only htot_len) win hs3 i h1 (omega only h2)
+           | inr (inr (inr (inr (inr (inr (inr (inl e))))))) ↦ br_at s3 c5 (o + 20) l0 (o + 15) 0x54ffff69 _ (BranchKind.Cond Cond.Ls) w_c5 hc5p l_s3 gs0 hpw3 ht3 e
+           | inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))) ↦ seg_match c5 s4 s9 seg4 (float_rem_words d) resolved {off = o + 21} p_c5 es4 w_s4 l_c5 (omega only (hseg4_len, htot_len)) win hs4 i (omega only e) (omega only (e, hseg4_len))
+           | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))) ↦ br_at s4 c6 (o + 22) l1 (o + 29) 0x14000007 _ BranchKind.B w_c6 hc6p l_s4 gs1 hpw4 ht4 e
+           | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))))) ↦ seg_match c7 s5 s9 [ w_cmp_reg 3 1 ] (float_rem_words d) resolved {off = o + 23} p_c7 es5 w_s5 l_c7 (omega only htot_len) win hs5 i (omega only e) (omega only e)
+           | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))))) ↦ br_at s5 c8 (o + 24) l3 (o + 36) 0x54000180 _ (BranchKind.Cond Cond.Eq) w_c8 hc8p l_s5 gs3 hpw5 ht5 e
+           | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (h1, h2))))))))))))) ↦ seg_match c8 s6 s9 [ w_fmov_from_gpr d 0 3, w_fmov_from_gpr d 1 9, w_fmul d 0 0 1, w_fmov_to_gpr d 3 0 ] (float_rem_words d) resolved {off = o + 25} p_c8 es6 w_s6 l_c8 (omega only htot_len) win hs6 i h1 (omega only h2)
+           | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e))))))))))))) ↦ seg_match c9 s7 s9 [ w_cmp_reg 2 3 ] (float_rem_words d) resolved {off = o + 29} p_c9 es7 w_s7 l_c9 (omega only htot_len) win hs7 i (omega only e) (omega only e)
+           | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))))))))) ↦ br_at s7 c10 (o + 30) l2 (o + 23) 0x54ffff23 _ (BranchKind.Cond Cond.Lo) w_c10 hc10p l_s7 gs2 hpw6 ht6 e
+           | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (h1, h2)))))))))))))))) ↦ seg_match c10 s8 s9 [ w_fmov_from_gpr d 0 2, w_fmov_from_gpr d 1 3, w_fsub d 0 0 1, w_fmov_to_gpr d 2 0 ] (float_rem_words d) resolved {off = o + 31} p_c10 es8 w_s8 l_c10 (omega only htot_len) win hs8 i h1 (omega only h2)
+           | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl e)))))))))))))))) ↦ br_at s8 c11 (o + 35) l2 (o + 23) 0x17fffff4 _ BranchKind.B w_c11 hc11p l_s8 gs2 hpw7 ht7 e
+           | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr e)))))))))))))))) ↦ seg_match c12 s9 s9 [ w_orr_reg 0 2 4 ] (float_rem_words d) resolved {off = o + 36} p_c12 es9 w_s9 l_c12 (omega only htot_len) win hs9 i (omega only e) (omega only e)
+         ])
+
 mod _ where
   from Rattle.arm64_ops.crate.needs use
+      emit_saturating_sdiv-returns-goal,
+      emit_float_remainder-returns-goal,
       emit_unary_float-returns-goal,
       emit_binary_float-returns-goal,
+      emit_binary_float-returns-then-matches-goal,
       emit_binary_float-returns-then-matches-2-goal
+
+  pub emit_saturating_sdiv-returns {𝓁} : emit_saturating_sdiv-returns-goal {𝓁}
+  emit_saturating_sdiv-returns known =
+      let b0 = known.args.b.old in
+      let bn = known.args.b.new in
+      let ity = known.args.ity in
+      let hb : known.int_bits.result ≡ bits_spec ity = known.int_bits.ensures.value ∙ bits_agree ity in
+      elim known.if-int_bits-lt64.branch [
+        | inl wt ↦
+            let hc : ltb (bits_spec ity) 64 ≡ true = grind_qf only (wt.if-int_bits-lt64.is, hb) in
+            let e0 = w1 b0 wt.borrow-emit.new wt.sdiv.result (w_sdiv 0 0 1) wt.emit.ensures.value wt.sdiv.ensures.word in
+            let e1 = load_imm_emits wt.borrow-emit.new wt.borrow-load_imm.new 9 (signed_max_spec ity)
+              (subst (λ v. EmitsLoadImm wt.borrow-emit.new wt.borrow-load_imm.new 9 v) wt.signed_max.ensures.value wt.load_imm.ensures.value)
+              (wt.load_imm.ensures.words ∙ ap (λ v. wt.borrow-emit.new.words ++ imm_words 9 v) wt.signed_max.ensures.value) in
+            let e2 = w1 wt.borrow-load_imm.new wt.borrow-emit-then-int_bits-lt64.new wt.cmp_reg.result (w_cmp_reg 0 9)
+              wt.emit-then-int_bits-lt64.ensures.value wt.cmp_reg.ensures.word in
+            let e3 = w1 wt.borrow-emit-then-int_bits-lt64.new bn wt.csel.result (w_csel 0 9 0 Cond.Gt)
+              wt.emit-then-int_bits-lt64-2.ensures.value wt.csel.ensures.word in
+            let e = emits_seq b0 wt.borrow-load_imm.new bn (emits_seq b0 wt.borrow-emit.new wt.borrow-load_imm.new e0 e1)
+              (emits_seq wt.borrow-load_imm.new wt.borrow-emit-then-int_bits-lt64.new bn e2 e3) in
+            subst (λ f. EmitsWords b0 bn (cond f (([ w_sdiv 0 0 1 ] ++ imm_words 9 (signed_max_spec ity)) ++ [ w_cmp_reg 0 9, w_csel 0 9 0 Cond.Gt ]) [ w_sdiv 9 0 1, w_and_reg 10 0 1, w_and_reg 10 10 9, w_lsr_imm 10 10 63, w_sub_reg 0 9 10 ])) (sym hc) e
+        | inr wf ↦
+            let hc : ltb (bits_spec ity) 64 ≡ false = grind_qf only (wf.if-int_bits-lt64.is, hb) in
+            let e0 = w1 b0 wf.borrow-emit-else-int_bits-lt64.new wf.sdiv-else-int_bits-lt64.result (w_sdiv 9 0 1)
+              wf.emit-else-int_bits-lt64.ensures.value wf.sdiv-else-int_bits-lt64.ensures.word in
+            let e1 = w1 wf.borrow-emit-else-int_bits-lt64.new wf.borrow-emit-else-int_bits-lt64-2.new wf.and_reg.result (w_and_reg 10 0 1)
+              wf.emit-else-int_bits-lt64-2.ensures.value wf.and_reg.ensures.word in
+            let e2 = w1 wf.borrow-emit-else-int_bits-lt64-2.new wf.borrow-emit-else-int_bits-lt64-3.new wf.and_reg-else-int_bits-lt64.result (w_and_reg 10 10 9)
+              wf.emit-else-int_bits-lt64-3.ensures.value wf.and_reg-else-int_bits-lt64.ensures.word in
+            let e3 = w1 wf.borrow-emit-else-int_bits-lt64-3.new wf.borrow-emit-else-int_bits-lt64-4.new wf.lsr_imm.result (w_lsr_imm 10 10 63)
+              wf.emit-else-int_bits-lt64-4.ensures.value wf.lsr_imm.ensures.word in
+            let e4 = w1 wf.borrow-emit-else-int_bits-lt64-4.new bn wf.sub_reg.result (w_sub_reg 0 9 10)
+              wf.emit-else-int_bits-lt64-5.ensures.value wf.sub_reg.ensures.word in
+            let e = emits_seq b0 wf.borrow-emit-else-int_bits-lt64.new bn e0
+              (emits_seq wf.borrow-emit-else-int_bits-lt64.new wf.borrow-emit-else-int_bits-lt64-2.new bn e1
+                (emits_seq wf.borrow-emit-else-int_bits-lt64-2.new wf.borrow-emit-else-int_bits-lt64-3.new bn e2
+                  (emits_seq wf.borrow-emit-else-int_bits-lt64-3.new wf.borrow-emit-else-int_bits-lt64-4.new bn e3 e4))) in
+            subst (λ f. EmitsWords b0 bn (cond f (([ w_sdiv 0 0 1 ] ++ imm_words 9 (signed_max_spec ity)) ++ [ w_cmp_reg 0 9, w_csel 0 9 0 Cond.Gt ]) [ w_sdiv 9 0 1, w_and_reg 10 0 1, w_and_reg 10 10 9, w_lsr_imm 10 10 63, w_sub_reg 0 9 10 ])) (sym hc) e
+      ]
+
+  pub emit_float_remainder-returns {𝓁} : emit_float_remainder-returns-goal {𝓁}
+  unfolding sub_same
+  emit_float_remainder-returns known =
+      let hpib = known.requires in
+      let b0 = known.args.b.old in
+      let bn = known.args.b.new in
+      let d = known.args.d in
+      let (nl0, n0l, n0w, n0p, n0f, n0a, n0x, n0s) = known.new_label-double.ensures.value in
+      let (nl1, n1l, n1w, n1p, n1f, n1a, n1x, n1s) = known.new_label-subtract.ensures.value in
+      let (nl2, n2l, n2w, n2p, n2f, n2a, n2x, n2s) = known.new_label-halve.ensures.value in
+      let (nl3, n3l, n3w, n3p, n3f, n3a, n3x, n3s) = known.new_label-done.ensures.value in
+      let (c1w, c1p, c1l, c1f, _, c1x, c1s) = known.b_cond.ensures.value in
+      let (c2w, c2p, c2l, c2f, _, c2x, c2s) = known.b_cond-2.ensures.value in
+      let (c3w, c3p, c3l, c3f, _, c3x, c3s) = known.cbz.ensures.value in
+      let (c4w, _, c4p, c4f, c4x, c4s, c4lb) = known.bind.ensures.value in
+      let (c5w, c5p, c5l, c5f, _, c5x, c5s) = known.b_cond-3.ensures.value in
+      let (c6w, c6p, c6l, c6f, _, c6x, c6s) = known.b.ensures.value in
+      let (c7w, _, c7p, c7f, c7x, c7s, c7lb) = known.bind-2.ensures.value in
+      let (c8w, c8p, c8l, c8f, _, c8x, c8s) = known.b_cond-4.ensures.value in
+      let (c9w, _, c9p, c9f, c9x, c9s, c9lb) = known.bind-3.ensures.value in
+      let (c10w, c10p, c10l, c10f, _, c10x, c10s) = known.b_cond-5.ensures.value in
+      let (c11w, c11p, c11l, c11f, _, c11x, c11s) = known.b-2.ensures.value in
+      let (c12w, _, c12p, c12f, c12x, c12s, c12lb) = known.bind-4.ensures.value in
+      let li0 = load_imm_emits known.borrow-new_label-4.new known.borrow-load_imm.new 9 known.if-d.value-field-0 known.load_imm.ensures.value known.load_imm.ensures.words in
+      let ea0 = w1 known.borrow-load_imm.new known.borrow-emit.new known.and_reg.result (w_and_reg 4 0 9) known.emit.ensures.value known.and_reg.ensures.word in
+      let li1 = load_imm_emits known.borrow-emit.new known.borrow-load_imm-2.new 9 known.wrapping_sub.result known.load_imm-2.ensures.value known.load_imm-2.ensures.words in
+      let ea1 = w1 known.borrow-load_imm-2.new known.borrow-emit-2.new known.and_reg-2.result (w_and_reg 0 0 9) known.emit-2.ensures.value known.and_reg-2.ensures.word in
+      let ea2 = w1 known.borrow-emit-2.new known.borrow-emit-3.new known.and_reg-3.result (w_and_reg 1 1 9) known.emit-3.ensures.value known.and_reg-3.ensures.word in
+      let li2 = load_imm_emits known.borrow-emit-3.new known.borrow-load_imm-3.new 2 known.if-d.value-field-2 known.load_imm-3.ensures.value known.load_imm-3.ensures.words in
+      let li3 = load_imm_emits known.borrow-load_imm-3.new known.borrow-load_imm-4.new 9 known.if-d.value-field-1 known.load_imm-4.ensures.value known.load_imm-4.ensures.words in
+      let ec0 = w1 known.borrow-load_imm-4.new known.borrow-emit-4.new known.cmp_reg.result (w_cmp_reg 0 9) known.emit-4.ensures.value known.cmp_reg.ensures.word in
+      let es0_raw = emits_seq known.borrow-new_label-4.new known.borrow-load_imm.new known.borrow-emit-4.new li0
+        (emits_seq known.borrow-load_imm.new known.borrow-emit.new known.borrow-emit-4.new ea0
+          (emits_seq known.borrow-emit.new known.borrow-load_imm-2.new known.borrow-emit-4.new li1
+            (emits_seq known.borrow-load_imm-2.new known.borrow-emit-2.new known.borrow-emit-4.new ea1
+              (emits_seq known.borrow-emit-2.new known.borrow-emit-3.new known.borrow-emit-4.new ea2
+                (emits_seq known.borrow-emit-3.new known.borrow-load_imm-3.new known.borrow-emit-4.new li2
+                  (emits_seq known.borrow-load_imm-3.new known.borrow-load_imm-4.new known.borrow-emit-4.new li3 ec0)))))) in
+      let es1 = w1 known.borrow-b_cond.new known.borrow-emit-5.new known.cmp_reg-2.result (w_cmp_reg 1 9) known.emit-5.ensures.value known.cmp_reg-2.ensures.word in
+      let es2 = emits_seq known.borrow-cbz.new known.borrow-emit-6.new known.borrow-emit-7.new
+        (w1 known.borrow-cbz.new known.borrow-emit-6.new known.mov_reg.result (w_mov_reg 2 0) known.emit-6.ensures.value known.mov_reg.ensures.word)
+        (w1 known.borrow-emit-6.new known.borrow-emit-7.new known.mov_reg-2.result (w_mov_reg 0 1) known.emit-7.ensures.value known.mov_reg-2.ensures.word) in
+      let es3 = emits_seq known.borrow-bind.new known.borrow-emit-8.new known.borrow-emit-12.new
+        (w1 known.borrow-bind.new known.borrow-emit-8.new known.mov_reg-3.result (w_mov_reg 3 0) known.emit-8.ensures.value known.mov_reg-3.ensures.word)
+        (emits_seq known.borrow-emit-8.new known.borrow-emit-9.new known.borrow-emit-12.new
+          (w1 known.borrow-emit-8.new known.borrow-emit-9.new known.fmov_from_gpr.result (w_fmov_from_gpr d 0 0) known.emit-9.ensures.value known.fmov_from_gpr.ensures.word)
+          (emits_seq known.borrow-emit-9.new known.borrow-emit-10.new known.borrow-emit-12.new
+            (w1 known.borrow-emit-9.new known.borrow-emit-10.new known.fadd.result (w_fadd d 0 0 0) known.emit-10.ensures.value known.fadd.ensures.word)
+            (emits_seq known.borrow-emit-10.new known.borrow-emit-11.new known.borrow-emit-12.new
+              (w1 known.borrow-emit-10.new known.borrow-emit-11.new known.fmov_to_gpr.result (w_fmov_to_gpr d 0 0) known.emit-11.ensures.value known.fmov_to_gpr.ensures.word)
+              (w1 known.borrow-emit-11.new known.borrow-emit-12.new known.cmp_reg-3.result (w_cmp_reg 0 2) known.emit-12.ensures.value known.cmp_reg-3.ensures.word)))) in
+      let es4_raw = load_imm_emits known.borrow-b_cond-3.new known.borrow-load_imm-5.new 9 known.if-d.value-field-3 known.load_imm-5.ensures.value known.load_imm-5.ensures.words in
+      let es5 = w1 known.borrow-bind-2.new known.borrow-emit-13.new known.cmp_reg-4.result (w_cmp_reg 3 1) known.emit-13.ensures.value known.cmp_reg-4.ensures.word in
+      let es6 = emits_seq known.borrow-b_cond-4.new known.borrow-emit-14.new known.borrow-emit-17.new
+        (w1 known.borrow-b_cond-4.new known.borrow-emit-14.new known.fmov_from_gpr-2.result (w_fmov_from_gpr d 0 3) known.emit-14.ensures.value known.fmov_from_gpr-2.ensures.word)
+        (emits_seq known.borrow-emit-14.new known.borrow-emit-15.new known.borrow-emit-17.new
+          (w1 known.borrow-emit-14.new known.borrow-emit-15.new known.fmov_from_gpr-3.result (w_fmov_from_gpr d 1 9) known.emit-15.ensures.value known.fmov_from_gpr-3.ensures.word)
+          (emits_seq known.borrow-emit-15.new known.borrow-emit-16.new known.borrow-emit-17.new
+            (w1 known.borrow-emit-15.new known.borrow-emit-16.new known.fmul.result (w_fmul d 0 0 1) known.emit-16.ensures.value known.fmul.ensures.word)
+            (w1 known.borrow-emit-16.new known.borrow-emit-17.new known.fmov_to_gpr-2.result (w_fmov_to_gpr d 3 0) known.emit-17.ensures.value known.fmov_to_gpr-2.ensures.word))) in
+      let es7 = w1 known.borrow-bind-3.new known.borrow-emit-18.new known.cmp_reg-5.result (w_cmp_reg 2 3) known.emit-18.ensures.value known.cmp_reg-5.ensures.word in
+      let es8 = emits_seq known.borrow-b_cond-5.new known.borrow-emit-19.new known.borrow-emit-22.new
+        (w1 known.borrow-b_cond-5.new known.borrow-emit-19.new known.fmov_from_gpr-4.result (w_fmov_from_gpr d 0 2) known.emit-19.ensures.value known.fmov_from_gpr-4.ensures.word)
+        (emits_seq known.borrow-emit-19.new known.borrow-emit-20.new known.borrow-emit-22.new
+          (w1 known.borrow-emit-19.new known.borrow-emit-20.new known.fmov_from_gpr-5.result (w_fmov_from_gpr d 1 3) known.emit-20.ensures.value known.fmov_from_gpr-5.ensures.word)
+          (emits_seq known.borrow-emit-20.new known.borrow-emit-21.new known.borrow-emit-22.new
+            (w1 known.borrow-emit-20.new known.borrow-emit-21.new known.fsub.result (w_fsub d 0 0 1) known.emit-21.ensures.value known.fsub.ensures.word)
+            (w1 known.borrow-emit-21.new known.borrow-emit-22.new known.fmov_to_gpr-3.result (w_fmov_to_gpr d 2 0) known.emit-22.ensures.value known.fmov_to_gpr-3.ensures.word))) in
+      let es9 = w1 known.borrow-bind-4.new bn known.orr_reg.result (w_orr_reg 0 2 4) known.emit-23.ensures.value known.orr_reg.ensures.word in
+      elim known.if-d.branch [
+        | inl wt ↦
+            let hsub : known.wrapping_sub.result ≡ 9223372036854775807 =
+              known.wrapping_sub.ensures.exact (omega only wt.value-field-0-is) ∙ omega only wt.value-field-0-is in
+            let es0_t = subst (λ xs. EmitsWords known.borrow-new_label-4.new known.borrow-emit-4.new xs)
+              (ap (λ v0. imm_words 9 v0 ++ ([ w_and_reg 4 0 9 ] ++ (imm_words 9 known.wrapping_sub.result ++ ([ w_and_reg 0 0 9 ] ++ ([ w_and_reg 1 1 9 ] ++ (imm_words 2 known.if-d.value-field-2 ++ (imm_words 9 known.if-d.value-field-1 ++ [ w_cmp_reg 0 9 ]))))))) wt.value-field-0-is
+               ∙ ap (λ v1. imm_words 9 9223372036854775808 ++ ([ w_and_reg 4 0 9 ] ++ (imm_words 9 v1 ++ ([ w_and_reg 0 0 9 ] ++ ([ w_and_reg 1 1 9 ] ++ (imm_words 2 known.if-d.value-field-2 ++ (imm_words 9 known.if-d.value-field-1 ++ [ w_cmp_reg 0 9 ]))))))) hsub
+               ∙ ap (λ v2. imm_words 9 9223372036854775808 ++ ([ w_and_reg 4 0 9 ] ++ (imm_words 9 9223372036854775807 ++ ([ w_and_reg 0 0 9 ] ++ ([ w_and_reg 1 1 9 ] ++ (imm_words 2 v2 ++ (imm_words 9 known.if-d.value-field-1 ++ [ w_cmp_reg 0 9 ]))))))) wt.value-field-2-is
+               ∙ ap (λ v3. imm_words 9 9223372036854775808 ++ ([ w_and_reg 4 0 9 ] ++ (imm_words 9 9223372036854775807 ++ ([ w_and_reg 0 0 9 ] ++ ([ w_and_reg 1 1 9 ] ++ (imm_words 2 9221120237041090560 ++ (imm_words 9 v3 ++ [ w_cmp_reg 0 9 ]))))))) wt.value-field-1-is)
+              es0_raw in
+            let es4_t = subst (λ v. EmitsWords known.borrow-b_cond-3.new known.borrow-load_imm-5.new (imm_words 9 v)) wt.value-field-3-is es4_raw in
+            let e_win_t = frem_window true 2
+              [ 0xd2f00009, 0x8a090004, 0xd29fffe9, 0xf2bfffe9, 0xf2dfffe9, 0xf2efffe9, 0x8a090000, 0x8a090021, 0xd2efff02, 0xd2effe09, 0xeb09001f ]
+              [ 0xd2e7fc09 ]
+              b0 known.borrow-new_label.new known.borrow-new_label-2.new known.borrow-new_label-3.new known.borrow-new_label-4.new
+              known.borrow-emit-4.new known.borrow-b_cond.new known.borrow-emit-5.new known.borrow-b_cond-2.new known.borrow-cbz.new
+              known.borrow-emit-7.new known.borrow-bind.new known.borrow-emit-12.new known.borrow-b_cond-3.new known.borrow-load_imm-5.new
+              known.borrow-b.new known.borrow-bind-2.new known.borrow-emit-13.new known.borrow-b_cond-4.new known.borrow-emit-17.new
+              known.borrow-bind-3.new known.borrow-emit-18.new known.borrow-b_cond-5.new known.borrow-emit-22.new known.borrow-b-2.new
+              known.borrow-bind-4.new bn
+              known.new_label-double.result known.new_label-subtract.result known.new_label-halve.result known.new_label-done.result
+              hpib refl refl refl
+              (sub_same_sound (float_rem_words true) [ 0xd2f00009, 0x8a090004, 0xd29fffe9, 0xf2bfffe9, 0xf2dfffe9, 0xf2efffe9, 0x8a090000, 0x8a090021, 0xd2efff02, 0xd2effe09, 0xeb09001f ] 0 refl)
+              (sub_same_sound (float_rem_words true) [ w_cmp_reg 1 9 ] 12 refl)
+              (sub_same_sound (float_rem_words true) [ w_mov_reg 2 0, w_mov_reg 0 1 ] 15 refl)
+              (sub_same_sound (float_rem_words true) [ w_mov_reg 3 0, w_fmov_from_gpr true 0 0, w_fadd true 0 0 0, w_fmov_to_gpr true 0 0, w_cmp_reg 0 2 ] 17 refl)
+              (sub_same_sound (float_rem_words true) [ 0xd2e7fc09 ] 23 refl)
+              (sub_same_sound (float_rem_words true) [ w_cmp_reg 3 1 ] 25 refl)
+              (sub_same_sound (float_rem_words true) [ w_fmov_from_gpr true 0 3, w_fmov_from_gpr true 1 9, w_fmul true 0 0 1, w_fmov_to_gpr true 3 0 ] 27 refl)
+              (sub_same_sound (float_rem_words true) [ w_cmp_reg 2 3 ] 31 refl)
+              (sub_same_sound (float_rem_words true) [ w_fmov_from_gpr true 0 2, w_fmov_from_gpr true 1 3, w_fsub true 0 0 1, w_fmov_to_gpr true 2 0 ] 33 refl)
+              (sub_same_sound (float_rem_words true) [ w_orr_reg 0 2 4 ] 38 refl)
+              refl refl refl refl refl refl refl refl
+              refl refl refl refl refl refl refl refl
+              nl0 n0l n0w n0p n0f n0x n0s
+              nl1 n1l n1w n1p n1f n1x n1s
+              nl2 n2l n2w n2p n2f n2x n2s
+              nl3 n3l n3w n3p n3f n3x n3s
+              es0_t c1w c1p c1l c1f c1x c1s es1 c2w c2p c2l c2f c2x c2s c3w c3p c3l c3f c3x c3s
+              es2
+              c4lb c4w c4p c4f c4x c4s
+              (subst (λ db. EmitsWords known.borrow-bind.new known.borrow-emit-12.new [ w_mov_reg 3 0, w_fmov_from_gpr db 0 0, w_fadd db 0 0 0, w_fmov_to_gpr db 0 0, w_cmp_reg 0 2 ]) wt.if-d.is es3)
+              c5w c5p c5l c5f c5x c5s es4_t c6w c6p c6l c6f c6x c6s
+              c7lb c7w c7p c7f c7x c7s es5 c8w c8p c8l c8f c8x c8s
+              (subst (λ db. EmitsWords known.borrow-b_cond-4.new known.borrow-emit-17.new [ w_fmov_from_gpr db 0 3, w_fmov_from_gpr db 1 9, w_fmul db 0 0 1, w_fmov_to_gpr db 3 0 ]) wt.if-d.is es6)
+              c9lb c9w c9p c9f c9x c9s es7 c10w c10p c10l c10f c10x c10s
+              (subst (λ db. EmitsWords known.borrow-b_cond-5.new known.borrow-emit-22.new [ w_fmov_from_gpr db 0 2, w_fmov_from_gpr db 1 3, w_fsub db 0 0 1, w_fmov_to_gpr db 2 0 ]) wt.if-d.is es8)
+              c11w c11p c11l c11f c11x c11s c12lb c12w c12p c12f c12x c12s es9 in
+            subst (λ db. EmitsWindow b0 bn (float_rem_words db)) (sym wt.if-d.is) e_win_t
+        | inr wf ↦
+            let hsub : known.wrapping_sub.result ≡ 2147483647 =
+              known.wrapping_sub.ensures.exact (omega only wf.value-field-0-is) ∙ omega only wf.value-field-0-is in
+            let es0_f = subst (λ xs. EmitsWords known.borrow-new_label-4.new known.borrow-emit-4.new xs)
+              (ap (λ v0. imm_words 9 v0 ++ ([ w_and_reg 4 0 9 ] ++ (imm_words 9 known.wrapping_sub.result ++ ([ w_and_reg 0 0 9 ] ++ ([ w_and_reg 1 1 9 ] ++ (imm_words 2 known.if-d.value-field-2 ++ (imm_words 9 known.if-d.value-field-1 ++ [ w_cmp_reg 0 9 ]))))))) wf.value-field-0-is
+               ∙ ap (λ v1. imm_words 9 2147483648 ++ ([ w_and_reg 4 0 9 ] ++ (imm_words 9 v1 ++ ([ w_and_reg 0 0 9 ] ++ ([ w_and_reg 1 1 9 ] ++ (imm_words 2 known.if-d.value-field-2 ++ (imm_words 9 known.if-d.value-field-1 ++ [ w_cmp_reg 0 9 ]))))))) hsub
+               ∙ ap (λ v2. imm_words 9 2147483648 ++ ([ w_and_reg 4 0 9 ] ++ (imm_words 9 2147483647 ++ ([ w_and_reg 0 0 9 ] ++ ([ w_and_reg 1 1 9 ] ++ (imm_words 2 v2 ++ (imm_words 9 known.if-d.value-field-1 ++ [ w_cmp_reg 0 9 ]))))))) wf.value-field-2-is
+               ∙ ap (λ v3. imm_words 9 2147483648 ++ ([ w_and_reg 4 0 9 ] ++ (imm_words 9 2147483647 ++ ([ w_and_reg 0 0 9 ] ++ ([ w_and_reg 1 1 9 ] ++ (imm_words 2 2143289344 ++ (imm_words 9 v3 ++ [ w_cmp_reg 0 9 ]))))))) wf.value-field-1-is)
+              es0_raw in
+            let es4_f = subst (λ v. EmitsWords known.borrow-b_cond-3.new known.borrow-load_imm-5.new (imm_words 9 v)) wf.value-field-3-is es4_raw in
+            let e_win_f = frem_window false 0
+              [ 0xd2b00009, 0x8a090004, 0xd29fffe9, 0xf2afffe9, 0x8a090000, 0x8a090021, 0xd2aff802, 0xd2aff009, 0xeb09001f ]
+              [ 0xd2a7e009 ]
+              b0 known.borrow-new_label.new known.borrow-new_label-2.new known.borrow-new_label-3.new known.borrow-new_label-4.new
+              known.borrow-emit-4.new known.borrow-b_cond.new known.borrow-emit-5.new known.borrow-b_cond-2.new known.borrow-cbz.new
+              known.borrow-emit-7.new known.borrow-bind.new known.borrow-emit-12.new known.borrow-b_cond-3.new known.borrow-load_imm-5.new
+              known.borrow-b.new known.borrow-bind-2.new known.borrow-emit-13.new known.borrow-b_cond-4.new known.borrow-emit-17.new
+              known.borrow-bind-3.new known.borrow-emit-18.new known.borrow-b_cond-5.new known.borrow-emit-22.new known.borrow-b-2.new
+              known.borrow-bind-4.new bn
+              known.new_label-double.result known.new_label-subtract.result known.new_label-halve.result known.new_label-done.result
+              hpib refl refl refl
+              (sub_same_sound (float_rem_words false) [ 0xd2b00009, 0x8a090004, 0xd29fffe9, 0xf2afffe9, 0x8a090000, 0x8a090021, 0xd2aff802, 0xd2aff009, 0xeb09001f ] 0 refl)
+              (sub_same_sound (float_rem_words false) [ w_cmp_reg 1 9 ] 10 refl)
+              (sub_same_sound (float_rem_words false) [ w_mov_reg 2 0, w_mov_reg 0 1 ] 13 refl)
+              (sub_same_sound (float_rem_words false) [ w_mov_reg 3 0, w_fmov_from_gpr false 0 0, w_fadd false 0 0 0, w_fmov_to_gpr false 0 0, w_cmp_reg 0 2 ] 15 refl)
+              (sub_same_sound (float_rem_words false) [ 0xd2a7e009 ] 21 refl)
+              (sub_same_sound (float_rem_words false) [ w_cmp_reg 3 1 ] 23 refl)
+              (sub_same_sound (float_rem_words false) [ w_fmov_from_gpr false 0 3, w_fmov_from_gpr false 1 9, w_fmul false 0 0 1, w_fmov_to_gpr false 3 0 ] 25 refl)
+              (sub_same_sound (float_rem_words false) [ w_cmp_reg 2 3 ] 29 refl)
+              (sub_same_sound (float_rem_words false) [ w_fmov_from_gpr false 0 2, w_fmov_from_gpr false 1 3, w_fsub false 0 0 1, w_fmov_to_gpr false 2 0 ] 31 refl)
+              (sub_same_sound (float_rem_words false) [ w_orr_reg 0 2 4 ] 36 refl)
+              refl refl refl refl refl refl refl refl
+              refl refl refl refl refl refl refl refl
+              nl0 n0l n0w n0p n0f n0x n0s
+              nl1 n1l n1w n1p n1f n1x n1s
+              nl2 n2l n2w n2p n2f n2x n2s
+              nl3 n3l n3w n3p n3f n3x n3s
+              es0_f c1w c1p c1l c1f c1x c1s es1 c2w c2p c2l c2f c2x c2s c3w c3p c3l c3f c3x c3s
+              es2 c4lb c4w c4p c4f c4x c4s
+              (subst (λ db. EmitsWords known.borrow-bind.new known.borrow-emit-12.new [ w_mov_reg 3 0, w_fmov_from_gpr db 0 0, w_fadd db 0 0 0, w_fmov_to_gpr db 0 0, w_cmp_reg 0 2 ]) wf.if-d.is es3)
+              c5w c5p c5l c5f c5x c5s es4_f c6w c6p c6l c6f c6x c6s
+              c7lb c7w c7p c7f c7x c7s es5 c8w c8p c8l c8f c8x c8s
+              (subst (λ db. EmitsWords known.borrow-b_cond-4.new known.borrow-emit-17.new [ w_fmov_from_gpr db 0 3, w_fmov_from_gpr db 1 9, w_fmul db 0 0 1, w_fmov_to_gpr db 3 0 ]) wf.if-d.is es6)
+              c9lb c9w c9p c9f c9x c9s es7 c10w c10p c10l c10f c10x c10s
+              (subst (λ db. EmitsWords known.borrow-b_cond-5.new known.borrow-emit-22.new [ w_fmov_from_gpr db 0 2, w_fmov_from_gpr db 1 3, w_fsub db 0 0 1, w_fmov_to_gpr db 2 0 ]) wf.if-d.is es8)
+              c11w c11p c11l c11f c11x c11s c12lb c12w c12p c12f c12x c12s es9 in
+            subst (λ db. EmitsWindow b0 bn (float_rem_words db)) (sym wf.if-d.is) e_win_f
+      ]
+
+  pub emit_binary_float-returns-then-matches {𝓁} : emit_binary_float-returns-then-matches-goal {𝓁}
+  emit_binary_float-returns-then-matches known =
+      let (hhandled, _) = known.requires in
+      let b0 = known.args.b.old in
+      let bn = known.args.b.new in
+      let d = known.matches!match-fmt.d in
+      let fmt = known.args.fmt in
+      let hd : d ≡ is_double_spec fmt =
+        elim known.matches!match-fmt.branch [
+          | inl w ↦ w.d-is ∙ sym (ap is_double_spec w.matches!in-Binary64.is)
+          | inr w ↦ w.d-is ∙ sym (ap is_double_spec w.matches!in-Binary32.is)
+        ] in
+      elim known.matches!match-op.branch [
+        | inl w ↦
+            let hrem = w.matches!in-Rem.is in
+            let hm_ok : handled_binary_float (BinaryOp.Rem w.matches!in-Rem.field-0) ≡ true =
+              subst (λ o. handled_binary_float o ≡ true) hrem hhandled in
+            elim (mode_cases w.matches!in-Rem.field-0) [
+              | inl m ↦
+                  let ew = subst (λ db. EmitsWindow b0 bn (float_rem_words db)) hd known.emit_float_remainder.ensures.value in
+                  let res : EmitsBinaryFloat b0 bn (BinaryOp.Rem Mode.Strict) fmt =
+                    (float_rem_words (is_double_spec fmt), ew, binary_float_correct (BinaryOp.Rem Mode.Strict) fmt refl) in
+                  subst (λ o. EmitsBinaryFloat b0 bn o fmt) (sym (hrem ∙ ap BinaryOp.Rem m)) res
+              | inr (inl m) ↦ absurd {A = EmitsBinaryFloat b0 bn known.args.op fmt} (false≢true (subst (λ mo. handled_binary_float (BinaryOp.Rem mo) ≡ true) m hm_ok))
+              | inr (inr (inl m)) ↦ absurd {A = EmitsBinaryFloat b0 bn known.args.op fmt} (false≢true (subst (λ mo. handled_binary_float (BinaryOp.Rem mo) ≡ true) m hm_ok))
+              | inr (inr (inr m)) ↦ absurd {A = EmitsBinaryFloat b0 bn known.args.op fmt} (false≢true (subst (λ mo. handled_binary_float (BinaryOp.Rem mo) ≡ true) m hm_ok))
+            ]
+        | inr w ↦ absurd {A = EmitsBinaryFloat b0 bn known.args.op fmt} (false≢true (sym w.value-is ∙ known.if-matches.is))
+      ]
 
   pub emit_unary_float-returns {𝓁} : emit_unary_float-returns-goal {𝓁}
   emit_unary_float-returns known =
@@ -459,7 +1048,11 @@ mod _ where
               way.in-Ge.is
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way))))))))))))) ↦
             elim way.in_default.is [
-              | inl a ↦ bad (BinaryOp.Rem a.field-0) a.is refl
+              | inl a ↦
+                  elim known.matches!match-op.branch [
+                    | inl w ↦ absurd (false≢true (sym known.if-matches.is ∙ w.value-is))
+                    | inr w ↦ grind_qf only (w.matches!in_default.is, a.is)
+                  ]
               | inr (inl a) ↦
                   elim known.matches!match-op-2.branch [
                     | inl w ↦ absurd (false≢true (sym known.if-matches-2.is ∙ w.value-is))

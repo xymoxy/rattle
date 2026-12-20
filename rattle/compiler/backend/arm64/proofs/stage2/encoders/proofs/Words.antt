@@ -130,7 +130,7 @@ pack_bfm op rr immr imms hop hrr hir his =
 
 mod _ where
   from Rattle.arm64_encoders.crate.needs use
-      ubfm64-returns-clause-word-goal, sbfm64-returns-clause-word-goal, mov_reg-returns-clause-word-goal, movz-returns-clause-word-goal, movk-returns-clause-word-goal, movn-returns-clause-word-goal, sub_reg-returns-clause-word-goal, orr_reg-returns-clause-word-goal, add_reg-returns-clause-word-goal, subs_reg-returns-clause-word-goal, mul-returns-clause-word-goal, adds_reg-returns-clause-word-goal, adc_reg-returns-clause-word-goal, adcs_reg-returns-clause-word-goal, sbc_reg-returns-clause-word-goal, sbcs_reg-returns-clause-word-goal, and_reg-returns-clause-word-goal, eor_reg-returns-clause-word-goal, lslv-returns-clause-word-goal, lsrv-returns-clause-word-goal, asrv-returns-clause-word-goal, rorv-returns-clause-word-goal, rorv32-returns-clause-word-goal, udiv-returns-clause-word-goal, sdiv-returns-clause-word-goal, umulh-returns-clause-word-goal, smulh-returns-clause-word-goal, rbit-returns-clause-word-goal, clz-returns-clause-word-goal, rev64-returns-clause-word-goal, rev32-returns-clause-word-goal, rev16-returns-clause-word-goal, mvn_reg-returns-clause-word-goal, lsr_imm-returns-clause-word-goal, cnt_8b-returns-clause-word-goal, addv_8b-returns-clause-word-goal, umov_b0-returns-clause-word-goal, lsl_imm-returns-clause-word-goal, subs_imm-returns-clause-word-goal, asr_imm-returns-clause-word-goal, csel-returns-clause-word-goal, cset-returns-clause-word-goal, fmov_from_gpr-returns-clause-word-goal, fmov_to_gpr-returns-clause-word-goal, ftype-returns-clause-word-goal, fadd-returns-clause-word-goal, fsub-returns-clause-word-goal, fmul-returns-clause-word-goal, fdiv-returns-clause-word-goal, fmin-returns-clause-word-goal, fmax-returns-clause-word-goal, fsqrt-returns-clause-word-goal, fabs-returns-clause-word-goal, fneg-returns-clause-word-goal, frintz-returns-clause-word-goal, frintm-returns-clause-word-goal, frintp-returns-clause-word-goal, frinta-returns-clause-word-goal, frintn-returns-clause-word-goal, fcmp-returns-clause-word-goal
+      ubfm64-returns-clause-word-goal, sbfm64-returns-clause-word-goal, mov_reg-returns-clause-word-goal, movz-returns-clause-word-goal, movk-returns-clause-word-goal, movn-returns-clause-word-goal, sub_reg-returns-clause-word-goal, orr_reg-returns-clause-word-goal, add_reg-returns-clause-word-goal, subs_reg-returns-clause-word-goal, mul-returns-clause-word-goal, msub-returns-clause-word-goal, adds_reg-returns-clause-word-goal, adc_reg-returns-clause-word-goal, adcs_reg-returns-clause-word-goal, sbc_reg-returns-clause-word-goal, sbcs_reg-returns-clause-word-goal, and_reg-returns-clause-word-goal, eor_reg-returns-clause-word-goal, lslv-returns-clause-word-goal, lsrv-returns-clause-word-goal, asrv-returns-clause-word-goal, rorv-returns-clause-word-goal, rorv32-returns-clause-word-goal, udiv-returns-clause-word-goal, sdiv-returns-clause-word-goal, umulh-returns-clause-word-goal, smulh-returns-clause-word-goal, rbit-returns-clause-word-goal, clz-returns-clause-word-goal, rev64-returns-clause-word-goal, rev32-returns-clause-word-goal, rev16-returns-clause-word-goal, mvn_reg-returns-clause-word-goal, lsr_imm-returns-clause-word-goal, cnt_8b-returns-clause-word-goal, addv_8b-returns-clause-word-goal, umov_b0-returns-clause-word-goal, lsl_imm-returns-clause-word-goal, subs_imm-returns-clause-word-goal, asr_imm-returns-clause-word-goal, csel-returns-clause-word-goal, cset-returns-clause-word-goal, fmov_from_gpr-returns-clause-word-goal, fmov_to_gpr-returns-clause-word-goal, ftype-returns-clause-word-goal, fadd-returns-clause-word-goal, fsub-returns-clause-word-goal, fmul-returns-clause-word-goal, fdiv-returns-clause-word-goal, fmin-returns-clause-word-goal, fmax-returns-clause-word-goal, fsqrt-returns-clause-word-goal, fabs-returns-clause-word-goal, fneg-returns-clause-word-goal, frintz-returns-clause-word-goal, frintm-returns-clause-word-goal, frintp-returns-clause-word-goal, frinta-returns-clause-word-goal, frintn-returns-clause-word-goal, fcmp-returns-clause-word-goal
 
   pub ubfm64-returns-clause-word {𝓁} : ubfm64-returns-clause-word-goal {𝓁}
   ubfm64-returns-clause-word known =
@@ -207,6 +207,26 @@ mod _ where
         let (hrd, hrn, hrm) = known.requires in
         ap (bit_or 0x9b007c00) known.rd_rn_rm.ensures.value
         ∙ bit_or_op_rd_rn_rm 0x9b007c00 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub msub-returns-clause-word {𝓁} : msub-returns-clause-word-goal {𝓁}
+  msub-returns-clause-word known =
+        let (hrd, hrn, hrm, hra) = known.requires in
+        let h1 : ((bit_and known.args.rm 31) * 65536) % 2 ^ 32 ≡ known.args.rm * 65536 =
+          ap (λ x. (x * 65536) % 2 ^ 32) (bit_and_lt known.args.rm 5 hrm) ∙ mod32_id _ (omega only hrm) in
+        let h2 : ((bit_and known.args.ra 31) * 1024) % 2 ^ 32 ≡ known.args.ra * 1024 =
+          ap (λ x. (x * 1024) % 2 ^ 32) (bit_and_lt known.args.ra 5 hra) ∙ mod32_id _ (omega only hra) in
+        let s1 : bit_or 0x9b008000 (known.args.rm * 65536) ≡ 0x9b008000 + known.args.rm * 65536 =
+          bit_or_window_add 0x9b008000 known.args.rm 16 5 refl hrm in
+        let s2 : bit_or (0x9b008000 + known.args.rm * 65536) (known.args.ra * 1024) ≡ 0x9b008000 + known.args.rm * 65536 + known.args.ra * 1024 =
+          bit_or_window_add (0x9b008000 + known.args.rm * 65536) known.args.ra 10 5 omega hra in
+        let s3 : bit_or (0x9b008000 + known.args.rm * 65536 + known.args.ra * 1024) (known.args.rn * 32 + known.args.rd) ≡ 0x9b008000 + known.args.rm * 65536 + known.args.ra * 1024 + known.args.rn * 32 + known.args.rd =
+          bit_or_aligned (0x9b008000 + known.args.rm * 65536 + known.args.ra * 1024) (known.args.rn * 32 + known.args.rd) 10 omega (omega only (hrd, hrn)) ∙ omega in
+        ap (λ x. bit_or (bit_or (bit_or 0x9b008000 x) (((bit_and known.args.ra 31) * 1024) % 2 ^ 32)) known.rd_rn.result) h1
+        ∙ ap (λ y. bit_or (bit_or (bit_or 0x9b008000 (known.args.rm * 65536)) y) known.rd_rn.result) h2
+        ∙ ap (λ z. bit_or (bit_or (bit_or 0x9b008000 (known.args.rm * 65536)) (known.args.ra * 1024)) z) known.rd_rn.ensures.value
+        ∙ ap (λ t. bit_or (bit_or t (known.args.ra * 1024)) (known.args.rn * 32 + known.args.rd)) s1
+        ∙ ap (λ t. bit_or t (known.args.rn * 32 + known.args.rd)) s2
+        ∙ s3
 
   pub adds_reg-returns-clause-word {𝓁} : adds_reg-returns-clause-word-goal {𝓁}
   adds_reg-returns-clause-word known =

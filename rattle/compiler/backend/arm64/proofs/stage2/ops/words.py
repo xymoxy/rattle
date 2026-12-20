@@ -103,7 +103,26 @@ rrr("orr_reg", 0xAA000000, new=True)
 rrr("add_reg", 0x8B000000)
 rrr("subs_reg", 0xEB000000)
 rrr("mul", 0x9B007C00)
-enc("msub", [("rd", "reg"), ("rn", "reg"), ("rm", "reg"), ("ra", "reg")], new=True, bare=True)
+enc("msub", [("rd", "reg"), ("rn", "reg"), ("rm", "reg"), ("ra", "reg")],
+    "0x9b008000 + rm * 65536 + ra * 1024 + rn * 32 + rd", new=True,
+    proof="""
+      let (hrd, hrn, hrm, hra) = known.requires in
+      let h1 : ((bit_and known.args.rm 31) * 65536) % 2 ^ 32 ≡ known.args.rm * 65536 =
+        ap (λ x. (x * 65536) % 2 ^ 32) (bit_and_lt known.args.rm 5 hrm) ∙ mod32_id _ (omega only hrm) in
+      let h2 : ((bit_and known.args.ra 31) * 1024) % 2 ^ 32 ≡ known.args.ra * 1024 =
+        ap (λ x. (x * 1024) % 2 ^ 32) (bit_and_lt known.args.ra 5 hra) ∙ mod32_id _ (omega only hra) in
+      let s1 : bit_or 0x9b008000 (known.args.rm * 65536) ≡ 0x9b008000 + known.args.rm * 65536 =
+        bit_or_window_add 0x9b008000 known.args.rm 16 5 refl hrm in
+      let s2 : bit_or (0x9b008000 + known.args.rm * 65536) (known.args.ra * 1024) ≡ 0x9b008000 + known.args.rm * 65536 + known.args.ra * 1024 =
+        bit_or_window_add (0x9b008000 + known.args.rm * 65536) known.args.ra 10 5 omega hra in
+      let s3 : bit_or (0x9b008000 + known.args.rm * 65536 + known.args.ra * 1024) (known.args.rn * 32 + known.args.rd) ≡ 0x9b008000 + known.args.rm * 65536 + known.args.ra * 1024 + known.args.rn * 32 + known.args.rd =
+        bit_or_aligned (0x9b008000 + known.args.rm * 65536 + known.args.ra * 1024) (known.args.rn * 32 + known.args.rd) 10 omega (omega only (hrd, hrn)) ∙ omega in
+      ap (λ x. bit_or (bit_or (bit_or 0x9b008000 x) (((bit_and known.args.ra 31) * 1024) % 2 ^ 32)) known.rd_rn.result) h1
+      ∙ ap (λ y. bit_or (bit_or (bit_or 0x9b008000 (known.args.rm * 65536)) y) known.rd_rn.result) h2
+      ∙ ap (λ z. bit_or (bit_or (bit_or 0x9b008000 (known.args.rm * 65536)) (known.args.ra * 1024)) z) known.rd_rn.ensures.value
+      ∙ ap (λ t. bit_or (bit_or t (known.args.ra * 1024)) (known.args.rn * 32 + known.args.rd)) s1
+      ∙ ap (λ t. bit_or t (known.args.rn * 32 + known.args.rd)) s2
+      ∙ s3""")
 rrr("adds_reg", 0xAB000000, new=True)
 rrr("adc_reg", 0x9A000000, new=True)
 rrr("adcs_reg", 0xBA000000, new=True)

@@ -30,6 +30,7 @@ from Arm64Ops.FloatOperations use
     to_whole_toward_negative_f32, to_whole_toward_negative_f64,
     to_whole_toward_positive_f32, to_whole_toward_positive_f64,
     to_whole_toward_zero_f32, to_whole_toward_zero_f64
+from Arm64Ops.RemaindersOfFloats use rem_strict_f32, rem_strict_f64
 from Rattle.arm64_ops.specs use
     BinaryFloatCorrect, UnaryFloatCorrect, binary_float_words,
     handled_binary_float, handled_unary_float, unary_float_words
@@ -85,6 +86,8 @@ binary_float_correct (BinaryOp.Mul Mode.Strict) Format.Binary32 _ = mul_strict_f
 binary_float_correct (BinaryOp.Mul Mode.Strict) Format.Binary64 _ = mul_strict_f64
 binary_float_correct (BinaryOp.Div Mode.Strict) Format.Binary32 _ = div_strict_f32
 binary_float_correct (BinaryOp.Div Mode.Strict) Format.Binary64 _ = div_strict_f64
+binary_float_correct (BinaryOp.Rem Mode.Strict) Format.Binary32 _ = rem_strict_f32
+binary_float_correct (BinaryOp.Rem Mode.Strict) Format.Binary64 _ = rem_strict_f64
 binary_float_correct (BinaryOp.Min Mode.Strict) Format.Binary32 _ = min_strict_f32
 binary_float_correct (BinaryOp.Min Mode.Strict) Format.Binary64 _ = min_strict_f64
 binary_float_correct (BinaryOp.Max Mode.Strict) Format.Binary32 _ = max_strict_f32
@@ -131,7 +134,9 @@ binary_float_correct (BinaryOp.Minimum Mode.AnyNan) _ h = absurd (false≢true h
 binary_float_correct (BinaryOp.Maximum Mode.Wrapping) _ h = absurd (false≢true h)
 binary_float_correct (BinaryOp.Maximum Mode.Saturating) _ h = absurd (false≢true h)
 binary_float_correct (BinaryOp.Maximum Mode.AnyNan) _ h = absurd (false≢true h)
-binary_float_correct (BinaryOp.Rem _) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Rem Mode.Wrapping) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Rem Mode.Saturating) _ h = absurd (false≢true h)
+binary_float_correct (BinaryOp.Rem Mode.AnyNan) _ h = absurd (false≢true h)
 binary_float_correct BinaryOp.BitAnd _ h = absurd (false≢true h)
 binary_float_correct BinaryOp.BitOr _ h = absurd (false≢true h)
 binary_float_correct BinaryOp.BitXor _ h = absurd (false≢true h)
