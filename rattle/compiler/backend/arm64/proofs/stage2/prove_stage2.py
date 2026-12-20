@@ -565,7 +565,7 @@ def build_buf_source(out_rt: Path) -> None:
         ("cbnz", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Cbnz rt) }"),
         ("adr_label", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Adr rd) }"),
         ("resolve_labels", "        requires { specs.PatchesValid self.old }\n        ensures { specs.LabelsResolved self.old self.new }"),
-        ("load_imm", "        requires { rd < 31 }\n        ensures { specs.EmitsLoadImm self.old self.new rd val }"),
+        ("load_imm", "        requires { rd < 31 }\n        ensures { specs.EmitsLoadImm self.old self.new rd val }\n        ensures words { self.new.words ≡ self.old.words ++ specs.imm_words rd val }"),
         ("load_item_offset", "        requires { rd < 31 }\n        ensures { specs.EmitsLoadItemOffset self.old self.new rd target addend }"),
         ("load_item_addr", "        requires { rd < 31 }\n        ensures { specs.EmitsLoadItemAddr self.old self.new rd target addend }"),
         ("branch_to", "        ensures { specs.EmitsBranchTo self.old self.new target link }"),
@@ -943,8 +943,7 @@ def main() -> None:
         MIR_SRC = RATTLE_DIR / "compiler/mir/src"
         out_rt.write_text(ops_build.ops_source(ARM64_SRC, MIR_SRC), encoding="utf-8")
         (HERE / "ops/specs/Meaning.antt").write_text(ops_build.meaning_spec(MIR_SRC), encoding="utf-8")
-        (HERE / "ops/specs/Bridge.antt").write_text(ops_build.bridge_spec(), encoding="utf-8")
-        (HERE / "ops/proofs/Binary.antt").write_text(ops_build.binary_proof(), encoding="utf-8")
+        ops_build.write_arms(HERE / "ops/proofs")
         prove_crate(
             rattle, "arm64_ops", out_rt,
             HERE / "ops/specs", HERE / "ops/proofs",

@@ -6,16 +6,35 @@
 
 from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Arm64Stage2.Bits use bit_and_lt, bit_and_mask, bit_or_aligned, bit_or_shift_add
-from Rattle.arm64_encoders.specs.Words use w_ubfm64
+from Rattle.arm64_encoders.specs use cond_code, invert_code
+from Rattle.arm64_encoders.types use Cond
+from Rattle.arm64_encoders.specs.Words use w_ubfm64, w_sbfm64
 from native.Bits use bit_and-bit_or_distrib_left, bit_and-bit_or_distrib_right, bit_and-eq-zero, bit_and_comm, bit_or-eq-add, mul-two-pow-bit_and, two-pow-le-two-pow, two-pow-pos
 from native.Nat use mod-eq_of_lt, mod-lt, pow-add
 from RattleGenerated.Prelude use ThisTarget
 from std.Logic use inl, inr
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Bool use cond
 
 mod Words ⦃this_target : ThisTarget⦄ where
 
 -- Copied from `encoders/proofs/Lib.antt` when this file is written.
+cond_code_lt : (c : Cond) → cond_code c < 14
+cond_code_lt Cond.Eq = omega
+cond_code_lt Cond.Ne = omega
+cond_code_lt Cond.Hs = omega
+cond_code_lt Cond.Lo = omega
+cond_code_lt Cond.Mi = omega
+cond_code_lt Cond.Pl = omega
+cond_code_lt Cond.Vs = omega
+cond_code_lt Cond.Vc = omega
+cond_code_lt Cond.Hi = omega
+cond_code_lt Cond.Ls = omega
+cond_code_lt Cond.Ge = omega
+cond_code_lt Cond.Lt = omega
+cond_code_lt Cond.Gt = omega
+cond_code_lt Cond.Le = omega
+
 mod32_id : (x : ℕ) → x < 2 ^ 32 → x % 2 ^ 32 ≡ x
 mod32_id x hx = mod-eq_of_lt hx
 
@@ -111,7 +130,7 @@ pack_bfm op rr immr imms hop hrr hir his =
 
 mod _ where
   from Rattle.arm64_encoders.crate.needs use
-      ubfm64-returns-clause-word-goal, sbfm64-returns-clause-word-goal, mov_reg-returns-clause-word-goal, movz-returns-clause-word-goal, movk-returns-clause-word-goal, movn-returns-clause-word-goal, sub_reg-returns-clause-word-goal, orr_reg-returns-clause-word-goal, add_reg-returns-clause-word-goal, subs_reg-returns-clause-word-goal, mul-returns-clause-word-goal, adds_reg-returns-clause-word-goal, adc_reg-returns-clause-word-goal, adcs_reg-returns-clause-word-goal, sbc_reg-returns-clause-word-goal, sbcs_reg-returns-clause-word-goal, and_reg-returns-clause-word-goal, eor_reg-returns-clause-word-goal, lslv-returns-clause-word-goal, lsrv-returns-clause-word-goal, asrv-returns-clause-word-goal, rorv-returns-clause-word-goal, rorv32-returns-clause-word-goal, udiv-returns-clause-word-goal, sdiv-returns-clause-word-goal, umulh-returns-clause-word-goal, smulh-returns-clause-word-goal, rbit-returns-clause-word-goal, clz-returns-clause-word-goal, rev64-returns-clause-word-goal, rev32-returns-clause-word-goal, rev16-returns-clause-word-goal, mvn_reg-returns-clause-word-goal, lsr_imm-returns-clause-word-goal, cnt_8b-returns-clause-word-goal, addv_8b-returns-clause-word-goal, umov_b0-returns-clause-word-goal, lsl_imm-returns-clause-word-goal
+      ubfm64-returns-clause-word-goal, sbfm64-returns-clause-word-goal, mov_reg-returns-clause-word-goal, movz-returns-clause-word-goal, movk-returns-clause-word-goal, movn-returns-clause-word-goal, sub_reg-returns-clause-word-goal, orr_reg-returns-clause-word-goal, add_reg-returns-clause-word-goal, subs_reg-returns-clause-word-goal, mul-returns-clause-word-goal, adds_reg-returns-clause-word-goal, adc_reg-returns-clause-word-goal, adcs_reg-returns-clause-word-goal, sbc_reg-returns-clause-word-goal, sbcs_reg-returns-clause-word-goal, and_reg-returns-clause-word-goal, eor_reg-returns-clause-word-goal, lslv-returns-clause-word-goal, lsrv-returns-clause-word-goal, asrv-returns-clause-word-goal, rorv-returns-clause-word-goal, rorv32-returns-clause-word-goal, udiv-returns-clause-word-goal, sdiv-returns-clause-word-goal, umulh-returns-clause-word-goal, smulh-returns-clause-word-goal, rbit-returns-clause-word-goal, clz-returns-clause-word-goal, rev64-returns-clause-word-goal, rev32-returns-clause-word-goal, rev16-returns-clause-word-goal, mvn_reg-returns-clause-word-goal, lsr_imm-returns-clause-word-goal, cnt_8b-returns-clause-word-goal, addv_8b-returns-clause-word-goal, umov_b0-returns-clause-word-goal, lsl_imm-returns-clause-word-goal, subs_imm-returns-clause-word-goal, asr_imm-returns-clause-word-goal, csel-returns-clause-word-goal, cset-returns-clause-word-goal, fmov_from_gpr-returns-clause-word-goal
 
   pub ubfm64-returns-clause-word {𝓁} : ubfm64-returns-clause-word-goal {𝓁}
   ubfm64-returns-clause-word known =
@@ -370,5 +389,75 @@ mod _ where
               let h1 = way.wrapping_sub.ensures.exact (omega only hs) in
               let h2 = way.wrapping_sub-else-s-eq0.ensures.exact (omega only hs) in
               grind_qf only (way.value-is, way.ubfm64.ensures.word, hs, way.if-s-eq0.is, h1, h2)
+        ]
+
+  pub subs_imm-returns-clause-word {𝓁} : subs_imm-returns-clause-word-goal {𝓁}
+  subs_imm-returns-clause-word known =
+        let (hrd, hrn, himm) = known.requires in
+        ap (bit_or 0xf1000000) known.rd_rn_imm12.ensures.value
+        ∙ bit_or_aligned 0xf1000000 (known.args.imm * 1024 + known.args.rn * 32 + known.args.rd) 22 omega (omega only (hrd, hrn, himm))
+        ∙ omega
+
+  pub asr_imm-returns-clause-word {𝓁} : asr_imm-returns-clause-word-goal {𝓁}
+  asr_imm-returns-clause-word known =
+        known.sbfm64.ensures.word
+        ∙ ap (λ i. w_sbfm64 known.args.rd known.args.rn i 63) (bit_and_mask known.args.k 6)
+
+  pub csel-returns-clause-word {𝓁} : csel-returns-clause-word-goal {𝓁}
+  csel-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        let cc = cond_code known.args.c in
+        let hcc : cc < 16 = omega only (cond_code_lt known.args.c) in
+        let h1 : ((bit_and known.args.rm 31) * 65536) % 2 ^ 32 ≡ known.args.rm * 65536 =
+          ap (λ x. (x * 65536) % 2 ^ 32) (bit_and_lt known.args.rm 5 hrm) ∙ mod32_id _ (omega only hrm) in
+        let h2 : (known.code.result * 4096) % 2 ^ 32 ≡ cc * 4096 =
+          ap (λ x. (x * 4096) % 2 ^ 32) known.code.ensures.value ∙ mod32_id _ (omega only hcc) in
+        let s1 = bit_or_aligned 0x9a800000 (known.args.rm * 65536) 21 omega (omega only hrm) in
+        let s2 = bit_or_aligned (0x9a800000 + known.args.rm * 65536) (cc * 4096) 16 omega (omega only hcc) in
+        let s3 = bit_or_aligned (0x9a800000 + known.args.rm * 65536 + cc * 4096) (known.args.rn * 32 + known.args.rd) 12 omega (omega only (hrd, hrn)) in
+        ap (λ x. bit_or (bit_or (bit_or 0x9a800000 x) ((known.code.result * 4096) % 2 ^ 32)) known.rd_rn.result) h1
+        ∙ ap (λ y. bit_or (bit_or (bit_or 0x9a800000 (known.args.rm * 65536)) y) known.rd_rn.result) h2
+        ∙ ap (λ z. bit_or (bit_or (bit_or 0x9a800000 (known.args.rm * 65536)) (cc * 4096)) z) known.rd_rn.ensures.value
+        ∙ ap (λ t. bit_or (bit_or t (cc * 4096)) (known.args.rn * 32 + known.args.rd)) s1
+        ∙ ap (λ t. bit_or t (known.args.rn * 32 + known.args.rd)) s2
+        ∙ s3
+        ∙ omega
+
+  pub cset-returns-clause-word {𝓁} : cset-returns-clause-word-goal {𝓁}
+  cset-returns-clause-word known =
+        let hrd = known.requires in
+        let ic = invert_code (cond_code known.args.c) in
+        let hic : ic < 16 = omega only (cond_code_lt known.args.c) in
+        let hcode : known.code.result ≡ ic = known.code.ensures.value ∙ known.invert.ensures.value in
+        let h1 : (known.code.result * 4096) % 2 ^ 32 ≡ ic * 4096 =
+          ap (λ x. (x * 4096) % 2 ^ 32) hcode ∙ mod32_id _ (omega only hic) in
+        let h2 : bit_and known.args.rd 31 ≡ known.args.rd = bit_and_lt known.args.rd 5 hrd in
+        let s1 : bit_or 0x9a9f07e0 (ic * 4096) ≡ 0x9a9f07e0 + ic * 4096 =
+          bit_or_window_add 0x9a9f07e0 ic 12 4 refl hic in
+        let s2 : bit_or (0x9a9f07e0 + ic * 4096) known.args.rd ≡ 0x9a9f07e0 + ic * 4096 + known.args.rd =
+          bit_or_aligned (0x9a9f07e0 + ic * 4096) known.args.rd 5 omega hrd in
+        ap (λ x. bit_or (bit_or 0x9a9f07e0 x) (bit_and known.args.rd 31)) h1
+        ∙ ap (λ y. bit_or (bit_or 0x9a9f07e0 (ic * 4096)) y) h2
+        ∙ ap (λ t. bit_or t known.args.rd) s1
+        ∙ s2
+
+  pub fmov_from_gpr-returns-clause-word {𝓁} : fmov_from_gpr-returns-clause-word-goal {𝓁}
+  fmov_from_gpr-returns-clause-word known =
+        let (hfd, hrn) = known.requires in
+        elim known.if-is_double.branch [
+          | inl wt ↦
+              let hpack : bit_or 0x9e670000 wt.rd_rn.result ≡ 0x9e670000 + known.args.rn * 32 + known.args.fd =
+                ap (bit_or 0x9e670000) wt.rd_rn.ensures.value
+                ∙ bit_or_aligned 0x9e670000 (known.args.rn * 32 + known.args.fd) 10 omega (omega only (hfd, hrn))
+                ∙ omega in
+              subst (λ d. known.if-is_double.value ≡ cond d (0x9e670000 + known.args.rn * 32 + known.args.fd) (0x1e270000 + known.args.rn * 32 + known.args.fd))
+                (sym wt.if-is_double.is) (wt.value-is ∙ hpack)
+          | inr wf ↦
+              let hpack : bit_or 0x1e270000 wf.rd_rn-else-is_double.result ≡ 0x1e270000 + known.args.rn * 32 + known.args.fd =
+                ap (bit_or 0x1e270000) wf.rd_rn-else-is_double.ensures.value
+                ∙ bit_or_aligned 0x1e270000 (known.args.rn * 32 + known.args.fd) 10 omega (omega only (hfd, hrn))
+                ∙ omega in
+              subst (λ d. known.if-is_double.value ≡ cond d (0x9e670000 + known.args.rn * 32 + known.args.fd) (0x1e270000 + known.args.rn * 32 + known.args.fd))
+                (sym wf.if-is_double.is) (wf.value-is ∙ hpack)
         ]
 

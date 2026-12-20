@@ -1,0 +1,116 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What an emitter of `ops.rt` promises about its words, and how a buffer that only got words
+-- (no new branch) gives the list that `resolve_labels` leaves.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Arm64Stage2.Exec use word_at
+from Rattle.arm64_buf.specs use BufAppended, PatchesInBounds, ResolvedWindow
+from Rattle.arm64_buf.types use BranchPatch, CodeBuf
+from native.List use get_elem?, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, none-ne-some, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The emitter appended exactly `ws`, and nothing else of the buffer changed.
+abbrev pub EmitsWords : CodeBuf → CodeBuf → List ℕ → Type 0
+EmitsWords old new ws =
+    (new.words ≡ old.words ++ ws)
+    × (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+    × (new.labels ≡ old.labels)
+    × (new.patches ≡ old.patches)
+    × (new.fixups ≡ old.fixups)
+    × (new.short_branches ≡ old.short_branches)
+
+-- The words that were appended, and the list that `resolve_labels` leaves in their place, are
+-- `ws`: in the second, the branches have their offsets. That is what Stage 1's words are.
+abbrev pub EmitsWindow : CodeBuf → CodeBuf → List ℕ → Type 0
+EmitsWindow old new ws =
+    BufAppended old new (length ws)
+    × ((resolved : List ℕ) → ResolvedWindow new (length old.words) (length ws) resolved → resolved ≡ ws)
+
+app_nil : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+app_nil [] = refl
+app_nil (x ∷ xs) = ap (λ t. x ∷ t) (app_nil xs)
+
+get_app_left : {A : Type 0} (xs ys : List A) (i : ℕ) → i < length xs → get_elem? (xs ++ ys) i ≡ get_elem? xs i
+get_app_left [] _ _ h = absurd (omega only h)
+get_app_left (x ∷ xs) ys zero _ = refl
+get_app_left (x ∷ xs) ys (suc i) h = get_app_left xs ys i (omega only h)
+
+get_app_right : {A : Type 0} (xs ys : List A) (i : ℕ) → get_elem? (xs ++ ys) (length xs + i) ≡ get_elem? ys i
+get_app_right [] ys i = ap (get_elem? ys) omega
+get_app_right (x ∷ xs) ys i =
+    ap (get_elem? (x ∷ (xs ++ ys))) {x = suc (length xs) + i} {y = suc (length xs + i)} omega
+    ∙ get_app_right xs ys i
+
+len_app : {A : Type 0} (xs ys : List A) → length (xs ++ ys) ≡ length xs + length ys
+len_app [] _ = omega
+len_app (_ ∷ xs) ys = omega only (len_app xs ys)
+
+get_some_lt : {A : Type 0} (xs : List A) (i : ℕ) (v : A) → get_elem? xs i ≡ some v → i < length xs
+get_some_lt [] _ v h = absurd (none-ne-some v h)
+get_some_lt (_ ∷ _) zero _ _ = omega
+get_some_lt (_ ∷ xs) (suc i) v h = omega only (get_some_lt xs i v h)
+
+pub word_at_eq_get : (xs : List ℕ) (i : ℕ) → word_at xs i ≡ get_elem? xs i
+word_at_eq_get [] zero = refl
+word_at_eq_get [] (suc _) = refl
+word_at_eq_get (w ∷ _) zero = refl
+word_at_eq_get (_ ∷ xs) (suc i) = word_at_eq_get xs i
+
+pub list_eq_of_get : (xs ys : List ℕ) → length xs ≡ length ys
+    → ((i : ℕ) → i < length xs → get_elem? xs i ≡ get_elem? ys i) → xs ≡ ys
+list_eq_of_get [] [] _ _ = refl
+list_eq_of_get [] (_ ∷ _) h _ = absurd (omega only h)
+list_eq_of_get (_ ∷ _) [] h _ = absurd (omega only h)
+list_eq_of_get (x ∷ xs) (y ∷ ys) hlen hget =
+    let hx : x ≡ y = some_inj.0 (hget 0 omega) in
+    let hrest : xs ≡ ys = list_eq_of_get xs ys (omega only hlen) λ i hi. hget (suc i) (omega only hi) in
+    ap (λ a. a ∷ xs) hx ∙ ap (λ t. y ∷ t) hrest
+
+pub buf_app_of_words : (old new : CodeBuf) (added : List ℕ)
+    → EmitsWords old new added
+    → BufAppended old new (length added)
+buf_app_of_words old new added (hw, hfr, _, hlb, hpa, hfx, hsb) =
+    (ap length hw ∙ len_app old.words added,
+     λ k hk. ap (λ xs. get_elem? xs k) hw ∙ get_app_left old.words added k hk,
+     omega only (ap length hlb),
+     λ i _. ap (λ xs. get_elem? xs i) hlb,
+     omega only (ap length hpa),
+     λ j _. ap (λ xs. get_elem? xs j) hpa,
+     λ j p hge hget.
+       let hlt : j < length new.patches = get_some_lt new.patches j p hget in
+       absurd (omega only (hge, hlt, ap length hpa)),
+     hfr, hfx, hsb)
+
+-- With no new branch, the list that `resolve_labels` leaves is what was emitted.
+pub window_unpatched_eq : (old new : CodeBuf) (added resolved : List ℕ)
+    → PatchesInBounds old
+    → new.words ≡ old.words ++ added
+    → new.patches ≡ old.patches
+    → ResolvedWindow new (length old.words) (length added) resolved
+    → resolved ≡ added
+window_unpatched_eq old new added resolved hpib hw hpa (hrlen, hrget) =
+    list_eq_of_get resolved added hrlen λ i hi.
+      let hi' : i < length added = subst (λ n. i < n) hrlen hi in
+      let hno : (j : ℕ) (p : BranchPatch) (t : ℕ)
+          → get_elem? new.patches j ≡ some p → p.word_idx ≡ length old.words + i
+          → get_elem? new.labels p.label ≡ some (some t) → ⊥ =
+        λ j p _ hgp hwi _.
+          let hlt = hpib j p (subst (λ xs. get_elem? xs j ≡ some p) hpa hgp) in
+          omega only (hlt, hwi) in
+      sym (word_at_eq_get resolved i)
+      ∙ (hrget i hi').1 hno
+      ∙ ap (λ xs. get_elem? xs (length old.words + i)) hw
+      ∙ get_app_right old.words added i
+
+-- No branch: the emitted words, and `PatchesInBounds` of the buffer before, give the whole contract.
+pub emits_window : (old new : CodeBuf) (ws : List ℕ)
+    → PatchesInBounds old → EmitsWords old new ws → EmitsWindow old new ws
+emits_window old new ws hpib e =
+    (buf_app_of_words old new ws e,
+     λ resolved win. window_unpatched_eq old new ws resolved hpib e.0 e.4 win)
