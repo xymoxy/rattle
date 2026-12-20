@@ -24,11 +24,14 @@ from Rattle.arm64_emit.specs.RealTypes use
     Grows, ResOk, elem_step, field_step, view_in
 from Rattle.arm64_emit.types use CalleeKey, FnCtx, Home, Interner
 from Rattle.layout.specs.Errors use to_maybe
-from Rattle.layout.specs.Interpreting use Known, Owns, OwnsAll, shape_in, size_in
+from Rattle.layout.specs.Handles use value_of
+from Rattle.layout.specs.Interpreting use IsMethod, Known, Learns, Owns, OwnsAll, shape_in, size_in
 from Rattle.layout.specs.Internal.Lookups use handle_for, scalar_index, value_at
 from Rattle.layout.specs.Shape use offsets_in, tags_in
 from Rattle.layout.specs.Types.Shape use Shape
 from Rattle.layout.types use concrete-Concrete as Concrete, error-Error as Error, types-View as View
+from Rattle.mir.specs.Types.Rvalues.RvalueFunctionRef use FunctionRef
+from Rattle.mir.types use rvalue-FunctionRef as FRef
 from Rattle.mir.specs.Types.Rvalues.RvaluePlace use Place
 from Rattle.mir.types use rvalue-GenericArg as GenericArg, rvalue-Operand as Operand, rvalue-Projection as Projection, ty-Ty as Ty
 from RattleGenerated.Prelude use Err, Ok, Result
@@ -658,4 +661,215 @@ EmitsReadVariant old new ty base base_off res =
                             (after.registers.x 0 ≡ eval_read_variant new.types.old ty base base_off before)
                             × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before after))
             ]
+      ]
+
+-- ---- `resolve_callee` & `eval_function_pointer`
+
+abbrev pub FnRefWordOk : List Home → FunctionRef → Type 0
+FnRefWordOk _ (FRef.Function _ _) = Unit
+FnRefWordOk homes (FRef.Method warg _ _ _) = GenericArgWordOk homes warg
+FnRefWordOk homes (FRef.Indirect op) = WordOperandOk homes op
+FnRefWordOk homes (FRef.IndirectC op) = WordOperandOk homes op
+
+abbrev pub resolve_gargs_strict : List (Result Concrete Error) → List GenericArg → Option (List Concrete)
+resolve_gargs_strict _ [] = some []
+resolve_gargs_strict env (GenericArg.Known idx ∷ rest) =
+    elim (value_at env idx) [
+      | Err _ ↦ none
+      | Ok c ↦
+          elim (resolve_gargs_strict env rest) [
+            | none ↦ none
+            | some cs ↦ some (c ∷ cs)
+          ]
+    ]
+resolve_gargs_strict _ (GenericArg.FromTable _ ∷ _) = none
+resolve_gargs_strict _ (GenericArg.TablePart _ _ ∷ _) = none
+
+abbrev pub resolve_gargs_known : List (Result Concrete Error) → List GenericArg → Option (List Concrete)
+resolve_gargs_known _ [] = some []
+resolve_gargs_known env (GenericArg.Known idx ∷ rest) =
+    elim (value_at env idx) [
+      | Err _ ↦ none
+      | Ok c ↦
+          elim (resolve_gargs_known env rest) [
+            | none ↦ none
+            | some cs ↦ some (c ∷ cs)
+          ]
+    ]
+resolve_gargs_known env (GenericArg.FromTable _ ∷ rest) = resolve_gargs_known env rest
+resolve_gargs_known env (GenericArg.TablePart _ _ ∷ rest) = resolve_gargs_known env rest
+
+abbrev pub eval_indirect_desc : List Home → Cpu Registers → FunctionRef → ℕ
+eval_indirect_desc homes cpu (FRef.Method (GenericArg.FromTable op) _ midx _) =
+    read_le 8 cpu.bytes (trunc 64 (eval_word_op homes cpu op + midx * 16))
+eval_indirect_desc homes cpu (FRef.Method (GenericArg.TablePart op pidx) _ midx _) =
+    let tbl = read_le 8 cpu.bytes (trunc 64 (eval_word_op homes cpu op + (pidx * 16 + 8))) in
+    read_le 8 cpu.bytes (trunc 64 (tbl + midx * 16))
+eval_indirect_desc homes cpu (FRef.Indirect op) = eval_word_op homes cpu op
+eval_indirect_desc homes cpu (FRef.IndirectC op) = eval_word_op homes cpu op
+eval_indirect_desc _ _ _ = 0
+
+abbrev pub ResolveIndirectPre : (frame : ℕ) → List Home → FunctionRef → Rights → Cpu Registers → Type 0
+ResolveIndirectPre frame homes (FRef.Method (GenericArg.FromTable op) _ midx _) rights cpu =
+    let desc = read_le 8 cpu.bytes (trunc 64 (eval_word_op homes cpu op + midx * 16)) in
+    HasFrame frame cpu.registers
+    × LoadWordPre frame homes op rights cpu
+    × (all_read rights (trunc 64 (eval_word_op homes cpu op + midx * 16)) 8 ≡ true)
+    × (all_read rights (trunc 64 (desc + (2 ^ 64 - 8))) 8 ≡ true)
+ResolveIndirectPre frame homes (FRef.Method (GenericArg.TablePart op pidx) _ midx _) rights cpu =
+    let tbl = read_le 8 cpu.bytes (trunc 64 (eval_word_op homes cpu op + (pidx * 16 + 8))) in
+    let desc = read_le 8 cpu.bytes (trunc 64 (tbl + midx * 16)) in
+    HasFrame frame cpu.registers
+    × LoadWordPre frame homes op rights cpu
+    × (all_read rights (trunc 64 (eval_word_op homes cpu op + (pidx * 16 + 8))) 8 ≡ true)
+    × (all_read rights (trunc 64 (tbl + midx * 16)) 8 ≡ true)
+    × (all_read rights (trunc 64 (desc + (2 ^ 64 - 8))) 8 ≡ true)
+ResolveIndirectPre frame homes (FRef.Indirect op) rights cpu =
+    let desc = eval_word_op homes cpu op in
+    LoadWordPre frame homes op rights cpu
+    × (all_read rights (trunc 64 (desc + (2 ^ 64 - 8))) 8 ≡ true)
+ResolveIndirectPre frame homes (FRef.IndirectC op) rights cpu = LoadWordPre frame homes op rights cpu
+ResolveIndirectPre _ _ _ _ _ = Unit
+
+abbrev pub eval_indirect_code : List Home → Cpu Registers → FunctionRef → ℕ
+eval_indirect_code homes cpu (FRef.Method (GenericArg.FromTable op) tid midx ex) =
+    read_le 8 cpu.bytes (trunc 64 (eval_indirect_desc homes cpu (FRef.Method (GenericArg.FromTable op) tid midx ex) + (2 ^ 64 - 8)))
+eval_indirect_code homes cpu (FRef.Method (GenericArg.TablePart op pidx) tid midx ex) =
+    read_le 8 cpu.bytes (trunc 64 (eval_indirect_desc homes cpu (FRef.Method (GenericArg.TablePart op pidx) tid midx ex) + (2 ^ 64 - 8)))
+eval_indirect_code homes cpu (FRef.Indirect op) =
+    read_le 8 cpu.bytes (trunc 64 (eval_word_op homes cpu op + (2 ^ 64 - 8)))
+eval_indirect_code homes cpu (FRef.IndirectC op) = eval_word_op homes cpu op
+eval_indirect_code _ _ _ = 0
+
+abbrev pub EmitsIndirectCallee : FnCtx → FnCtx → FunctionRef → Result (Option ItemKey) (List ℕ) → Type 0
+EmitsIndirectCallee old new fref res =
+    (res ≡ Ok none)
+    × (new.types ≡ old.types)
+    × (new.interner ≡ old.interner)
+    × (added : List ℕ)
+    × (new.b.words ≡ old.b.words ++ added)
+    × (new.b.frame ≡ old.b.frame)
+    × (new.b.after_label ≡ old.b.after_label)
+    × (new.b.labels ≡ old.b.labels)
+    × (new.b.patches ≡ old.b.patches)
+    × (new.b.fixups ≡ old.b.fixups)
+    × (new.b.short_branches ≡ old.b.short_branches)
+    × Execs added (ResolveIndirectPre old.b.frame old.homes fref)
+        (λ before after.
+          (after.registers.x 16 ≡ eval_indirect_code old.homes before fref)
+          × Frame (λ i. eqb i 16 || eqb i 15) false false false before after)
+
+abbrev pub EmitsResolveCallee : FnCtx → FnCtx → FunctionRef → Result (Option ItemKey) (List ℕ) → Type 0
+EmitsResolveCallee old new fref res =
+    (new.homes ≡ old.homes)
+    × (new.env ≡ old.env)
+    × (new.foreign_adapters ≡ old.foreign_adapters)
+    × Grows old.types.old new.types.old
+    × InternerGrows old.interner.old new.interner.old
+    × elim fref [
+        | FRef.Function id gargs ↦
+            (new.types ≡ old.types)
+            × (new.b ≡ old.b)
+            × (((fid : ℕ) × (res ≡ Ok (some (record { kind = 8; id = fid; extra = 0 }))) × ForeignAt new.interner.old fid id)
+               ⊎ elim (resolve_gargs_strict old.env gargs) [
+                   | none ↦ (e : List ℕ) × (res ≡ Err e)
+                   | some cargs ↦
+                       (cid : ℕ)
+                       × (res ≡ Ok (some (record { kind = 1; id = cid; extra = 0 })))
+                       × CalleeAt new.interner.old cid id cargs
+                 ])
+        | FRef.Method (GenericArg.Known widx) trait_id midx extra_args ↦
+            elim (value_at old.env widx) [
+              | Err _ ↦ (e : List ℕ) × (res ≡ Err e)
+              | Ok w ↦
+                  elim res [
+                    | Err _ ↦ Unit
+                    | Ok opt ↦
+                        (cid : ℕ) × (fn_id : ℕ) × (fn_args eargs : List Concrete)
+                        × (resolve_gargs_known old.env extra_args ≡ some eargs)
+                        × (opt ≡ some (record { kind = 1; id = cid; extra = 0 }))
+                        × (new.b ≡ old.b)
+                        × Learns old.types.old new.types.old (λ m. IsMethod m (value_of m w) trait_id midx (Ok (fn_id, fn_args)))
+                        × CalleeAt new.interner.old cid fn_id (fn_args ++ eargs)
+                  ]
+            ]
+        | FRef.Method (GenericArg.FromTable op) tid midx ex ↦
+            EmitsIndirectCallee old new (FRef.Method (GenericArg.FromTable op) tid midx ex) res
+        | FRef.Method (GenericArg.TablePart op pidx) tid midx ex ↦
+            EmitsIndirectCallee old new (FRef.Method (GenericArg.TablePart op pidx) tid midx ex) res
+        | FRef.Indirect op ↦ EmitsIndirectCallee old new (FRef.Indirect op) res
+        | FRef.IndirectC op ↦ EmitsIndirectCallee old new (FRef.IndirectC op) res
+      ]
+
+abbrev pub EvalFnPtrIndirectPre : (frame : ℕ) → List Home → FunctionRef → Rights → Cpu Registers → Type 0
+EvalFnPtrIndirectPre frame homes (FRef.Method (GenericArg.FromTable op) _ midx _) rights cpu =
+    HasFrame frame cpu.registers
+    × LoadWordPre frame homes op rights cpu
+    × (all_read rights (trunc 64 (eval_word_op homes cpu op + midx * 16)) 8 ≡ true)
+EvalFnPtrIndirectPre frame homes (FRef.Method (GenericArg.TablePart op pidx) _ midx _) rights cpu =
+    let tbl = read_le 8 cpu.bytes (trunc 64 (eval_word_op homes cpu op + (pidx * 16 + 8))) in
+    HasFrame frame cpu.registers
+    × LoadWordPre frame homes op rights cpu
+    × (all_read rights (trunc 64 (eval_word_op homes cpu op + (pidx * 16 + 8))) 8 ≡ true)
+    × (all_read rights (trunc 64 (tbl + midx * 16)) 8 ≡ true)
+EvalFnPtrIndirectPre frame homes (FRef.Indirect op) rights cpu = LoadWordPre frame homes op rights cpu
+EvalFnPtrIndirectPre frame homes (FRef.IndirectC op) rights cpu = LoadWordPre frame homes op rights cpu
+EvalFnPtrIndirectPre _ _ _ _ _ = Unit
+
+abbrev pub EmitsIndirectFnPtr : FnCtx → FnCtx → FunctionRef → Result Unit (List ℕ) → Type 0
+EmitsIndirectFnPtr old new fref res =
+    (res ≡ Ok tt)
+    × (new.types ≡ old.types)
+    × (new.interner ≡ old.interner)
+    × (added : List ℕ)
+    × (new.b.words ≡ old.b.words ++ added)
+    × (new.b.frame ≡ old.b.frame)
+    × (new.b.after_label ≡ old.b.after_label)
+    × (new.b.labels ≡ old.b.labels)
+    × (new.b.patches ≡ old.b.patches)
+    × (new.b.fixups ≡ old.b.fixups)
+    × (new.b.short_branches ≡ old.b.short_branches)
+    × Execs added (EvalFnPtrIndirectPre old.b.frame old.homes fref)
+        (λ before after.
+          (after.registers.x 0 ≡ eval_indirect_desc old.homes before fref)
+          × Frame (λ i. eqb i 0 || eqb i 15) false false false before after)
+
+abbrev pub EmitsEvalFnPtr : FnCtx → FnCtx → FunctionRef → Result Unit (List ℕ) → Type 0
+EmitsEvalFnPtr old new fref res =
+    (new.homes ≡ old.homes)
+    × (new.env ≡ old.env)
+    × (new.foreign_adapters ≡ old.foreign_adapters)
+    × Grows old.types.old new.types.old
+    × InternerGrows old.interner.old new.interner.old
+    × elim fref [
+        | FRef.Function id gargs ↦
+            (new.types ≡ old.types)
+            × elim (resolve_gargs_known old.env gargs) [
+                | none ↦ (e : List ℕ) × (res ≡ Err e)
+                | some cargs ↦
+                    (res ≡ Ok tt)
+                    × (cid : ℕ)
+                    × CalleeAt new.interner.old cid id cargs
+                    × EmitsLoadItemAddr old.b new.b 0 (record { kind = 2; id = cid; extra = 0 }) 8
+              ]
+        | FRef.Method (GenericArg.Known widx) trait_id midx extra_args ↦
+            elim (value_at old.env widx) [
+              | Err _ ↦ (e : List ℕ) × (res ≡ Err e)
+              | Ok w ↦
+                  elim res [
+                    | Err _ ↦ Unit
+                    | Ok _ ↦
+                        (cid : ℕ) × (fn_id : ℕ) × (fn_args eargs : List Concrete)
+                        × (resolve_gargs_known old.env extra_args ≡ some eargs)
+                        × Learns old.types.old new.types.old (λ m. IsMethod m (value_of m w) trait_id midx (Ok (fn_id, fn_args)))
+                        × CalleeAt new.interner.old cid fn_id (fn_args ++ eargs)
+                        × EmitsLoadItemAddr old.b new.b 0 (record { kind = 2; id = cid; extra = 0 }) 8
+                  ]
+            ]
+        | FRef.Method (GenericArg.FromTable op) tid midx ex ↦
+            EmitsIndirectFnPtr old new (FRef.Method (GenericArg.FromTable op) tid midx ex) res
+        | FRef.Method (GenericArg.TablePart op pidx) tid midx ex ↦
+            EmitsIndirectFnPtr old new (FRef.Method (GenericArg.TablePart op pidx) tid midx ex) res
+        | FRef.Indirect op ↦ EmitsIndirectFnPtr old new (FRef.Indirect op) res
+        | FRef.IndirectC op ↦ EmitsIndirectFnPtr old new (FRef.IndirectC op) res
       ]

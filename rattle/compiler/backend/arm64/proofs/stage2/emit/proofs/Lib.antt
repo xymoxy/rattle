@@ -20,7 +20,7 @@ from Rattle.core.specs.Traits.Clone use IsEquality
 from Rattle.arm64_emit.contracts use CalleeKey-impl-Clone-members, CalleeKey-impl-PartialEq-members
 from Rattle.std.specs.Lemmas.Hashed use Finds, search
 from Rattle.core.specs.Lemmas.Traits.Hash use default_hasher
-from Rattle.arm64_emit.types use CalleeKey
+from Rattle.arm64_emit.types use CalleeKey, Interner
 from Rattle.arm64_emit.specs use callee_key, AgreesTables, InternerGrows, TableAt, EntriesIn
 from Rattle.arm64_buf.types use BranchPatch, CodeBuf
 from Rattle.arm64_emit.specs use
@@ -40,18 +40,18 @@ from RattleLemmas.Results use IfOk
 from RattleLemmas.Options use IfSome
 from RattleUsable.Conditions use Each
 from Rattle.layout.specs.Shape use at_field, second_of_pair, types_in
-from Rattle.layout.specs.Internal.Lookups use handle_for, scalar_index
+from Rattle.layout.specs.Internal.Lookups use handle_for, scalar_index, value_at
 from Rattle.layout.types use
     concrete-Concrete as Concrete, error-Error as Error, layout-Layout as Layout, types-View as View
 from Rattle.mir.specs.Types.Rvalues.RvaluePlace use Place
 from Rattle.mir.types use rvalue-Operand as Operand, rvalue-Projection as Projection, ty-Ty as Ty
 from RattleArm64.Decode use decode
 from RattleArm64.Step use Registers, all_read, all_write, read_sp, read_xzr, sp_aligned
-from RattleArm64.Syntax use AddrMode, Instr, decode_atomic_size, load_store, store_m
+from RattleArm64.Syntax use AddrMode, Instr, decode_atomic_size, load_store, load_u, store_m, unscaled_off
 from RattleArm64.Words use from_signed, read_le, trunc, write_le
 from RattleFunction.Processor use Cpu, Rights
 from RattleGenerated.Prelude use Err, Ok, Result, ThisTarget, ⊤
-from RattleIntegers.Integer use difference, modulo, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Integer use difference, modulo, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
 from RattleOwnership.References use RefValue
 from native.Bits use two-pow-pos
 from native.Bool use eqb, ltb, ltb-eq-true_iff
@@ -65,7 +65,7 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 from Arm64Stage2.LoopLemmas use exec_b_step, exec_bcond_step, exec_cmp_reg_step, exec_sub_at
 from Arm64Stage2.StepLemmas use exec_mov_reg
-from Rattle.arm64_buf.specs use LabelBound, patch_instr
+from Rattle.arm64_buf.specs use EmitsLoadItemAddr, LabelBound, patch_instr
 from Rattle.arm64_buf.types use BranchKind
 from Rattle.arm64_encoders.types use Cond
 from Rattle.arm64_emit.specs use
@@ -89,6 +89,23 @@ from Rattle.arm64_emit.crate.needs use
     impl-FnCtx-a-b-emit_read_variant-returns-goal,
     impl-FnCtx-a-b-emit_read_variant-returns-then-is_identity-goal,
     impl-FnCtx-a-b-emit_read_variant-returns-then-tag_sz-eq0-goal
+
+from Arm64Stage2.StepLemmas use exec_ldur
+from Rattle.arm64_emit.specs use
+    CalleeAt, KeepsInterner, EmitsEvalFnPtr, EmitsIndirectCallee, EmitsIndirectFnPtr, EmitsResolveCallee,
+    EvalFnPtrIndirectPre, ForeignAt, ResolveIndirectPre, eval_indirect_code, eval_indirect_desc,
+    resolve_gargs_known, resolve_gargs_strict
+from Rattle.layout.specs.Handles use value_of
+from Rattle.layout.specs.Interpreting use IsMethod, Learns
+from Rattle.mir.specs.Types.Rvalues.RvalueFunctionRef use FunctionRef
+from Rattle.mir.types use rvalue-FunctionRef as FRef, rvalue-GenericArg as GenericArg
+from Rattle.arm64_emit.crate.needs use
+    impl-FnCtx-a-b-eval_function_pointer-loop-ea-preserved-goal,
+    impl-FnCtx-a-b-eval_function_pointer-loop-ga-preserved-goal,
+    impl-FnCtx-a-b-eval_function_pointer-returns-goal,
+    impl-FnCtx-a-b-resolve_callee-loop-ea-preserved-goal,
+    impl-FnCtx-a-b-resolve_callee-loop-ga-preserved-goal,
+    impl-FnCtx-a-b-resolve_callee-returns-goal
 
 mod proofs ⦃this_target : ThisTarget⦄ where
 
@@ -3566,3 +3583,794 @@ mod _ where
        ap (λ s. s.interner) known.end-self,
        ap (λ s. s.foreign_adapters) known.end-self,
        subst (λ k. rv_goal_body k s0.b s1.b known.args.ty known.args.base known.args.base_off) (sym ht_eq) body)
+
+-- ---- `resolve_callee` & `eval_function_pointer` helpers & proofs
+
+snoc_cons : {A : Type 0} (xs ys : List A) (x : A) → (xs ++ [ x ]) ++ ys ≡ xs ++ (x ∷ ys)
+snoc_cons xs ys x = app_assoc xs [ x ] ys
+
+result_ok_of_map_err {𝓁} : {A E F : Type 0} {D : Type 𝓁} {P : E → F → Type 𝓁} {r : Result A E} {res : Result A F} {v : A}
+    → res ≡ Ok v
+    → elim r [ | Ok x ↦ (res ≡ Ok x) × D | Err e ↦ (m : F) × (res ≡ Err m) × P e m ]
+    → r ≡ Ok v
+result_ok_of_map_err {r = Ok x} hres (hok, _) = ap Ok (grind only (sym hok ∙ hres))
+result_ok_of_map_err {r = Err _} hres (_, herr, _) = absurd (grind only (sym herr ∙ hres))
+
+fr_keeps_has_frame : {mx : ℕ → Bool} {mn : Bool} {frame : ℕ} {a b : Cpu Registers}
+    → mx 29 ≡ false → Frame mx false mn false a b → HasFrame frame a.registers → HasFrame frame b.registers
+fr_keeps_has_frame {frame = frame} h29 fr hfr hpos =
+    let (hsp, hal) = hfr hpos in
+    let hs = fr.other_sp refl in
+    let hx = fr.other_x 29 h29 in
+    (ap (trunc 64) hs ∙ hsp ∙ ap (λ x. trunc 64 (trunc 64 x + (2 ^ 64 - frame))) (sym hx),
+     ap (λ s. s % 16) hs ∙ hal)
+
+load_at_step_exec : (old_b mid_b : CodeBuf) {off : ℤ} {rt rbase : ℕ} (k : ℕ)
+    → rt < 31 → rbase < 31 → (rbase ≡ 29 → ⊥) → (rt ≡ 29 → ⊥)
+    → off ≡ Rattle.core.specs.Numbers.Int.wrapped 64 (pos k) → k < 2 ^ 63
+    → LastNotStore old_b → EmitsLoadAt old_b mid_b Width.B64 rt rbase off
+    → (added : List ℕ) × (mid_b.words ≡ old_b.words ++ added)
+      × (mid_b.frame ≡ old_b.frame) × (mid_b.after_label ≡ old_b.after_label)
+      × (mid_b.labels ≡ old_b.labels) × (mid_b.patches ≡ old_b.patches)
+      × (mid_b.fixups ≡ old_b.fixups) × (mid_b.short_branches ≡ old_b.short_branches)
+      × LastNotStore mid_b
+      × Execs added
+          (λ rights cpu. HasFrame old_b.frame cpu.registers × (all_read rights (trunc 64 (cpu.registers.x rbase + k)) 8 ≡ true))
+          (λ before after.
+            (after.registers.x rt ≡ read_le 8 before.bytes (trunc 64 (before.registers.x rbase + k)))
+            × Frame (λ i. eqb i rt || eqb i 15) false false false before after)
+load_at_step_exec old_b mid_b {off} {rt} {rbase} k hrt hrb hrb29 hrt29 hoff hk hlns em =
+    let (added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns', run) = load_at_unforwarded old_b mid_b {w = Width.B64} hlns em in
+    let heff : (r : Registers) → eff_addr r rbase off ≡ trunc 64 (r.x rbase + k) =
+      λ r. grind only (hoff, hk, hrb, hrb29) in
+    let hsp : (r : Registers) → sp_aligned r rbase ≡ true = λ r. grind only hrb in
+    let run' = exec_conseq added
+      (λ rights cpu (hfr_c, hrd_c).
+        (hfr_c, hsp cpu.registers, subst (λ a. all_read rights a 8 ≡ true) (sym (heff cpu.registers)) hrd_c))
+      (λ before after (hv, fr). (hv ∙ ap (read_le 8 before.bytes) (heff before.registers), fr))
+      run in
+    (added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns', run')
+
+wrap_mul16 : (m : ℕ) → m < 2 ^ 32 → Rattle.core.specs.Numbers.Int.wrapped 64 (pos m *ℤ pos 16) ≡ Rattle.core.specs.Numbers.Int.wrapped 64 (pos (m * 16))
+wrap_mul16 m hm = grind only hm
+
+wrap_part_off : (p : ℕ) → p < 2 ^ 32
+    → Rattle.core.specs.Numbers.Int.wrapped 64 (Rattle.core.specs.Numbers.Int.wrapped 64 (pos p *ℤ pos 16) +ℤ pos 8)
+      ≡ Rattle.core.specs.Numbers.Int.wrapped 64 (pos (p * 16 + 8))
+wrap_part_off p hp = grind only hp
+
+read_sp_x16_m8 : (r : Registers) → trunc 64 (read_sp r 16 + (2 ^ 64 - 8)) ≡ trunc 64 (r.x 16 + (2 ^ 64 - 8))
+read_sp_x16_m8 r = omega
+
+rc_indirect_from_table : (old new : FnCtx) (op : Operand) (tid midx : ℕ) (ex : List GenericArg)
+    (b1 : FnCtx) (bc1 bc2 : CodeBuf) (off : ℤ) (w_ldur : ℕ)
+    → midx < 2 ^ 32
+    → off ≡ Rattle.core.specs.Numbers.Int.wrapped 64 (pos midx *ℤ pos 16)
+    → EmitsLoadWord old b1 op 16 → KeepsInterner old b1
+    → EmitsLoadAt b1.b bc1 Width.B64 16 16 off
+    → bc2.words ≡ bc1.words ++ [ w_ldur ] → bc2.frame ≡ bc1.frame → bc2.after_label ≡ bc1.after_label
+    → bc2.labels ≡ bc1.labels → bc2.patches ≡ bc1.patches → bc2.fixups ≡ bc1.fixups → bc2.short_branches ≡ bc1.short_branches
+    → decode w_ldur ≡ some (load_store (decode_atomic_size 3) load_u (unscaled_off (from_signed 64 (negsuc 7))) 16 16)
+    → new.homes ≡ b1.homes → new.types ≡ b1.types → new.env ≡ b1.env → new.interner ≡ b1.interner
+    → new.foreign_adapters ≡ b1.foreign_adapters → new.b ≡ bc2
+    → EmitsIndirectCallee old new (FRef.Method (GenericArg.FromTable op) tid midx ex) (Ok none)
+rc_indirect_from_table old new op tid midx ex b1 bc1 bc2 off w_ldur hmidx hoff
+    (hh, ht, he, ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, hlns1, run1) (hit1, hfa1) em2
+    hw3 hfr3 hal3 hlb3 hpa3 hfx3 hsb3 hdec3 nh nt nev nit nfa nb =
+    let (ws2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, _, run2) =
+      load_at_step_exec b1.b bc1 (midx * 16) omega omega (λ e. omega only e) (λ e. omega only e)
+        (hoff ∙ wrap_mul16 midx hmidx) (omega only hmidx) hlns1 em2 in
+    let hsimm : from_signed 64 (negsuc 7) ≡ 2 ^ 64 - 8 = grind_qf in
+    let run3_raw = exec_ldur w_ldur 3 16 16 (2 ^ 64 - 8) omega omega omega (hdec3 ∙ ap (λ s. some (load_store (decode_atomic_size 3) load_u (unscaled_off s) 16 16)) hsimm) in
+    let run3 : Execs [ w_ldur ] (λ r c. all_read r (trunc 64 (c.registers.x 16 + (2 ^ 64 - 8))) 8 ≡ true)
+        (λ before after. (after.registers.x 16 ≡ read_le 8 before.bytes (trunc 64 (before.registers.x 16 + (2 ^ 64 - 8)))) × Frame (λ i. eqb i 16 || eqb i 15) false false false before after) =
+      exec_conseq [ w_ldur ] (λ r c h. (refl, subst (λ a. all_read r a 8 ≡ true) (sym (read_sp_x16_m8 c.registers)) h)) (λ before after (hv, fr). (hv ∙ ap (read_le 8 before.bytes) (read_sp_x16_m8 before.registers), frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr)) run3_raw in
+    let run12 = exec_seq ws1 ws2
+      (exec_conseq ws1 (λ _ _ p. p.1) (λ _ _ q. q) run1)
+      (λ r before mid (hfr_p, _, hrd1, _) (hv1, fr1).
+        (subst (λ f. HasFrame f mid.registers) (sym hfr1) (fr_keeps_has_frame refl fr1 hfr_p),
+         subst (λ x. all_read r (trunc 64 (x + midx * 16)) 8 ≡ true) (sym hv1) hrd1))
+      run2 in
+    let run123 = exec_conseq ((ws1 ++ ws2) ++ [ w_ldur ])
+      (λ _ _ p. p)
+      (λ before after (mid2, (mid1, (hv1, fr1), (hv2, fr2)), (hv3, fr3)).
+        let hdesc : mid2.registers.x 16 ≡ eval_indirect_desc old.homes before (FRef.Method (GenericArg.FromTable op) tid midx ex) =
+          hv2 ∙ ap (λ x. read_le 8 mid1.bytes (trunc 64 (x + midx * 16))) hv1
+          ∙ ap (λ m. read_le 8 m (trunc 64 (eval_word_op old.homes before op + midx * 16))) (fr1.other_mem refl) in
+        let hcode : after.registers.x 16 ≡ eval_indirect_code old.homes before (FRef.Method (GenericArg.FromTable op) tid midx ex) =
+          hv3 ∙ ap (λ x. read_le 8 mid2.bytes (trunc 64 (x + (2 ^ 64 - 8)))) hdesc
+          ∙ ap (λ m. read_le 8 m (trunc 64 (eval_indirect_desc old.homes before (FRef.Method (GenericArg.FromTable op) tid midx ex) + (2 ^ 64 - 8)))) (fr2.other_mem refl ∙ fr1.other_mem refl) in
+        (hcode, frame_trans (frame_trans fr1 fr2) fr3))
+      (exec_seq (ws1 ++ ws2) [ w_ldur ] run12
+        (λ r before mid2 (_, _, _, hrd2) (mid1, (hv1, fr1), (hv2, fr2)).
+          let hdesc : mid2.registers.x 16 ≡ eval_indirect_desc old.homes before (FRef.Method (GenericArg.FromTable op) tid midx ex) =
+            hv2 ∙ ap (λ x. read_le 8 mid1.bytes (trunc 64 (x + midx * 16))) hv1
+            ∙ ap (λ m. read_le 8 m (trunc 64 (eval_word_op old.homes before op + midx * 16))) (fr1.other_mem refl) in
+          subst (λ x. all_read r (trunc 64 (x + (2 ^ 64 - 8))) 8 ≡ true) (sym hdesc) hrd2)
+        run3) in
+    (refl, nt ∙ ht, nit ∙ hit1, (ws1 ++ ws2) ++ [ w_ldur ],
+     ap (λ b. b.words) nb ∙ hw3 ∙ ap (λ xs. xs ++ [ w_ldur ]) (hw2 ∙ ap (λ ys. ys ++ ws2) hw1 ∙ app_assoc old.b.words ws1 ws2) ∙ app_assoc old.b.words (ws1 ++ ws2) [ w_ldur ],
+     ap (λ b. b.frame) nb ∙ hfr3 ∙ hfr2 ∙ hfr1,
+     ap (λ b. b.after_label) nb ∙ hal3 ∙ hal2 ∙ hal1,
+     ap (λ b. b.labels) nb ∙ hlb3 ∙ hlb2 ∙ hlb1,
+     ap (λ b. b.patches) nb ∙ hpa3 ∙ hpa2 ∙ hpa1,
+     ap (λ b. b.fixups) nb ∙ hfx3 ∙ hfx2 ∙ hfx1,
+     ap (λ b. b.short_branches) nb ∙ hsb3 ∙ hsb2 ∙ hsb1,
+     run123)
+
+mod _ where
+  pub impl-FnCtx-a-b-resolve_callee-loop-ga-preserved {𝓁} : impl-FnCtx-a-b-resolve_callee-loop-ga-preserved-goal {𝓁}
+  impl-FnCtx-a-b-resolve_callee-loop-ga-preserved known =
+      let s0 = known.args.self.old in
+      let hstep : known.loop-ga.ga-iterator ≡ GenericArg.Known known.in-Known.field-0 ∷ known.borrow-next.new =
+        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-ga.ga-iterator r known.borrow-next.new)
+          (known.in-Some.is ∙ ap some known.in-Known.is) known.next.ensures.value.lower in
+      let hc : value_at s0.env known.in-Known.field-0 ≡ Ok known.in_ok-c.field-0 =
+        sym known.lookup.ensures.value ∙ result_ok_of_map_err known.in_ok-c.is known.map_err-c.ensures.value in
+      let hpush : known.borrow-push.new ≡ known.loop-ga.concrete_args ++ [ known.in_ok-c.field-0 ] = known.push.ensures.value in
+      elim (resolve_gargs_strict s0.env known.borrow-next.new) as (λ o.
+          elim o [ | none ↦ none | some rest ↦ some (known.borrow-push.new ++ rest) ]
+          ≡ elim (elim (value_at s0.env known.in-Known.field-0) as (λ _. Option (List Concrete)) [ | Err _ ↦ none | Ok c ↦ elim o [ | none ↦ none | some cs ↦ some (c ∷ cs) ] ]) [ | none ↦ none | some rest ↦ some (known.loop-ga.concrete_args ++ rest) ]) [
+        | none ↦ sym (ap (λ oe. elim (elim oe as (λ _. Option (List Concrete)) [ | Err _ ↦ none | Ok _ ↦ none ]) [ | none ↦ none | some rest ↦ some (known.loop-ga.concrete_args ++ rest) ]) hc)
+        | some rest ↦
+            ap (λ xs. some (xs ++ rest)) hpush
+            ∙ ap some (snoc_cons known.loop-ga.concrete_args rest known.in_ok-c.field-0)
+            ∙ sym (ap (λ oe. elim (elim oe as (λ _. Option (List Concrete)) [ | Err _ ↦ none | Ok c ↦ some (c ∷ rest) ]) [ | none ↦ none | some r ↦ some (known.loop-ga.concrete_args ++ r) ]) hc)
+      ]
+      ∙ ap (λ xs. elim (resolve_gargs_strict s0.env xs) [ | none ↦ none | some rest ↦ some (known.loop-ga.concrete_args ++ rest) ]) (sym hstep)
+      ∙ known.loop-ga.invariant
+
+  pub impl-FnCtx-a-b-resolve_callee-loop-ea-preserved {𝓁} : impl-FnCtx-a-b-resolve_callee-loop-ea-preserved-goal {𝓁}
+  impl-FnCtx-a-b-resolve_callee-loop-ea-preserved known =
+      let s0 = known.args.self.old in
+      let hstep : known.loop-ea.ea-iterator ≡ known.in-Some-next.field-0 ∷ known.borrow-next-in-Known.new =
+        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-ea.ea-iterator r known.borrow-next-in-Known.new)
+          known.in-Some-next.is known.next-in-Known.ensures.value.lower in
+      elim known.after-match-ea.branch [
+        | inl wk ↦
+            let hc : value_at s0.env wk.in-Known-ea.field-0 ≡ Ok wk.in_ok-c-2.field-0 =
+              sym wk.lookup-in-Known-2.ensures.value ∙ result_ok_of_map_err wk.in_ok-c-2.is wk.map_err-c-in-Known.ensures.value in
+            let hpush : wk.borrow-push-in-Known.new ≡ known.loop-ea.fn_args ++ [ wk.in_ok-c-2.field-0 ] = wk.push-in-Known.ensures.value in
+            let hstep' : known.loop-ea.ea-iterator ≡ GenericArg.Known wk.in-Known-ea.field-0 ∷ known.borrow-next-in-Known.new =
+              hstep ∙ ap (λ a. a ∷ known.borrow-next-in-Known.new) wk.in-Known-ea.is in
+            ap (λ xs. elim (resolve_gargs_known s0.env known.borrow-next-in-Known.new) [ | none ↦ none | some rest ↦ some (xs ++ rest) ]) wk.fn_args-is
+            ∙ elim (resolve_gargs_known s0.env known.borrow-next-in-Known.new) as (λ o.
+                elim o [ | none ↦ none | some rest ↦ some (wk.borrow-push-in-Known.new ++ rest) ]
+                ≡ elim (elim (value_at s0.env wk.in-Known-ea.field-0) as (λ _. Option (List Concrete)) [ | Err _ ↦ none | Ok c ↦ elim o [ | none ↦ none | some cs ↦ some (c ∷ cs) ] ]) [ | none ↦ none | some rest ↦ some (known.loop-ea.fn_args ++ rest) ]) [
+              | none ↦ sym (ap (λ oe. elim (elim oe as (λ _. Option (List Concrete)) [ | Err _ ↦ none | Ok _ ↦ none ]) [ | none ↦ none | some rest ↦ some (known.loop-ea.fn_args ++ rest) ]) hc)
+              | some rest ↦
+                  ap (λ xs. some (xs ++ rest)) hpush
+                  ∙ ap some (snoc_cons known.loop-ea.fn_args rest wk.in_ok-c-2.field-0)
+                  ∙ sym (ap (λ oe. elim (elim oe as (λ _. Option (List Concrete)) [ | Err _ ↦ none | Ok c ↦ some (c ∷ rest) ]) [ | none ↦ none | some r ↦ some (known.loop-ea.fn_args ++ r) ]) hc)
+            ]
+            ∙ ap (λ xs. elim (resolve_gargs_known s0.env xs) [ | none ↦ none | some rest ↦ some (known.loop-ea.fn_args ++ rest) ]) (sym hstep')
+            ∙ known.loop-ea.invariant
+        | inr wn ↦
+            let hskip : resolve_gargs_known s0.env known.loop-ea.ea-iterator ≡ resolve_gargs_known s0.env known.borrow-next-in-Known.new =
+              ap (resolve_gargs_known s0.env) hstep
+              ∙ elim wn.in_default-ea.is [
+                  | inl wf ↦ ap (λ a. resolve_gargs_known s0.env (a ∷ known.borrow-next-in-Known.new)) wf.is
+                  | inr wt ↦ ap (λ a. resolve_gargs_known s0.env (a ∷ known.borrow-next-in-Known.new)) wt.is
+                ] in
+            ap (λ xs. elim (resolve_gargs_known s0.env known.borrow-next-in-Known.new) [ | none ↦ none | some rest ↦ some (xs ++ rest) ]) wn.fn_args-is
+            ∙ ap (λ o. elim o [ | none ↦ none | some rest ↦ some (known.loop-ea.fn_args ++ rest) ]) (sym hskip)
+            ∙ known.loop-ea.invariant
+      ]
+
+  pub impl-FnCtx-a-b-eval_function_pointer-loop-ga-preserved {𝓁} : impl-FnCtx-a-b-eval_function_pointer-loop-ga-preserved-goal {𝓁}
+  impl-FnCtx-a-b-eval_function_pointer-loop-ga-preserved known =
+      let s0 = known.args.self.old in
+      let hstep : known.loop-ga.ga-iterator ≡ known.in-Some.field-0 ∷ known.borrow-next.new =
+        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-ga.ga-iterator r known.borrow-next.new)
+          known.in-Some.is known.next.ensures.value.lower in
+      elim known.after-match-ga.branch [
+        | inl wk ↦
+            let hc : value_at s0.env wk.in-Known.field-0 ≡ Ok wk.in_ok-c.field-0 =
+              sym wk.lookup.ensures.value ∙ result_ok_of_map_err wk.in_ok-c.is wk.map_err-c.ensures.value in
+            let hpush : wk.borrow-push.new ≡ known.loop-ga.concrete_args ++ [ wk.in_ok-c.field-0 ] = wk.push.ensures.value in
+            let hstep' : known.loop-ga.ga-iterator ≡ GenericArg.Known wk.in-Known.field-0 ∷ known.borrow-next.new =
+              hstep ∙ ap (λ a. a ∷ known.borrow-next.new) wk.in-Known.is in
+            ap (λ xs. elim (resolve_gargs_known s0.env known.borrow-next.new) [ | none ↦ none | some rest ↦ some (xs ++ rest) ]) wk.concrete_args-is
+            ∙ elim (resolve_gargs_known s0.env known.borrow-next.new) as (λ o.
+                elim o [ | none ↦ none | some rest ↦ some (wk.borrow-push.new ++ rest) ]
+                ≡ elim (elim (value_at s0.env wk.in-Known.field-0) as (λ _. Option (List Concrete)) [ | Err _ ↦ none | Ok c ↦ elim o [ | none ↦ none | some cs ↦ some (c ∷ cs) ] ]) [ | none ↦ none | some rest ↦ some (known.loop-ga.concrete_args ++ rest) ]) [
+              | none ↦ sym (ap (λ oe. elim (elim oe as (λ _. Option (List Concrete)) [ | Err _ ↦ none | Ok _ ↦ none ]) [ | none ↦ none | some rest ↦ some (known.loop-ga.concrete_args ++ rest) ]) hc)
+              | some rest ↦
+                  ap (λ xs. some (xs ++ rest)) hpush
+                  ∙ ap some (snoc_cons known.loop-ga.concrete_args rest wk.in_ok-c.field-0)
+                  ∙ sym (ap (λ oe. elim (elim oe as (λ _. Option (List Concrete)) [ | Err _ ↦ none | Ok c ↦ some (c ∷ rest) ]) [ | none ↦ none | some r ↦ some (known.loop-ga.concrete_args ++ r) ]) hc)
+            ]
+            ∙ ap (λ xs. elim (resolve_gargs_known s0.env xs) [ | none ↦ none | some rest ↦ some (known.loop-ga.concrete_args ++ rest) ]) (sym hstep')
+            ∙ known.loop-ga.invariant
+        | inr wn ↦
+            let hskip : resolve_gargs_known s0.env known.loop-ga.ga-iterator ≡ resolve_gargs_known s0.env known.borrow-next.new =
+              ap (resolve_gargs_known s0.env) hstep
+              ∙ elim wn.in_default.is [
+                  | inl wf ↦ ap (λ a. resolve_gargs_known s0.env (a ∷ known.borrow-next.new)) wf.is
+                  | inr wt ↦ ap (λ a. resolve_gargs_known s0.env (a ∷ known.borrow-next.new)) wt.is
+                ] in
+            ap (λ xs. elim (resolve_gargs_known s0.env known.borrow-next.new) [ | none ↦ none | some rest ↦ some (xs ++ rest) ]) wn.concrete_args-is
+            ∙ ap (λ o. elim o [ | none ↦ none | some rest ↦ some (known.loop-ga.concrete_args ++ rest) ]) (sym hskip)
+            ∙ known.loop-ga.invariant
+      ]
+
+  pub impl-FnCtx-a-b-eval_function_pointer-loop-ea-preserved {𝓁} : impl-FnCtx-a-b-eval_function_pointer-loop-ea-preserved-goal {𝓁}
+  impl-FnCtx-a-b-eval_function_pointer-loop-ea-preserved known =
+      let s0 = known.args.self.old in
+      let hstep : known.loop-ea.ea-iterator ≡ known.in-Some-next.field-0 ∷ known.borrow-next-in-Known.new =
+        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-ea.ea-iterator r known.borrow-next-in-Known.new)
+          known.in-Some-next.is known.next-in-Known.ensures.value.lower in
+      elim known.after-match-ea.branch [
+        | inl wk ↦
+            let hc : value_at s0.env wk.in-Known-ea.field-0 ≡ Ok wk.in_ok-c-2.field-0 =
+              sym wk.lookup-in-Known-2.ensures.value ∙ result_ok_of_map_err wk.in_ok-c-2.is wk.map_err-c-in-Known.ensures.value in
+            let hpush : wk.borrow-push-in-Known.new ≡ known.loop-ea.fn_args ++ [ wk.in_ok-c-2.field-0 ] = wk.push-in-Known.ensures.value in
+            let hstep' : known.loop-ea.ea-iterator ≡ GenericArg.Known wk.in-Known-ea.field-0 ∷ known.borrow-next-in-Known.new =
+              hstep ∙ ap (λ a. a ∷ known.borrow-next-in-Known.new) wk.in-Known-ea.is in
+            ap (λ xs. elim (resolve_gargs_known s0.env known.borrow-next-in-Known.new) [ | none ↦ none | some rest ↦ some (xs ++ rest) ]) wk.fn_args-is
+            ∙ elim (resolve_gargs_known s0.env known.borrow-next-in-Known.new) as (λ o.
+                elim o [ | none ↦ none | some rest ↦ some (wk.borrow-push-in-Known.new ++ rest) ]
+                ≡ elim (elim (value_at s0.env wk.in-Known-ea.field-0) as (λ _. Option (List Concrete)) [ | Err _ ↦ none | Ok c ↦ elim o [ | none ↦ none | some cs ↦ some (c ∷ cs) ] ]) [ | none ↦ none | some rest ↦ some (known.loop-ea.fn_args ++ rest) ]) [
+              | none ↦ sym (ap (λ oe. elim (elim oe as (λ _. Option (List Concrete)) [ | Err _ ↦ none | Ok _ ↦ none ]) [ | none ↦ none | some rest ↦ some (known.loop-ea.fn_args ++ rest) ]) hc)
+              | some rest ↦
+                  ap (λ xs. some (xs ++ rest)) hpush
+                  ∙ ap some (snoc_cons known.loop-ea.fn_args rest wk.in_ok-c-2.field-0)
+                  ∙ sym (ap (λ oe. elim (elim oe as (λ _. Option (List Concrete)) [ | Err _ ↦ none | Ok c ↦ some (c ∷ rest) ]) [ | none ↦ none | some r ↦ some (known.loop-ea.fn_args ++ r) ]) hc)
+            ]
+            ∙ ap (λ xs. elim (resolve_gargs_known s0.env xs) [ | none ↦ none | some rest ↦ some (known.loop-ea.fn_args ++ rest) ]) (sym hstep')
+            ∙ known.loop-ea.invariant
+        | inr wn ↦
+            let hskip : resolve_gargs_known s0.env known.loop-ea.ea-iterator ≡ resolve_gargs_known s0.env known.borrow-next-in-Known.new =
+              ap (resolve_gargs_known s0.env) hstep
+              ∙ elim wn.in_default-ea.is [
+                  | inl wf ↦ ap (λ a. resolve_gargs_known s0.env (a ∷ known.borrow-next-in-Known.new)) wf.is
+                  | inr wt ↦ ap (λ a. resolve_gargs_known s0.env (a ∷ known.borrow-next-in-Known.new)) wt.is
+                ] in
+            ap (λ xs. elim (resolve_gargs_known s0.env known.borrow-next-in-Known.new) [ | none ↦ none | some rest ↦ some (xs ++ rest) ]) wn.fn_args-is
+            ∙ ap (λ o. elim o [ | none ↦ none | some rest ↦ some (known.loop-ea.fn_args ++ rest) ]) (sym hskip)
+            ∙ known.loop-ea.invariant
+      ]
+
+interner_grows_refl : (it : Interner) → InternerGrows it it
+interner_grows_refl _ = record {
+  callees = λ _ _ h. h;
+  tables = λ _ _ h. h;
+  foreign = λ _ _ h. h;
+}
+
+nil_of_next_none : {A : Type 0} (xs rest : List A)
+    → Rattle.core.specs.Traits.Iterator.YieldsFirst xs none rest → xs ≡ []
+nil_of_next_none _ _ h = h.0
+
+rc_indirect_table_part : (old new : FnCtx) (op : Operand) (pidx tid midx : ℕ) (ex : List GenericArg)
+    (b1 : FnCtx) (bc1 bc2 bc3 : CodeBuf) (poff moff : ℤ) (w_ldur : ℕ)
+    → pidx < 2 ^ 32 → midx < 2 ^ 32
+    → poff ≡ Rattle.core.specs.Numbers.Int.wrapped 64 (Rattle.core.specs.Numbers.Int.wrapped 64 (pos pidx *ℤ pos 16) +ℤ pos 8)
+    → moff ≡ Rattle.core.specs.Numbers.Int.wrapped 64 (pos midx *ℤ pos 16)
+    → EmitsLoadWord old b1 op 16 → KeepsInterner old b1
+    → EmitsLoadAt b1.b bc1 Width.B64 16 16 poff
+    → EmitsLoadAt bc1 bc2 Width.B64 16 16 moff
+    → bc3.words ≡ bc2.words ++ [ w_ldur ] → bc3.frame ≡ bc2.frame → bc3.after_label ≡ bc2.after_label
+    → bc3.labels ≡ bc2.labels → bc3.patches ≡ bc2.patches → bc3.fixups ≡ bc2.fixups → bc3.short_branches ≡ bc2.short_branches
+    → decode w_ldur ≡ some (load_store (decode_atomic_size 3) load_u (unscaled_off (from_signed 64 (negsuc 7))) 16 16)
+    → new.homes ≡ b1.homes → new.types ≡ b1.types → new.env ≡ b1.env → new.interner ≡ b1.interner
+    → new.foreign_adapters ≡ b1.foreign_adapters → new.b ≡ bc3
+    → EmitsIndirectCallee old new (FRef.Method (GenericArg.TablePart op pidx) tid midx ex) (Ok none)
+rc_indirect_table_part old new op pidx tid midx ex b1 bc1 bc2 bc3 poff moff w_ldur hpidx hmidx hpoff hmoff
+    (_, ht, _, ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, hlns1, run1) (hit1, _) em2 em3
+    hw4 hfr4 hal4 hlb4 hpa4 hfx4 hsb4 hdec4 _ nt _ nit _ nb =
+    let (ws2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, hlns2, run2) =
+      load_at_step_exec b1.b bc1 (pidx * 16 + 8) omega omega (λ e. omega only e) (λ e. omega only e)
+        (hpoff ∙ wrap_part_off pidx hpidx) (omega only hpidx) hlns1 em2 in
+    let (ws3, hw3, hfr3, hal3, hlb3, hpa3, hfx3, hsb3, _, run3) =
+      load_at_step_exec bc1 bc2 (midx * 16) omega omega (λ e. omega only e) (λ e. omega only e)
+        (hmoff ∙ wrap_mul16 midx hmidx) (omega only hmidx) hlns2 em3 in
+    let hsimm : from_signed 64 (negsuc 7) ≡ 2 ^ 64 - 8 = grind_qf in
+    let run4_raw = exec_ldur w_ldur 3 16 16 (2 ^ 64 - 8) omega omega omega (hdec4 ∙ ap (λ s. some (load_store (decode_atomic_size 3) load_u (unscaled_off s) 16 16)) hsimm) in
+    let run4 : Execs [ w_ldur ] (λ r c. all_read r (trunc 64 (c.registers.x 16 + (2 ^ 64 - 8))) 8 ≡ true)
+        (λ before after. (after.registers.x 16 ≡ read_le 8 before.bytes (trunc 64 (before.registers.x 16 + (2 ^ 64 - 8)))) × Frame (λ i. eqb i 16 || eqb i 15) false false false before after) =
+      exec_conseq [ w_ldur ] (λ r c h. (refl, subst (λ a. all_read r a 8 ≡ true) (sym (read_sp_x16_m8 c.registers)) h)) (λ before after (hv, fr). (hv ∙ ap (read_le 8 before.bytes) (read_sp_x16_m8 before.registers), frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr)) run4_raw in
+    let run12 = exec_seq ws1 ws2
+      (exec_conseq ws1 (λ _ _ p. p.1) (λ _ _ q. q) run1)
+      (λ r before mid (hfr_p, _, hrd1, _, _) (hv1, fr1).
+        (subst (λ f. HasFrame f mid.registers) (sym hfr1) (fr_keeps_has_frame refl fr1 hfr_p),
+         subst (λ x. all_read r (trunc 64 (x + (pidx * 16 + 8))) 8 ≡ true) (sym hv1) hrd1))
+      run2 in
+    let run123 = exec_seq (ws1 ++ ws2) ws3 run12
+      (λ r before mid2 (hfr_p, _, _, hrd2, _) (mid1, (hv1, fr1), (hv2, fr2)).
+        let htbl : mid2.registers.x 16 ≡ read_le 8 before.bytes (trunc 64 (eval_word_op old.homes before op + (pidx * 16 + 8))) =
+          hv2 ∙ ap (λ x. read_le 8 mid1.bytes (trunc 64 (x + (pidx * 16 + 8)))) hv1 ∙ ap (λ m. read_le 8 m (trunc 64 (eval_word_op old.homes before op + (pidx * 16 + 8)))) (fr1.other_mem refl) in
+        (subst (λ f. HasFrame f mid2.registers) (sym (hfr2 ∙ hfr1)) (fr_keeps_has_frame refl (frame_trans fr1 fr2) hfr_p),
+         subst (λ x. all_read r (trunc 64 (x + midx * 16)) 8 ≡ true) (sym htbl) hrd2))
+      run3 in
+    let run_all = exec_conseq (((ws1 ++ ws2) ++ ws3) ++ [ w_ldur ])
+      (λ _ _ p. p)
+      (λ before after (mid3, (mid2, (mid1, (hv1, fr1), (hv2, fr2)), (hv3, fr3)), (hv4, fr4)).
+        let htbl : mid2.registers.x 16 ≡ read_le 8 before.bytes (trunc 64 (eval_word_op old.homes before op + (pidx * 16 + 8))) =
+          hv2 ∙ ap (λ x. read_le 8 mid1.bytes (trunc 64 (x + (pidx * 16 + 8)))) hv1 ∙ ap (λ m. read_le 8 m (trunc 64 (eval_word_op old.homes before op + (pidx * 16 + 8)))) (fr1.other_mem refl) in
+        let hdesc : mid3.registers.x 16 ≡ eval_indirect_desc old.homes before (FRef.Method (GenericArg.TablePart op pidx) tid midx ex) =
+          hv3 ∙ ap (λ x. read_le 8 mid2.bytes (trunc 64 (x + midx * 16))) htbl ∙ ap (λ m. read_le 8 m (trunc 64 (read_le 8 before.bytes (trunc 64 (eval_word_op old.homes before op + (pidx * 16 + 8))) + midx * 16))) (fr2.other_mem refl ∙ fr1.other_mem refl) in
+        let hcode : after.registers.x 16 ≡ eval_indirect_code old.homes before (FRef.Method (GenericArg.TablePart op pidx) tid midx ex) =
+          hv4 ∙ ap (λ x. read_le 8 mid3.bytes (trunc 64 (x + (2 ^ 64 - 8)))) hdesc ∙ ap (λ m. read_le 8 m (trunc 64 (eval_indirect_desc old.homes before (FRef.Method (GenericArg.TablePart op pidx) tid midx ex) + (2 ^ 64 - 8)))) (fr3.other_mem refl ∙ fr2.other_mem refl ∙ fr1.other_mem refl) in
+        (hcode, frame_trans (frame_trans (frame_trans fr1 fr2) fr3) fr4))
+      (exec_seq ((ws1 ++ ws2) ++ ws3) [ w_ldur ] run123
+        (λ r before mid3 (_, _, _, _, hrd3) (mid2, (mid1, (hv1, fr1), (hv2, fr2)), (hv3, fr3)).
+          let htbl : mid2.registers.x 16 ≡ read_le 8 before.bytes (trunc 64 (eval_word_op old.homes before op + (pidx * 16 + 8))) =
+            hv2 ∙ ap (λ x. read_le 8 mid1.bytes (trunc 64 (x + (pidx * 16 + 8)))) hv1 ∙ ap (λ m. read_le 8 m (trunc 64 (eval_word_op old.homes before op + (pidx * 16 + 8)))) (fr1.other_mem refl) in
+          let hdesc : mid3.registers.x 16 ≡ eval_indirect_desc old.homes before (FRef.Method (GenericArg.TablePart op pidx) tid midx ex) =
+            hv3 ∙ ap (λ x. read_le 8 mid2.bytes (trunc 64 (x + midx * 16))) htbl ∙ ap (λ m. read_le 8 m (trunc 64 (read_le 8 before.bytes (trunc 64 (eval_word_op old.homes before op + (pidx * 16 + 8))) + midx * 16))) (fr2.other_mem refl ∙ fr1.other_mem refl) in
+          subst (λ x. all_read r (trunc 64 (x + (2 ^ 64 - 8))) 8 ≡ true) (sym hdesc) hrd3)
+        run4) in
+    let hw123 = hw3 ∙ ap (λ ys. ys ++ ws3) (hw2 ∙ ap (λ xs. xs ++ ws2) hw1 ∙ app_assoc old.b.words ws1 ws2) ∙ app_assoc old.b.words (ws1 ++ ws2) ws3 in
+    (refl, nt ∙ ht, nit ∙ hit1, ((ws1 ++ ws2) ++ ws3) ++ [ w_ldur ],
+     ap (λ b. b.words) nb ∙ hw4 ∙ ap (λ zs. zs ++ [ w_ldur ]) hw123 ∙ app_assoc old.b.words ((ws1 ++ ws2) ++ ws3) [ w_ldur ],
+     ap (λ b. b.frame) nb ∙ hfr4 ∙ hfr3 ∙ hfr2 ∙ hfr1,
+     ap (λ b. b.after_label) nb ∙ hal4 ∙ hal3 ∙ hal2 ∙ hal1,
+     ap (λ b. b.labels) nb ∙ hlb4 ∙ hlb3 ∙ hlb2 ∙ hlb1,
+     ap (λ b. b.patches) nb ∙ hpa4 ∙ hpa3 ∙ hpa2 ∙ hpa1,
+     ap (λ b. b.fixups) nb ∙ hfx4 ∙ hfx3 ∙ hfx2 ∙ hfx1,
+     ap (λ b. b.short_branches) nb ∙ hsb4 ∙ hsb3 ∙ hsb2 ∙ hsb1,
+     run_all)
+
+rc_indirect : (old new : FnCtx) (op : Operand) (b1 : FnCtx) (bc2 : CodeBuf) (w_ldur : ℕ)
+    → EmitsLoadWord old b1 op 16 → KeepsInterner old b1
+    → bc2.words ≡ b1.b.words ++ [ w_ldur ] → bc2.frame ≡ b1.b.frame → bc2.after_label ≡ b1.b.after_label
+    → bc2.labels ≡ b1.b.labels → bc2.patches ≡ b1.b.patches → bc2.fixups ≡ b1.b.fixups → bc2.short_branches ≡ b1.b.short_branches
+    → decode w_ldur ≡ some (load_store (decode_atomic_size 3) load_u (unscaled_off (from_signed 64 (negsuc 7))) 16 16)
+    → new.types ≡ b1.types → new.interner ≡ b1.interner → new.b ≡ bc2
+    → EmitsIndirectCallee old new (FRef.Indirect op) (Ok none)
+rc_indirect old new op b1 bc2 w_ldur
+    (_, ht, _, ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) (hit1, _)
+    hw2 hfr2 hal2 hlb2 hpa2 hfx2 hsb2 hdec2 nt nit nb =
+    let hsimm : from_signed 64 (negsuc 7) ≡ 2 ^ 64 - 8 = grind_qf in
+    let run2_raw = exec_ldur w_ldur 3 16 16 (2 ^ 64 - 8) omega omega omega (hdec2 ∙ ap (λ s. some (load_store (decode_atomic_size 3) load_u (unscaled_off s) 16 16)) hsimm) in
+    let run2 : Execs [ w_ldur ] (λ r c. all_read r (trunc 64 (c.registers.x 16 + (2 ^ 64 - 8))) 8 ≡ true)
+        (λ before after. (after.registers.x 16 ≡ read_le 8 before.bytes (trunc 64 (before.registers.x 16 + (2 ^ 64 - 8)))) × Frame (λ i. eqb i 16 || eqb i 15) false false false before after) =
+      exec_conseq [ w_ldur ] (λ r c h. (refl, subst (λ a. all_read r a 8 ≡ true) (sym (read_sp_x16_m8 c.registers)) h)) (λ before after (hv, fr). (hv ∙ ap (read_le 8 before.bytes) (read_sp_x16_m8 before.registers), frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr)) run2_raw in
+    let run_all = exec_conseq (ws1 ++ [ w_ldur ])
+      (λ _ _ p. p)
+      (λ before after (mid, (hv1, fr1), (hv2, fr2)).
+        (hv2 ∙ ap (λ x. read_le 8 mid.bytes (trunc 64 (x + (2 ^ 64 - 8)))) hv1 ∙ ap (λ m. read_le 8 m (trunc 64 (eval_word_op old.homes before op + (2 ^ 64 - 8)))) (fr1.other_mem refl),
+         frame_trans fr1 fr2))
+      (exec_seq ws1 [ w_ldur ] (exec_conseq ws1 (λ _ _ p. p.0) (λ _ _ q. q) run1)
+        (λ r before mid (_, hrd) (hv1, _). subst (λ x. all_read r (trunc 64 (x + (2 ^ 64 - 8))) 8 ≡ true) (sym hv1) hrd)
+        run2) in
+    (refl, nt ∙ ht, nit ∙ hit1, ws1 ++ [ w_ldur ],
+     ap (λ b. b.words) nb ∙ hw2 ∙ ap (λ xs. xs ++ [ w_ldur ]) hw1 ∙ app_assoc old.b.words ws1 [ w_ldur ],
+     ap (λ b. b.frame) nb ∙ hfr2 ∙ hfr1,
+     ap (λ b. b.after_label) nb ∙ hal2 ∙ hal1,
+     ap (λ b. b.labels) nb ∙ hlb2 ∙ hlb1,
+     ap (λ b. b.patches) nb ∙ hpa2 ∙ hpa1,
+     ap (λ b. b.fixups) nb ∙ hfx2 ∙ hfx1,
+     ap (λ b. b.short_branches) nb ∙ hsb2 ∙ hsb1,
+     run_all)
+
+fp_indirect_from_table : (old new : FnCtx) (op : Operand) (tid midx : ℕ) (ex : List GenericArg)
+    (b1 : FnCtx) (bc1 : CodeBuf) (off : ℤ)
+    → midx < 2 ^ 32
+    → off ≡ Rattle.core.specs.Numbers.Int.wrapped 64 (pos midx *ℤ pos 16)
+    → EmitsLoadWord old b1 op 0 → KeepsInterner old b1
+    → EmitsLoadAt b1.b bc1 Width.B64 0 0 off
+    → new.types ≡ b1.types → new.interner ≡ b1.interner → new.b ≡ bc1
+    → EmitsIndirectFnPtr old new (FRef.Method (GenericArg.FromTable op) tid midx ex) (Ok tt)
+fp_indirect_from_table old new op tid midx ex b1 bc1 off hmidx hoff
+    (_, ht, _, ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, hlns1, run1) (hit1, _) em2 nt nit nb =
+    let (ws2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, _, run2) =
+      load_at_step_exec b1.b bc1 (midx * 16) omega omega (λ e. omega only e) (λ e. omega only e)
+        (hoff ∙ wrap_mul16 midx hmidx) (omega only hmidx) hlns1 em2 in
+    let run12 = exec_conseq (ws1 ++ ws2)
+      (λ _ _ p. p)
+      (λ before after (mid, (hv1, fr1), (hv2, fr2)).
+        (hv2 ∙ ap (λ x. read_le 8 mid.bytes (trunc 64 (x + midx * 16))) hv1 ∙ ap (λ m. read_le 8 m (trunc 64 (eval_word_op old.homes before op + midx * 16))) (fr1.other_mem refl),
+         frame_trans fr1 fr2))
+      (exec_seq ws1 ws2 (exec_conseq ws1 (λ _ _ p. p.1) (λ _ _ q. q) run1)
+        (λ r before mid (hfr_p, _, hrd1) (hv1, fr1).
+          (subst (λ f. HasFrame f mid.registers) (sym hfr1) (fr_keeps_has_frame refl fr1 hfr_p),
+           subst (λ x. all_read r (trunc 64 (x + midx * 16)) 8 ≡ true) (sym hv1) hrd1))
+        run2) in
+    (refl, nt ∙ ht, nit ∙ hit1, ws1 ++ ws2,
+     ap (λ b. b.words) nb ∙ hw2 ∙ ap (λ xs. xs ++ ws2) hw1 ∙ app_assoc old.b.words ws1 ws2,
+     ap (λ b. b.frame) nb ∙ hfr2 ∙ hfr1,
+     ap (λ b. b.after_label) nb ∙ hal2 ∙ hal1,
+     ap (λ b. b.labels) nb ∙ hlb2 ∙ hlb1,
+     ap (λ b. b.patches) nb ∙ hpa2 ∙ hpa1,
+     ap (λ b. b.fixups) nb ∙ hfx2 ∙ hfx1,
+     ap (λ b. b.short_branches) nb ∙ hsb2 ∙ hsb1,
+     run12)
+
+fp_indirect_table_part : (old new : FnCtx) (op : Operand) (pidx tid midx : ℕ) (ex : List GenericArg)
+    (b1 : FnCtx) (bc1 bc2 : CodeBuf) (poff moff : ℤ)
+    → pidx < 2 ^ 32 → midx < 2 ^ 32
+    → poff ≡ Rattle.core.specs.Numbers.Int.wrapped 64 (Rattle.core.specs.Numbers.Int.wrapped 64 (pos pidx *ℤ pos 16) +ℤ pos 8)
+    → moff ≡ Rattle.core.specs.Numbers.Int.wrapped 64 (pos midx *ℤ pos 16)
+    → EmitsLoadWord old b1 op 0 → KeepsInterner old b1
+    → EmitsLoadAt b1.b bc1 Width.B64 0 0 poff
+    → EmitsLoadAt bc1 bc2 Width.B64 0 0 moff
+    → new.types ≡ b1.types → new.interner ≡ b1.interner → new.b ≡ bc2
+    → EmitsIndirectFnPtr old new (FRef.Method (GenericArg.TablePart op pidx) tid midx ex) (Ok tt)
+fp_indirect_table_part old new op pidx tid midx ex b1 bc1 bc2 poff moff hpidx hmidx hpoff hmoff
+    (_, ht, _, ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, hlns1, run1) (hit1, _) em2 em3 nt nit nb =
+    let (ws2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, hlns2, run2) =
+      load_at_step_exec b1.b bc1 (pidx * 16 + 8) omega omega (λ e. omega only e) (λ e. omega only e)
+        (hpoff ∙ wrap_part_off pidx hpidx) (omega only hpidx) hlns1 em2 in
+    let (ws3, hw3, hfr3, hal3, hlb3, hpa3, hfx3, hsb3, _, run3) =
+      load_at_step_exec bc1 bc2 (midx * 16) omega omega (λ e. omega only e) (λ e. omega only e)
+        (hmoff ∙ wrap_mul16 midx hmidx) (omega only hmidx) hlns2 em3 in
+    let run12 = exec_seq ws1 ws2
+      (exec_conseq ws1 (λ _ _ p. p.1) (λ _ _ q. q) run1)
+      (λ r before mid (hfr_p, _, hrd1, _) (hv1, fr1).
+        (subst (λ f. HasFrame f mid.registers) (sym hfr1) (fr_keeps_has_frame refl fr1 hfr_p),
+         subst (λ x. all_read r (trunc 64 (x + (pidx * 16 + 8))) 8 ≡ true) (sym hv1) hrd1))
+      run2 in
+    let run_all = exec_conseq ((ws1 ++ ws2) ++ ws3)
+      (λ _ _ p. p)
+      (λ before after (mid2, (mid1, (hv1, fr1), (hv2, fr2)), (hv3, fr3)).
+        let htbl : mid2.registers.x 0 ≡ read_le 8 before.bytes (trunc 64 (eval_word_op old.homes before op + (pidx * 16 + 8))) =
+          hv2 ∙ ap (λ x. read_le 8 mid1.bytes (trunc 64 (x + (pidx * 16 + 8)))) hv1 ∙ ap (λ m. read_le 8 m (trunc 64 (eval_word_op old.homes before op + (pidx * 16 + 8)))) (fr1.other_mem refl) in
+        (hv3 ∙ ap (λ x. read_le 8 mid2.bytes (trunc 64 (x + midx * 16))) htbl ∙ ap (λ m. read_le 8 m (trunc 64 (read_le 8 before.bytes (trunc 64 (eval_word_op old.homes before op + (pidx * 16 + 8))) + midx * 16))) (fr2.other_mem refl ∙ fr1.other_mem refl),
+         frame_trans (frame_trans fr1 fr2) fr3))
+      (exec_seq (ws1 ++ ws2) ws3 run12
+        (λ r before mid2 (hfr_p, _, _, hrd2) (mid1, (hv1, fr1), (hv2, fr2)).
+          let htbl : mid2.registers.x 0 ≡ read_le 8 before.bytes (trunc 64 (eval_word_op old.homes before op + (pidx * 16 + 8))) =
+            hv2 ∙ ap (λ x. read_le 8 mid1.bytes (trunc 64 (x + (pidx * 16 + 8)))) hv1 ∙ ap (λ m. read_le 8 m (trunc 64 (eval_word_op old.homes before op + (pidx * 16 + 8)))) (fr1.other_mem refl) in
+          (subst (λ f. HasFrame f mid2.registers) (sym (hfr2 ∙ hfr1)) (fr_keeps_has_frame refl (frame_trans fr1 fr2) hfr_p),
+           subst (λ x. all_read r (trunc 64 (x + midx * 16)) 8 ≡ true) (sym htbl) hrd2))
+        run3) in
+    (refl, nt ∙ ht, nit ∙ hit1, (ws1 ++ ws2) ++ ws3,
+     ap (λ b. b.words) nb ∙ hw3 ∙ ap (λ ys. ys ++ ws3) (hw2 ∙ ap (λ xs. xs ++ ws2) hw1 ∙ app_assoc old.b.words ws1 ws2) ∙ app_assoc old.b.words (ws1 ++ ws2) ws3,
+     ap (λ b. b.frame) nb ∙ hfr3 ∙ hfr2 ∙ hfr1,
+     ap (λ b. b.after_label) nb ∙ hal3 ∙ hal2 ∙ hal1,
+     ap (λ b. b.labels) nb ∙ hlb3 ∙ hlb2 ∙ hlb1,
+     ap (λ b. b.patches) nb ∙ hpa3 ∙ hpa2 ∙ hpa1,
+     ap (λ b. b.fixups) nb ∙ hfx3 ∙ hfx2 ∙ hfx1,
+     ap (λ b. b.short_branches) nb ∙ hsb3 ∙ hsb2 ∙ hsb1,
+     run_all)
+
+abbrev rc_body : FnCtx → FnCtx → FunctionRef → Result (Option Rattle.arm64_buf.types.ItemKey) (List ℕ) → Type 0
+rc_body old new fref res =
+    elim fref [
+        | FRef.Function id gargs ↦
+            (new.types ≡ old.types)
+            × (new.b ≡ old.b)
+            × (((fid : ℕ) × (res ≡ Ok (some (record { kind = 8; id = fid; extra = 0 }))) × ForeignAt new.interner.old fid id)
+               ⊎ elim (resolve_gargs_strict old.env gargs) [
+                   | none ↦ (e : List ℕ) × (res ≡ Err e)
+                   | some cargs ↦
+                       (cid : ℕ)
+                       × (res ≡ Ok (some (record { kind = 1; id = cid; extra = 0 })))
+                       × CalleeAt new.interner.old cid id cargs
+                 ])
+        | FRef.Method (GenericArg.Known widx) trait_id midx extra_args ↦
+            elim (value_at old.env widx) [
+              | Err _ ↦ (e : List ℕ) × (res ≡ Err e)
+              | Ok w ↦
+                  elim res [
+                    | Err _ ↦ Unit
+                    | Ok opt ↦
+                        (cid : ℕ) × (fn_id : ℕ) × (fn_args eargs : List Concrete)
+                        × (resolve_gargs_known old.env extra_args ≡ some eargs)
+                        × (opt ≡ some (record { kind = 1; id = cid; extra = 0 }))
+                        × (new.b ≡ old.b)
+                        × Learns old.types.old new.types.old (λ m. IsMethod m (value_of m w) trait_id midx (Ok (fn_id, fn_args)))
+                        × CalleeAt new.interner.old cid fn_id (fn_args ++ eargs)
+                  ]
+            ]
+        | FRef.Method (GenericArg.FromTable op) tid midx ex ↦
+            EmitsIndirectCallee old new (FRef.Method (GenericArg.FromTable op) tid midx ex) res
+        | FRef.Method (GenericArg.TablePart op pidx) tid midx ex ↦
+            EmitsIndirectCallee old new (FRef.Method (GenericArg.TablePart op pidx) tid midx ex) res
+        | FRef.Indirect op ↦ EmitsIndirectCallee old new (FRef.Indirect op) res
+        | FRef.IndirectC op ↦ EmitsIndirectCallee old new (FRef.IndirectC op) res
+      ]
+
+abbrev fp_body : FnCtx → FnCtx → FunctionRef → Result Unit (List ℕ) → Type 0
+fp_body old new fref res =
+    elim fref [
+        | FRef.Function id gargs ↦
+            (new.types ≡ old.types)
+            × elim (resolve_gargs_known old.env gargs) [
+                | none ↦ (e : List ℕ) × (res ≡ Err e)
+                | some cargs ↦
+                    (res ≡ Ok tt)
+                    × (cid : ℕ)
+                    × CalleeAt new.interner.old cid id cargs
+                    × EmitsLoadItemAddr old.b new.b 0 (record { kind = 2; id = cid; extra = 0 }) 8
+              ]
+        | FRef.Method (GenericArg.Known widx) trait_id midx extra_args ↦
+            elim (value_at old.env widx) [
+              | Err _ ↦ (e : List ℕ) × (res ≡ Err e)
+              | Ok w ↦
+                  elim res [
+                    | Err _ ↦ Unit
+                    | Ok _ ↦
+                        (cid : ℕ) × (fn_id : ℕ) × (fn_args eargs : List Concrete)
+                        × (resolve_gargs_known old.env extra_args ≡ some eargs)
+                        × Learns old.types.old new.types.old (λ m. IsMethod m (value_of m w) trait_id midx (Ok (fn_id, fn_args)))
+                        × CalleeAt new.interner.old cid fn_id (fn_args ++ eargs)
+                        × EmitsLoadItemAddr old.b new.b 0 (record { kind = 2; id = cid; extra = 0 }) 8
+                  ]
+            ]
+        | FRef.Method (GenericArg.FromTable op) tid midx ex ↦
+            EmitsIndirectFnPtr old new (FRef.Method (GenericArg.FromTable op) tid midx ex) res
+        | FRef.Method (GenericArg.TablePart op pidx) tid midx ex ↦
+            EmitsIndirectFnPtr old new (FRef.Method (GenericArg.TablePart op pidx) tid midx ex) res
+        | FRef.Indirect op ↦ EmitsIndirectFnPtr old new (FRef.Indirect op) res
+        | FRef.IndirectC op ↦ EmitsIndirectFnPtr old new (FRef.IndirectC op) res
+      ]
+
+mod _ where
+  pub impl-FnCtx-a-b-resolve_callee-returns {𝓁} : impl-FnCtx-a-b-resolve_callee-returns-goal {𝓁}
+  impl-FnCtx-a-b-resolve_callee-returns known =
+      let s0 = known.args.self.old in
+      let s1 = known.args.self.new in
+      elim known.match-fref.branch [
+        | inl wf ↦
+            let id = wf.in-Function.field-0 in
+            let gargs = wf.in-Function.field-1 in
+            let hself = wf.end-self in
+            let (hgr, hcat) = wf.intern_callee-cid.ensures.value in
+            let hit : s1.interner.old ≡ wf.borrow-intern_callee.new = ap (λ s. s.interner.old) hself in
+            let hnil : wf.loop-ga.ga-iterator ≡ [] = (subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst wf.loop-ga.ga-iterator r wf.borrow-next.new) wf.in-None.is wf.next.ensures.value.lower).0 in
+            let hga_eq : resolve_gargs_strict s0.env gargs ≡ some wf.loop-ga.concrete_args =
+              sym wf.loop-ga.invariant
+              ∙ ap (λ xs. elim (resolve_gargs_strict s0.env xs) [ | none ↦ none | some rest ↦ some (wf.loop-ga.concrete_args ++ rest) ]) hnil
+              ∙ ap some (app_nil wf.loop-ga.concrete_args) in
+            (ap (λ s. s.homes) hself, ap (λ s. s.env) hself, ap (λ s. s.foreign_adapters) hself,
+             subst (Grows s0.types.old) (sym (ap (λ s. s.types.old) hself)) (grows_refl s0.types.old),
+             subst (InternerGrows s0.interner.old) (sym hit) hgr,
+             subst (λ fr. rc_body s0 s1 fr known.match-fref.value) (sym wf.in-Function.is)
+               (ap (λ s. s.types) hself, ap (λ s. s.b) hself,
+                inr (subst (λ o. elim o [
+                  | none ↦ (e : List ℕ) × (known.match-fref.value ≡ Err e)
+                  | some cargs ↦ (cid : ℕ) × (known.match-fref.value ≡ Ok (some (record { kind = 1; id = cid; extra = 0 }))) × CalleeAt s1.interner.old cid id cargs
+                  ]) (sym hga_eq)
+                  (wf.intern_callee-cid.result, wf.value-is, subst (λ it. CalleeAt it wf.intern_callee-cid.result id wf.loop-ga.concrete_args) (sym hit) hcat))))
+        | inr (inl wm) ↦
+            let tid = wm.in-Method.field-1 in
+            let midx = wm.in-Method.field-2 in
+            let ex = wm.in-Method.field-3 in
+            let hself = wm.end-self in
+            elim wm.match-witness_arg.branch [
+              | inl wk ↦
+                  let hwit : value_at s0.env wk.in-Known-witness_arg.field-0 ≡ Ok wk.in_ok-witness.field-0 =
+                    sym wk.lookup-in-Known.ensures.value ∙ result_ok_of_map_err wk.in_ok-witness.is wk.map_err-witness.ensures.value in
+                  let hpair : wk.method.result ≡ Ok (wk.in_ok-fn_id.field-0) =
+                    result_ok_of_map_err wk.in_ok-fn_id.is wk.map_err-fn_id.ensures.value in
+                  let hlrn : Learns s0.types.old wk.borrow-method.new (λ m. IsMethod m (value_of m wk.in_ok-witness.field-0) tid midx (Ok wk.in_ok-fn_id.field-0)) =
+                    subst (λ r. Learns s0.types.old wk.borrow-method.new (λ m. IsMethod m (value_of m wk.in_ok-witness.field-0) tid midx r)) hpair wk.method.ensures.value in
+                  let hgr_t : Grows s0.types.old s1.types.old =
+                    subst (Grows s0.types.old) (sym (ap (λ s. s.types.old) (hself ∙ wk.self-is))) (learns_grows hlrn) in
+                  let (hgr_i, hcat) = wk.intern_callee-cid-in-Known.ensures.value in
+                  let hit : s1.interner.old ≡ wk.borrow-intern_callee-in-Known.new = ap (λ s. s.interner.old) (hself ∙ wk.self-is) in
+                  let hnil : wk.loop-ea.ea-iterator ≡ [] = (subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst wk.loop-ea.ea-iterator r wk.borrow-next-in-Known.new) wk.in-None-next.is wk.next-in-Known.ensures.value.lower).0 in
+                  let hself_w = hself ∙ wk.self-is in
+                  let hgr_i' : InternerGrows s0.interner.old s1.interner.old =
+                    subst (InternerGrows s0.interner.old) (sym hit) hgr_i in
+                  let hcat' : CalleeAt s1.interner.old wk.intern_callee-cid-in-Known.result wk.in_ok-fn_id.field-0.0 wk.loop-ea.fn_args =
+                    subst (λ it. CalleeAt it wk.intern_callee-cid-in-Known.result wk.in_ok-fn_id.field-0.0 wk.loop-ea.fn_args) (sym hit) hcat in
+                  let hdrop_eq : (eargs : List Concrete) × (resolve_gargs_known s0.env ex ≡ some eargs) × (wk.loop-ea.fn_args ≡ wk.in_ok-fn_id.field-0.1 ++ eargs) =
+                    elim (resolve_gargs_known s0.env ex) as (λ o. resolve_gargs_known s0.env ex ≡ o → elim o [ | none ↦ none | some rest ↦ some (wk.in_ok-fn_id.field-0.1 ++ rest) ] ≡ some wk.loop-ea.fn_args → (eargs : List Concrete) × (resolve_gargs_known s0.env ex ≡ some eargs) × (wk.loop-ea.fn_args ≡ wk.in_ok-fn_id.field-0.1 ++ eargs)) [
+                      | none ↦ λ _ h. absurd (none-ne-some wk.loop-ea.fn_args h)
+                      | some eargs ↦ λ heq h. (eargs, heq, sym (some_inj.0 h))
+                    ] refl
+                    (sym wk.loop-ea.invariant
+                     ∙ ap (λ xs. elim (resolve_gargs_known s0.env xs) [ | none ↦ none | some rest ↦ some (wk.loop-ea.fn_args ++ rest) ]) hnil
+                     ∙ ap some (app_nil wk.loop-ea.fn_args)) in
+                  let (eargs, h_ea, hfn_app) = hdrop_eq in
+                  (ap (λ s. s.homes) hself_w, ap (λ s. s.env) hself_w, ap (λ s. s.foreign_adapters) hself_w,
+                   hgr_t, hgr_i',
+                   subst (λ fr. rc_body s0 s1 fr known.match-fref.value) (sym (wm.in-Method.is ∙ ap (λ a. FRef.Method a tid midx ex) wk.in-Known-witness_arg.is))
+                     (subst (λ r. elim r [
+                       | Err _ ↦ (er : List ℕ) × (known.match-fref.value ≡ Err er)
+                       | Ok w ↦
+                           elim known.match-fref.value [
+                             | Err _ ↦ Unit
+                             | Ok opt ↦
+                                 (cid : ℕ) × (fn_id : ℕ) × (fn_args ea : List Concrete)
+                                 × (resolve_gargs_known s0.env ex ≡ some ea)
+                                 × (opt ≡ some (record { kind = 1; id = cid; extra = 0 }))
+                                 × (s1.b ≡ s0.b)
+                                 × Learns s0.types.old s1.types.old (λ m. IsMethod m (value_of m w) tid midx (Ok (fn_id, fn_args)))
+                                 × CalleeAt s1.interner.old cid fn_id (fn_args ++ ea)
+                           ]
+                       ]) (sym hwit)
+                       (subst (λ res. elim res [
+                         | Err _ ↦ Unit
+                         | Ok opt ↦
+                             (cid : ℕ) × (fn_id : ℕ) × (fn_args ea : List Concrete)
+                             × (resolve_gargs_known s0.env ex ≡ some ea)
+                             × (opt ≡ some (record { kind = 1; id = cid; extra = 0 }))
+                             × (s1.b ≡ s0.b)
+                             × Learns s0.types.old s1.types.old (λ m. IsMethod m (value_of m wk.in_ok-witness.field-0) tid midx (Ok (fn_id, fn_args)))
+                             × CalleeAt s1.interner.old cid fn_id (fn_args ++ ea)
+                         ]) (sym (wm.value-is ∙ wk.value-is))
+                         (wk.intern_callee-cid-in-Known.result, wk.in_ok-fn_id.field-0.0, wk.in_ok-fn_id.field-0.1, eargs,
+                          h_ea, refl, ap (λ s. s.b) hself_w,
+                          subst (λ k. Learns s0.types.old k (λ m. IsMethod m (value_of m wk.in_ok-witness.field-0) tid midx (Ok wk.in_ok-fn_id.field-0))) (sym (ap (λ s. s.types.old) hself_w)) hlrn,
+                          subst (λ xs. CalleeAt s1.interner.old wk.intern_callee-cid-in-Known.result wk.in_ok-fn_id.field-0.0 xs) hfn_app hcat'))))
+              | inr (inl wft) ↦
+                  let em = rc_indirect_from_table s0 s1 wft.in-FromTable.field-0 tid midx ex wft.borrow-load_word.new wft.borrow-load_at.new wft.borrow-emit.new
+                    wft.wrapping_mul-off.result wft.ldur.result wm.ranges-method_idx.method_idx wft.wrapping_mul-off.ensures.value
+                    wft.load_word.ensures.value wft.load_word.ensures.kept wft.load_at.ensures.value
+                    wft.emit.ensures.value.0 wft.emit.ensures.value.1 wft.emit.ensures.value.2 wft.emit.ensures.value.3 wft.emit.ensures.value.4 wft.emit.ensures.value.5 wft.emit.ensures.value.6
+                    wft.ldur.ensures.value.1
+                    (ap (λ s. s.homes) (hself ∙ wft.self-is)) (ap (λ s. s.types) (hself ∙ wft.self-is))
+                    (ap (λ s. s.env) (hself ∙ wft.self-is)) (ap (λ s. s.interner) (hself ∙ wft.self-is))
+                    (ap (λ s. s.foreign_adapters) (hself ∙ wft.self-is)) (ap (λ s. s.b) (hself ∙ wft.self-is)) in
+                  (ap (λ s. s.homes) (hself ∙ wft.self-is) ∙ wft.load_word.ensures.value.0,
+                   ap (λ s. s.env) (hself ∙ wft.self-is) ∙ wft.load_word.ensures.value.2,
+                   ap (λ s. s.foreign_adapters) (hself ∙ wft.self-is) ∙ wft.load_word.ensures.kept.1,
+                   subst (Grows s0.types.old) (sym (ap (λ x. x.old) em.1)) (grows_refl s0.types.old),
+                   subst (InternerGrows s0.interner.old) (sym (ap (λ x. x.old) em.2)) (interner_grows_refl s0.interner.old),
+                   subst (λ fr. rc_body s0 s1 fr known.match-fref.value) (sym (wm.in-Method.is ∙ ap (λ a. FRef.Method a tid midx ex) wft.in-FromTable.is))
+                     (subst (EmitsIndirectCallee s0 s1 (FRef.Method (GenericArg.FromTable wft.in-FromTable.field-0) tid midx ex)) (sym (wm.value-is ∙ wft.value-is)) em))
+              | inr (inr wtp) ↦
+                  let em = rc_indirect_table_part s0 s1 wtp.in-TablePart.field-0 wtp.in-TablePart.field-1 tid midx ex wtp.borrow-load_word-in-TablePart.new
+                    wtp.borrow-load_at-in-TablePart.new wtp.borrow-load_at-in-TablePart-2.new wtp.borrow-emit-in-TablePart.new
+                    wtp.wrapping_add-poff.result wtp.wrapping_mul-moff.result wtp.ldur-in-TablePart.result
+                    wtp.ranges-part_idx.part_idx wm.ranges-method_idx.method_idx
+                    (wtp.wrapping_add-poff.ensures.value ∙ ap (λ z. Rattle.core.specs.Numbers.Int.wrapped 64 (z +ℤ pos 8)) wtp.wrapping_mul.ensures.value)
+                    wtp.wrapping_mul-moff.ensures.value
+                    wtp.load_word-in-TablePart.ensures.value wtp.load_word-in-TablePart.ensures.kept
+                    wtp.load_at-in-TablePart.ensures.value wtp.load_at-in-TablePart-2.ensures.value
+                    wtp.emit-in-TablePart.ensures.value.0 wtp.emit-in-TablePart.ensures.value.1 wtp.emit-in-TablePart.ensures.value.2 wtp.emit-in-TablePart.ensures.value.3 wtp.emit-in-TablePart.ensures.value.4 wtp.emit-in-TablePart.ensures.value.5 wtp.emit-in-TablePart.ensures.value.6
+                    wtp.ldur-in-TablePart.ensures.value.1
+                    (ap (λ s. s.homes) (hself ∙ wtp.self-is)) (ap (λ s. s.types) (hself ∙ wtp.self-is))
+                    (ap (λ s. s.env) (hself ∙ wtp.self-is)) (ap (λ s. s.interner) (hself ∙ wtp.self-is))
+                    (ap (λ s. s.foreign_adapters) (hself ∙ wtp.self-is)) (ap (λ s. s.b) (hself ∙ wtp.self-is)) in
+                  (ap (λ s. s.homes) (hself ∙ wtp.self-is) ∙ wtp.load_word-in-TablePart.ensures.value.0,
+                   ap (λ s. s.env) (hself ∙ wtp.self-is) ∙ wtp.load_word-in-TablePart.ensures.value.2,
+                   ap (λ s. s.foreign_adapters) (hself ∙ wtp.self-is) ∙ wtp.load_word-in-TablePart.ensures.kept.1,
+                   subst (Grows s0.types.old) (sym (ap (λ x. x.old) em.1)) (grows_refl s0.types.old),
+                   subst (InternerGrows s0.interner.old) (sym (ap (λ x. x.old) em.2)) (interner_grows_refl s0.interner.old),
+                   subst (λ fr. rc_body s0 s1 fr known.match-fref.value) (sym (wm.in-Method.is ∙ ap (λ a. FRef.Method a tid midx ex) wtp.in-TablePart.is))
+                     (subst (EmitsIndirectCallee s0 s1 (FRef.Method (GenericArg.TablePart wtp.in-TablePart.field-0 wtp.in-TablePart.field-1) tid midx ex)) (sym (wm.value-is ∙ wtp.value-is)) em))
+            ]
+        | inr (inr (inl wi)) ↦
+            let em = rc_indirect s0 s1 wi.in-Indirect.field-0 wi.borrow-load_word-in-Indirect.new wi.borrow-emit-in-Indirect.new wi.ldur-in-Indirect.result
+              wi.load_word-in-Indirect.ensures.value wi.load_word-in-Indirect.ensures.kept
+              wi.emit-in-Indirect.ensures.value.0 wi.emit-in-Indirect.ensures.value.1 wi.emit-in-Indirect.ensures.value.2 wi.emit-in-Indirect.ensures.value.3 wi.emit-in-Indirect.ensures.value.4 wi.emit-in-Indirect.ensures.value.5 wi.emit-in-Indirect.ensures.value.6
+              wi.ldur-in-Indirect.ensures.value.1
+              (ap (λ s. s.types) wi.end-self) (ap (λ s. s.interner) wi.end-self) (ap (λ s. s.b) wi.end-self) in
+            (ap (λ s. s.homes) wi.end-self ∙ wi.load_word-in-Indirect.ensures.value.0,
+             ap (λ s. s.env) wi.end-self ∙ wi.load_word-in-Indirect.ensures.value.2,
+             ap (λ s. s.foreign_adapters) wi.end-self ∙ wi.load_word-in-Indirect.ensures.kept.1,
+             subst (Grows s0.types.old) (sym (ap (λ x. x.old) em.1)) (grows_refl s0.types.old),
+             subst (InternerGrows s0.interner.old) (sym (ap (λ x. x.old) em.2)) (interner_grows_refl s0.interner.old),
+             subst (λ fr. rc_body s0 s1 fr known.match-fref.value) (sym wi.in-Indirect.is)
+               (subst (EmitsIndirectCallee s0 s1 (FRef.Indirect wi.in-Indirect.field-0)) (sym wi.value-is) em))
+        | inr (inr (inr wic)) ↦
+            let (hh, ht, he, ws, hw, hfr, hal, hlb, hpa, hfx, hsb, _, run) = wic.load_word-in-IndirectC.ensures.value in
+            let (hit, hfa) = wic.load_word-in-IndirectC.ensures.kept in
+            (hh, he, hfa, subst (Grows s0.types.old) (sym (ap (λ t. t.old) ht)) (grows_refl s0.types.old),
+             subst (InternerGrows s0.interner.old) (sym (ap (λ i. i.old) hit)) (interner_grows_refl s0.interner.old),
+             subst (λ fr. rc_body s0 s1 fr known.match-fref.value) (sym wic.in-IndirectC.is)
+               (wic.value-is, ht, hit, ws, hw, hfr, hal, hlb, hpa, hfx, hsb, run))
+      ]
+
+  pub impl-FnCtx-a-b-eval_function_pointer-returns {𝓁} : impl-FnCtx-a-b-eval_function_pointer-returns-goal {𝓁}
+  impl-FnCtx-a-b-eval_function_pointer-returns known =
+      let s0 = known.args.self.old in
+      let s1 = known.args.self.new in
+      elim known.after-match-fref.branch [
+        | inl wf ↦
+            let id = wf.in-Function.field-0 in
+            let gargs = wf.in-Function.field-1 in
+            let hself = wf.end-self in
+            let (hgr, hcat) = wf.intern_descriptor-cid.ensures.value in
+            let hit : s1.interner.old ≡ wf.borrow-intern_descriptor.new = ap (λ s. s.interner.old) hself in
+            let hb : s1.b ≡ wf.borrow-load_item_addr.new = ap (λ s. s.b) hself in
+            let hnil : wf.loop-ga.ga-iterator ≡ [] = (subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst wf.loop-ga.ga-iterator r wf.borrow-next.new) wf.in-None.is wf.next.ensures.value.lower).0 in
+            let hga_eq : resolve_gargs_known s0.env gargs ≡ some wf.loop-ga.concrete_args =
+              sym wf.loop-ga.invariant
+              ∙ ap (λ xs. elim (resolve_gargs_known s0.env xs) [ | none ↦ none | some rest ↦ some (wf.loop-ga.concrete_args ++ rest) ]) hnil
+              ∙ ap some (app_nil wf.loop-ga.concrete_args) in
+            let hia = subst (λ b. EmitsLoadItemAddr s0.b b 0 (record { kind = 2; id = wf.intern_descriptor-cid.result; extra = 0 }) 8) (sym hb) wf.load_item_addr.ensures.value in
+            let ok_r : Result Unit (List ℕ) = Ok tt in
+            (ap (λ s. s.homes) hself, ap (λ s. s.env) hself, ap (λ s. s.foreign_adapters) hself,
+             subst (Grows s0.types.old) (sym (ap (λ s. s.types.old) hself)) (grows_refl s0.types.old),
+             subst (InternerGrows s0.interner.old) (sym hit) hgr,
+             subst (λ fr. fp_body s0 s1 fr ok_r) (sym wf.in-Function.is)
+               (ap (λ s. s.types) hself,
+                subst (λ o. elim o [
+                  | none ↦ (e : List ℕ) × (ok_r ≡ Err e)
+                  | some cargs ↦
+                      (ok_r ≡ Ok tt) × (cid : ℕ)
+                      × CalleeAt s1.interner.old cid id cargs
+                      × EmitsLoadItemAddr s0.b s1.b 0 (record { kind = 2; id = cid; extra = 0 }) 8
+                  ]) (sym hga_eq)
+                  (refl, wf.intern_descriptor-cid.result,
+                   subst (λ it. CalleeAt it wf.intern_descriptor-cid.result id wf.loop-ga.concrete_args) (sym hit) hcat,
+                   hia)))
+        | inr (inl wm) ↦
+            let tid = wm.in-Method.field-1 in
+            let midx = wm.in-Method.field-2 in
+            let ex = wm.in-Method.field-3 in
+            let hself = wm.end-self in
+            elim wm.match-witness_arg.branch [
+              | inl wk ↦
+                  let hwit : value_at s0.env wk.in-Known-witness_arg.field-0 ≡ Ok wk.in_ok-witness.field-0 =
+                    sym wk.lookup-in-Known.ensures.value ∙ result_ok_of_map_err wk.in_ok-witness.is wk.map_err-witness.ensures.value in
+                  let hpair : wk.method.result ≡ Ok wk.in_ok-fn_id.field-0 =
+                    result_ok_of_map_err wk.in_ok-fn_id.is wk.map_err-fn_id.ensures.value in
+                  let hlrn : Learns s0.types.old wk.borrow-method.new (λ m. IsMethod m (value_of m wk.in_ok-witness.field-0) tid midx (Ok wk.in_ok-fn_id.field-0)) =
+                    subst (λ r. Learns s0.types.old wk.borrow-method.new (λ m. IsMethod m (value_of m wk.in_ok-witness.field-0) tid midx r)) hpair wk.method.ensures.value in
+                  let hself_w = hself ∙ wk.self-is in
+                  let hgr_t : Grows s0.types.old s1.types.old =
+                    subst (Grows s0.types.old) (sym (ap (λ s. s.types.old) hself_w)) (learns_grows hlrn) in
+                  let (hgr_i, hcat) = wk.intern_descriptor-cid-in-Known.ensures.value in
+                  let hit : s1.interner.old ≡ wk.borrow-intern_descriptor-in-Known.new = ap (λ s. s.interner.old) hself_w in
+                  let hb : s1.b ≡ wk.borrow-load_item_addr-in-Known.new = ap (λ s. s.b) hself_w in
+                  let hnil : wk.loop-ea.ea-iterator ≡ [] = (subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst wk.loop-ea.ea-iterator r wk.borrow-next-in-Known.new) wk.in-None-next.is wk.next-in-Known.ensures.value.lower).0 in
+                  let (eargs, h_ea, hfn_app) =
+                    elim (resolve_gargs_known s0.env ex) as (λ o. resolve_gargs_known s0.env ex ≡ o → elim o [ | none ↦ none | some rest ↦ some (wk.in_ok-fn_id.field-0.1 ++ rest) ] ≡ some wk.loop-ea.fn_args → (eargs : List Concrete) × (resolve_gargs_known s0.env ex ≡ some eargs) × (wk.loop-ea.fn_args ≡ wk.in_ok-fn_id.field-0.1 ++ eargs)) [
+                      | none ↦ λ _ h. absurd (none-ne-some wk.loop-ea.fn_args h)
+                      | some eargs ↦ λ heq h. (eargs, heq, sym (some_inj.0 h))
+                    ] refl
+                    (sym wk.loop-ea.invariant
+                     ∙ ap (λ xs. elim (resolve_gargs_known s0.env xs) [ | none ↦ none | some rest ↦ some (wk.loop-ea.fn_args ++ rest) ]) hnil
+                     ∙ ap some (app_nil wk.loop-ea.fn_args)) in
+                  let hia = subst (λ b. EmitsLoadItemAddr s0.b b 0 (record { kind = 2; id = wk.intern_descriptor-cid-in-Known.result; extra = 0 }) 8) (sym hb) wk.load_item_addr-in-Known.ensures.value in
+                  (ap (λ s. s.homes) hself_w, ap (λ s. s.env) hself_w, ap (λ s. s.foreign_adapters) hself_w,
+                   hgr_t,
+                   subst (InternerGrows s0.interner.old) (sym hit) hgr_i,
+                   subst (λ fr. fp_body s0 s1 fr (Ok tt)) (sym (wm.in-Method.is ∙ ap (λ a. FRef.Method a tid midx ex) wk.in-Known-witness_arg.is))
+                     (subst (λ r. elim r [
+                       | Err _ ↦ (er : List ℕ) × (Ok tt ≡ Err er)
+                       | Ok w ↦
+                           (cid : ℕ) × (fn_id : ℕ) × (fn_args ea : List Concrete)
+                           × (resolve_gargs_known s0.env ex ≡ some ea)
+                           × Learns s0.types.old s1.types.old (λ m. IsMethod m (value_of m w) tid midx (Ok (fn_id, fn_args)))
+                           × CalleeAt s1.interner.old cid fn_id (fn_args ++ ea)
+                           × EmitsLoadItemAddr s0.b s1.b 0 (record { kind = 2; id = cid; extra = 0 }) 8
+                       ]) (sym hwit)
+                       (wk.intern_descriptor-cid-in-Known.result, wk.in_ok-fn_id.field-0.0, wk.in_ok-fn_id.field-0.1, eargs,
+                        h_ea,
+                        subst (λ k. Learns s0.types.old k (λ m. IsMethod m (value_of m wk.in_ok-witness.field-0) tid midx (Ok wk.in_ok-fn_id.field-0))) (sym (ap (λ s. s.types.old) hself_w)) hlrn,
+                        subst (λ xs. CalleeAt s1.interner.old wk.intern_descriptor-cid-in-Known.result wk.in_ok-fn_id.field-0.0 xs) hfn_app (subst (λ it. CalleeAt it wk.intern_descriptor-cid-in-Known.result wk.in_ok-fn_id.field-0.0 wk.loop-ea.fn_args) (sym hit) hcat),
+                        hia)))
+              | inr (inl wft) ↦
+                  let em = fp_indirect_from_table s0 s1 wft.in-FromTable.field-0 tid midx ex wft.borrow-load_word.new wft.borrow-load_at.new
+                    wft.wrapping_mul-off.result wm.ranges-method_idx.method_idx wft.wrapping_mul-off.ensures.value
+                    wft.load_word.ensures.value wft.load_word.ensures.kept wft.load_at.ensures.value
+                    (ap (λ s. s.types) (hself ∙ wft.self-is)) (ap (λ s. s.interner) (hself ∙ wft.self-is)) (ap (λ s. s.b) (hself ∙ wft.self-is)) in
+                  (ap (λ s. s.homes) (hself ∙ wft.self-is) ∙ wft.load_word.ensures.value.0,
+                   ap (λ s. s.env) (hself ∙ wft.self-is) ∙ wft.load_word.ensures.value.2,
+                   ap (λ s. s.foreign_adapters) (hself ∙ wft.self-is) ∙ wft.load_word.ensures.kept.1,
+                   subst (Grows s0.types.old) (sym (ap (λ x. x.old) em.1)) (grows_refl s0.types.old),
+                   subst (InternerGrows s0.interner.old) (sym (ap (λ x. x.old) em.2)) (interner_grows_refl s0.interner.old),
+                   subst (λ fr. fp_body s0 s1 fr (Ok tt)) (sym (wm.in-Method.is ∙ ap (λ a. FRef.Method a tid midx ex) wft.in-FromTable.is)) em)
+              | inr (inr wtp) ↦
+                  let em = fp_indirect_table_part s0 s1 wtp.in-TablePart.field-0 wtp.in-TablePart.field-1 tid midx ex wtp.borrow-load_word-in-TablePart.new
+                    wtp.borrow-load_at-in-TablePart.new wtp.borrow-load_at-in-TablePart-2.new
+                    wtp.wrapping_add-poff.result wtp.wrapping_mul-moff.result wtp.ranges-part_idx.part_idx wm.ranges-method_idx.method_idx
+                    (wtp.wrapping_add-poff.ensures.value ∙ ap (λ z. Rattle.core.specs.Numbers.Int.wrapped 64 (z +ℤ pos 8)) wtp.wrapping_mul.ensures.value)
+                    wtp.wrapping_mul-moff.ensures.value
+                    wtp.load_word-in-TablePart.ensures.value wtp.load_word-in-TablePart.ensures.kept
+                    wtp.load_at-in-TablePart.ensures.value wtp.load_at-in-TablePart-2.ensures.value
+                    (ap (λ s. s.types) (hself ∙ wtp.self-is)) (ap (λ s. s.interner) (hself ∙ wtp.self-is)) (ap (λ s. s.b) (hself ∙ wtp.self-is)) in
+                  (ap (λ s. s.homes) (hself ∙ wtp.self-is) ∙ wtp.load_word-in-TablePart.ensures.value.0,
+                   ap (λ s. s.env) (hself ∙ wtp.self-is) ∙ wtp.load_word-in-TablePart.ensures.value.2,
+                   ap (λ s. s.foreign_adapters) (hself ∙ wtp.self-is) ∙ wtp.load_word-in-TablePart.ensures.kept.1,
+                   subst (Grows s0.types.old) (sym (ap (λ x. x.old) em.1)) (grows_refl s0.types.old),
+                   subst (InternerGrows s0.interner.old) (sym (ap (λ x. x.old) em.2)) (interner_grows_refl s0.interner.old),
+                   subst (λ fr. fp_body s0 s1 fr (Ok tt)) (sym (wm.in-Method.is ∙ ap (λ a. FRef.Method a tid midx ex) wtp.in-TablePart.is)) em)
+            ]
+        | inr (inr wic) ↦
+            let (hh, ht, he, ws, hw, hfr, hal, hlb, hpa, hfx, hsb, _, run) = wic.load_word-2.ensures.value in
+            let (hit, hfa) = wic.load_word-2.ensures.kept in
+            (hh, he, hfa, subst (Grows s0.types.old) (sym (ap (λ t. t.old) ht)) (grows_refl s0.types.old),
+             subst (InternerGrows s0.interner.old) (sym (ap (λ i. i.old) hit)) (interner_grows_refl s0.interner.old),
+             elim wic.after-match-fref-2.branch [
+               | inl wi ↦
+                   let hop : wic.after-match-fref-2.op.now ≡ wi.in-Indirect.field-0 = ap (λ r. r.now) wi.op-is in
+                   subst (λ fr. fp_body s0 s1 fr (Ok tt)) (sym wi.in-Indirect.is)
+                     (refl, ht, hit, ws, hw, hfr, hal, hlb, hpa, hfx, hsb,
+                      subst (λ op. Execs ws (LoadWordPre s0.b.frame s0.homes op) (λ before after. (after.registers.x 0 ≡ eval_word_op s0.homes before op) × Frame (λ i. eqb i 0 || eqb i 15) false false false before after)) hop run)
+               | inr wi ↦
+                   let hop : wic.after-match-fref-2.op.now ≡ wi.in-IndirectC.field-0 = ap (λ r. r.now) wi.op-is in
+                   subst (λ fr. fp_body s0 s1 fr (Ok tt)) (sym wi.in-IndirectC.is)
+                     (refl, ht, hit, ws, hw, hfr, hal, hlb, hpa, hfx, hsb,
+                      subst (λ op. Execs ws (LoadWordPre s0.b.frame s0.homes op) (λ before after. (after.registers.x 0 ≡ eval_word_op s0.homes before op) × Frame (λ i. eqb i 0 || eqb i 15) false false false before after)) hop run)
+             ])
+      ]

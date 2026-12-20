@@ -13,8 +13,8 @@ from Rattle.arm64_buf.specs use BufAppended, LastNotStore, PatchesInBounds, Reso
 from Rattle.arm64_buf.types use CodeBuf
 from Rattle.arm64_emit.specs use
     BufExtends, EvalPlacePre, OperandSize, ReadVariantPre, WordSizeOk, WriteOpPre, drop, eval_word_op,
-    is_identity_tags, projs_word_ok, shape_tags, shape_tags_from, shape_vc, unwrap_u32,
-    variant_of_tags, walk, walk_ty
+    is_identity_tags, projs_word_ok, resolve_gargs_known, resolve_gargs_strict, shape_tags,
+    shape_tags_from, shape_vc, unwrap_u32, variant_of_tags, walk, walk_ty
 from Rattle.layout.specs.Errors use to_maybe
 from Rattle.layout.specs.Interpreting use Owns
 from Rattle.layout.specs.Internal.Lookups use handle_for
@@ -33,7 +33,9 @@ from std.Bool use cond, false, true, ◌||◌
 from std.List use List, ◌++◌
 from std.Logic use ◌⊎◌
 from Rattle.arm64_emit.crate.given use
-    impl-FnCtx-a-b-emit_read_variant-given, impl-FnCtx-a-b-eval_place-given, impl-FnCtx-a-b-write_operand_to-given
+    impl-FnCtx-a-b-emit_read_variant-given, impl-FnCtx-a-b-eval_function_pointer-given,
+    impl-FnCtx-a-b-eval_place-given, impl-FnCtx-a-b-resolve_callee-given,
+    impl-FnCtx-a-b-write_operand_to-given
 from std.Path use ◌≡◌
 
 abbrev pub impl-FnCtx-a-b-write_operand_to {𝓁} : impl-FnCtx-a-b-write_operand_to-given {𝓁, _}
@@ -143,4 +145,44 @@ impl-FnCtx-a-b-emit_read_variant = record {
                × (mid.registers.x 0 ≡ v_all)
                × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before mid))
             before);
+}
+
+abbrev pub impl-FnCtx-a-b-resolve_callee {𝓁} : impl-FnCtx-a-b-resolve_callee-given {𝓁, _}
+impl-FnCtx-a-b-resolve_callee = record {
+  loop-ga = λ it.
+    elim (resolve_gargs_strict it.args.self.old.env it.ga-iterator) [
+      | none ↦ none
+      | some rest ↦ some (it.concrete_args ++ rest)
+    ]
+    ≡ resolve_gargs_strict it.args.self.old.env it.gargs.now;
+
+  loop-ea = λ it.
+    elim (resolve_gargs_known it.args.self.old.env it.ea-iterator) [
+      | none ↦ none
+      | some rest ↦ some (it.fn_args ++ rest)
+    ]
+    ≡ elim (resolve_gargs_known it.args.self.old.env it.extra_args.now) [
+        | none ↦ none
+        | some rest ↦ some (it.fn_args-initial ++ rest)
+      ];
+}
+
+abbrev pub impl-FnCtx-a-b-eval_function_pointer {𝓁} : impl-FnCtx-a-b-eval_function_pointer-given {𝓁, _}
+impl-FnCtx-a-b-eval_function_pointer = record {
+  loop-ga = λ it.
+    elim (resolve_gargs_known it.args.self.old.env it.ga-iterator) [
+      | none ↦ none
+      | some rest ↦ some (it.concrete_args ++ rest)
+    ]
+    ≡ resolve_gargs_known it.args.self.old.env it.gargs.now;
+
+  loop-ea = λ it.
+    elim (resolve_gargs_known it.args.self.old.env it.ea-iterator) [
+      | none ↦ none
+      | some rest ↦ some (it.fn_args ++ rest)
+    ]
+    ≡ elim (resolve_gargs_known it.args.self.old.env it.extra_args.now) [
+        | none ↦ none
+        | some rest ↦ some (it.fn_args-initial ++ rest)
+      ];
 }
