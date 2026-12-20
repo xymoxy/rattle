@@ -77,6 +77,67 @@ for _n, _c in (("movz", 0xd2800000), ("movk", 0xf2800000), ("movn", 0x92800000))
         proof=f"""
       let (hrd, himm, hhw) = known.requires in
       pack_mov_wide 0x{_c:08x} known.args.rd known.args.imm16 known.args.hw omega hrd himm hhw""")
+def rrr(name, const, new=False):
+    """`CONST | rd_rn_rm(rd, rn, rm)`."""
+    enc(name, [("rd", "reg"), ("rn", "reg"), ("rm", "reg")],
+        f"0x{const:08x} + rm * 65536 + rn * 32 + rd", new=new,
+        proof=f"""
+      let (hrd, hrn, hrm) = known.requires in
+      ap (bit_or 0x{const:08x}) known.rd_rn_rm.ensures.value
+      ∙ bit_or_op_rd_rn_rm 0x{const:08x} known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm""")
+
+
+def rr(name, const, new=False, a="rd", b="rn"):
+    """`CONST | rd_rn(a, b)`."""
+    enc(name, [(a, "reg"), (b, "reg")], f"0x{const:08x} + {b} * 32 + {a}", new=new,
+        proof=f"""
+      let (hrd, hrn) = known.requires in
+      ap (bit_or 0x{const:08x}) known.rd_rn.ensures.value
+      ∙ bit_or_aligned 0x{const:08x} (known.args.{b} * 32 + known.args.{a}) 10 omega (omega only (hrd, hrn))
+      ∙ omega""")
+
+
+rrr("sub_reg", 0xCB000000)
+rrr("orr_reg", 0xAA000000, new=True)
+rr("rbit", 0xDAC00000, new=True)
+rr("clz", 0xDAC01000, new=True)
+rr("rev64", 0xDAC00C00, new=True)
+rr("rev32", 0x5AC00800, new=True)
+rr("rev16", 0x5AC00400, new=True)
+enc("neg_reg", [("rd", "reg"), ("rm", "reg")], "w_sub_reg rd 31 rm", new=True)
+enc("mvn_reg", [("rd", "reg"), ("rm", "reg")], "0xaa2003e0 + rm * 65536 + rd", new=True,
+    proof="""
+      let (hrd, hrm) = known.requires in
+      let h1 : ((bit_and known.args.rm 31) * 65536) % 2 ^ 32 ≡ known.args.rm * 65536 =
+        ap (λ x. (x * 65536) % 2 ^ 32) (bit_and_lt known.args.rm 5 hrm) ∙ mod32_id _ (omega only hrm) in
+      let h2 : bit_and known.args.rd 31 ≡ known.args.rd = bit_and_lt known.args.rd 5 hrd in
+      let s1 : bit_or 0xaa2003e0 (known.args.rm * 65536) ≡ 0xaa2003e0 + known.args.rm * 65536 =
+        bit_or_window_add 0xaa2003e0 known.args.rm 16 5 refl hrm in
+      let s2 : bit_or (0xaa2003e0 + known.args.rm * 65536) known.args.rd ≡ 0xaa2003e0 + known.args.rm * 65536 + known.args.rd =
+        bit_or_aligned (0xaa2003e0 + known.args.rm * 65536) known.args.rd 5 omega hrd in
+      ap (λ x. bit_or (bit_or 0xaa2003e0 x) (bit_and known.args.rd 31)) h1
+      ∙ ap (λ y. bit_or (bit_or 0xaa2003e0 (known.args.rm * 65536)) y) h2
+      ∙ ap (λ t. bit_or t known.args.rd) s1
+      ∙ s2""")
+enc("lsr_imm", [("rd", "reg"), ("rn", "reg"), ("k", "any")], "w_ubfm64 rd rn (k % 64) 63", new=True,
+    proof="""
+      known.ubfm64.ensures.word
+      ∙ ap (λ i. w_ubfm64 known.args.rd known.args.rn i 63) (bit_and_mask known.args.k 6)""")
+
+rr("cnt_8b", 0x0E205800, new=True, a="vd", b="vn")
+rr("addv_8b", 0x0E31B800, new=True, a="vd", b="vn")
+rr("umov_b0", 0x0E013C00, new=True, b="vn")
+enc("lsl_imm", [("rd", "reg"), ("rn", "reg"), ("k", "any")],
+    "cond (eqb (k % 64) 0) (w_mov_reg rd rn) (w_ubfm64 rd rn (64 - k % 64) (63 - k % 64))", new=True,
+    proof="""
+      let hs : known.s.result ≡ known.args.k % 64 = known.s.is ∙ bit_and_mask known.args.k 6 in
+      elim known.if-s-eq0.branch [
+        | inl way ↦ grind_qf only (way.value-is, way.mov_reg.ensures.word, hs, way.if-s-eq0.is)
+        | inr way ↦
+            let h1 = way.wrapping_sub.ensures.exact (omega only hs) in
+            let h2 = way.wrapping_sub-else-s-eq0.ensures.exact (omega only hs) in
+            grind_qf only (way.value-is, way.ubfm64.ensures.word, hs, way.if-s-eq0.is, h1, h2)
+      ]""")
 enc("uxt", [("w", "width"), ("rd", "reg"), ("rn", "reg")],
     clauses=[("Width.B8", "w_ubfm64 rd rn 0 7"), ("Width.B16", "w_ubfm64 rd rn 0 15"),
              ("Width.B32", "w_ubfm64 rd rn 0 31"), ("Width.B64", "w_mov_reg rd rn")])
@@ -130,6 +191,7 @@ def specs_text():
         "",
         "from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌",
         "from Rattle.arm64_encoders.types use Cond, Width",
+        "from native.Bool use eqb",
         "from std.Bool use Bool, cond, false, true",
         "from std.Path use ◌≡◌",
         "",
@@ -156,10 +218,12 @@ def proofs_text(lib_text):
         "-- Each encoder returns the word that `specs.w_NAME` says.",
         "",
         "from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌",
-        "from Arm64Stage2.Bits use bit_and_lt, bit_or_aligned, bit_or_shift_add",
+        "from Arm64Stage2.Bits use bit_and_lt, bit_and_mask, bit_or_aligned, bit_or_shift_add",
+        "from Rattle.arm64_encoders.specs.Words use w_ubfm64",
         "from native.Bits use bit_and-bit_or_distrib_left, bit_and-bit_or_distrib_right, bit_and-eq-zero, bit_and_comm, bit_or-eq-add, mul-two-pow-bit_and, two-pow-le-two-pow, two-pow-pos",
         "from native.Nat use mod-eq_of_lt, mod-lt, pow-add",
         "from RattleGenerated.Prelude use ThisTarget",
+        "from std.Logic use inl, inr",
         "from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌",
         "",
         "mod Words ⦃this_target : ThisTarget⦄ where",

@@ -5,10 +5,12 @@
 -- Each encoder returns the word that `specs.w_NAME` says.
 
 from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Arm64Stage2.Bits use bit_and_lt, bit_or_aligned, bit_or_shift_add
+from Arm64Stage2.Bits use bit_and_lt, bit_and_mask, bit_or_aligned, bit_or_shift_add
+from Rattle.arm64_encoders.specs.Words use w_ubfm64
 from native.Bits use bit_and-bit_or_distrib_left, bit_and-bit_or_distrib_right, bit_and-eq-zero, bit_and_comm, bit_or-eq-add, mul-two-pow-bit_and, two-pow-le-two-pow, two-pow-pos
 from native.Nat use mod-eq_of_lt, mod-lt, pow-add
 from RattleGenerated.Prelude use ThisTarget
+from std.Logic use inl, inr
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 mod Words ⦃this_target : ThisTarget⦄ where
@@ -109,7 +111,7 @@ pack_bfm op rr immr imms hop hrr hir his =
 
 mod _ where
   from Rattle.arm64_encoders.crate.needs use
-      ubfm64-returns-clause-word-goal, sbfm64-returns-clause-word-goal, mov_reg-returns-clause-word-goal, movz-returns-clause-word-goal, movk-returns-clause-word-goal, movn-returns-clause-word-goal
+      ubfm64-returns-clause-word-goal, sbfm64-returns-clause-word-goal, mov_reg-returns-clause-word-goal, movz-returns-clause-word-goal, movk-returns-clause-word-goal, movn-returns-clause-word-goal, sub_reg-returns-clause-word-goal, orr_reg-returns-clause-word-goal, rbit-returns-clause-word-goal, clz-returns-clause-word-goal, rev64-returns-clause-word-goal, rev32-returns-clause-word-goal, rev16-returns-clause-word-goal, mvn_reg-returns-clause-word-goal, lsr_imm-returns-clause-word-goal, cnt_8b-returns-clause-word-goal, addv_8b-returns-clause-word-goal, umov_b0-returns-clause-word-goal, lsl_imm-returns-clause-word-goal
 
   pub ubfm64-returns-clause-word {𝓁} : ubfm64-returns-clause-word-goal {𝓁}
   ubfm64-returns-clause-word known =
@@ -156,4 +158,103 @@ mod _ where
   movn-returns-clause-word known =
         let (hrd, himm, hhw) = known.requires in
         pack_mov_wide 0x92800000 known.args.rd known.args.imm16 known.args.hw omega hrd himm hhw
+
+  pub sub_reg-returns-clause-word {𝓁} : sub_reg-returns-clause-word-goal {𝓁}
+  sub_reg-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0xcb000000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0xcb000000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub orr_reg-returns-clause-word {𝓁} : orr_reg-returns-clause-word-goal {𝓁}
+  orr_reg-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0xaa000000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0xaa000000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub rbit-returns-clause-word {𝓁} : rbit-returns-clause-word-goal {𝓁}
+  rbit-returns-clause-word known =
+        let (hrd, hrn) = known.requires in
+        ap (bit_or 0xdac00000) known.rd_rn.ensures.value
+        ∙ bit_or_aligned 0xdac00000 (known.args.rn * 32 + known.args.rd) 10 omega (omega only (hrd, hrn))
+        ∙ omega
+
+  pub clz-returns-clause-word {𝓁} : clz-returns-clause-word-goal {𝓁}
+  clz-returns-clause-word known =
+        let (hrd, hrn) = known.requires in
+        ap (bit_or 0xdac01000) known.rd_rn.ensures.value
+        ∙ bit_or_aligned 0xdac01000 (known.args.rn * 32 + known.args.rd) 10 omega (omega only (hrd, hrn))
+        ∙ omega
+
+  pub rev64-returns-clause-word {𝓁} : rev64-returns-clause-word-goal {𝓁}
+  rev64-returns-clause-word known =
+        let (hrd, hrn) = known.requires in
+        ap (bit_or 0xdac00c00) known.rd_rn.ensures.value
+        ∙ bit_or_aligned 0xdac00c00 (known.args.rn * 32 + known.args.rd) 10 omega (omega only (hrd, hrn))
+        ∙ omega
+
+  pub rev32-returns-clause-word {𝓁} : rev32-returns-clause-word-goal {𝓁}
+  rev32-returns-clause-word known =
+        let (hrd, hrn) = known.requires in
+        ap (bit_or 0x5ac00800) known.rd_rn.ensures.value
+        ∙ bit_or_aligned 0x5ac00800 (known.args.rn * 32 + known.args.rd) 10 omega (omega only (hrd, hrn))
+        ∙ omega
+
+  pub rev16-returns-clause-word {𝓁} : rev16-returns-clause-word-goal {𝓁}
+  rev16-returns-clause-word known =
+        let (hrd, hrn) = known.requires in
+        ap (bit_or 0x5ac00400) known.rd_rn.ensures.value
+        ∙ bit_or_aligned 0x5ac00400 (known.args.rn * 32 + known.args.rd) 10 omega (omega only (hrd, hrn))
+        ∙ omega
+
+  pub mvn_reg-returns-clause-word {𝓁} : mvn_reg-returns-clause-word-goal {𝓁}
+  mvn_reg-returns-clause-word known =
+        let (hrd, hrm) = known.requires in
+        let h1 : ((bit_and known.args.rm 31) * 65536) % 2 ^ 32 ≡ known.args.rm * 65536 =
+          ap (λ x. (x * 65536) % 2 ^ 32) (bit_and_lt known.args.rm 5 hrm) ∙ mod32_id _ (omega only hrm) in
+        let h2 : bit_and known.args.rd 31 ≡ known.args.rd = bit_and_lt known.args.rd 5 hrd in
+        let s1 : bit_or 0xaa2003e0 (known.args.rm * 65536) ≡ 0xaa2003e0 + known.args.rm * 65536 =
+          bit_or_window_add 0xaa2003e0 known.args.rm 16 5 refl hrm in
+        let s2 : bit_or (0xaa2003e0 + known.args.rm * 65536) known.args.rd ≡ 0xaa2003e0 + known.args.rm * 65536 + known.args.rd =
+          bit_or_aligned (0xaa2003e0 + known.args.rm * 65536) known.args.rd 5 omega hrd in
+        ap (λ x. bit_or (bit_or 0xaa2003e0 x) (bit_and known.args.rd 31)) h1
+        ∙ ap (λ y. bit_or (bit_or 0xaa2003e0 (known.args.rm * 65536)) y) h2
+        ∙ ap (λ t. bit_or t known.args.rd) s1
+        ∙ s2
+
+  pub lsr_imm-returns-clause-word {𝓁} : lsr_imm-returns-clause-word-goal {𝓁}
+  lsr_imm-returns-clause-word known =
+        known.ubfm64.ensures.word
+        ∙ ap (λ i. w_ubfm64 known.args.rd known.args.rn i 63) (bit_and_mask known.args.k 6)
+
+  pub cnt_8b-returns-clause-word {𝓁} : cnt_8b-returns-clause-word-goal {𝓁}
+  cnt_8b-returns-clause-word known =
+        let (hrd, hrn) = known.requires in
+        ap (bit_or 0x0e205800) known.rd_rn.ensures.value
+        ∙ bit_or_aligned 0x0e205800 (known.args.vn * 32 + known.args.vd) 10 omega (omega only (hrd, hrn))
+        ∙ omega
+
+  pub addv_8b-returns-clause-word {𝓁} : addv_8b-returns-clause-word-goal {𝓁}
+  addv_8b-returns-clause-word known =
+        let (hrd, hrn) = known.requires in
+        ap (bit_or 0x0e31b800) known.rd_rn.ensures.value
+        ∙ bit_or_aligned 0x0e31b800 (known.args.vn * 32 + known.args.vd) 10 omega (omega only (hrd, hrn))
+        ∙ omega
+
+  pub umov_b0-returns-clause-word {𝓁} : umov_b0-returns-clause-word-goal {𝓁}
+  umov_b0-returns-clause-word known =
+        let (hrd, hrn) = known.requires in
+        ap (bit_or 0x0e013c00) known.rd_rn.ensures.value
+        ∙ bit_or_aligned 0x0e013c00 (known.args.vn * 32 + known.args.rd) 10 omega (omega only (hrd, hrn))
+        ∙ omega
+
+  pub lsl_imm-returns-clause-word {𝓁} : lsl_imm-returns-clause-word-goal {𝓁}
+  lsl_imm-returns-clause-word known =
+        let hs : known.s.result ≡ known.args.k % 64 = known.s.is ∙ bit_and_mask known.args.k 6 in
+        elim known.if-s-eq0.branch [
+          | inl way ↦ grind_qf only (way.value-is, way.mov_reg.ensures.word, hs, way.if-s-eq0.is)
+          | inr way ↦
+              let h1 = way.wrapping_sub.ensures.exact (omega only hs) in
+              let h2 = way.wrapping_sub-else-s-eq0.ensures.exact (omega only hs) in
+              grind_qf only (way.value-is, way.ubfm64.ensures.word, hs, way.if-s-eq0.is, h1, h2)
+        ]
 

@@ -6,6 +6,7 @@
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_encoders.types use Cond, Width
+from native.Bool use eqb
 from std.Bool use Bool, cond, false, true
 from std.Path use ◌≡◌
 
@@ -26,6 +27,48 @@ w_movk rd imm16 hw = 0xf2800000 + hw * 2 ^ 21 + imm16 * 32 + rd
 
 abbrev pub w_movn : ℕ → ℕ → ℕ → ℕ
 w_movn rd imm16 hw = 0x92800000 + hw * 2 ^ 21 + imm16 * 32 + rd
+
+abbrev pub w_sub_reg : ℕ → ℕ → ℕ → ℕ
+w_sub_reg rd rn rm = 0xcb000000 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_orr_reg : ℕ → ℕ → ℕ → ℕ
+w_orr_reg rd rn rm = 0xaa000000 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_rbit : ℕ → ℕ → ℕ
+w_rbit rd rn = 0xdac00000 + rn * 32 + rd
+
+abbrev pub w_clz : ℕ → ℕ → ℕ
+w_clz rd rn = 0xdac01000 + rn * 32 + rd
+
+abbrev pub w_rev64 : ℕ → ℕ → ℕ
+w_rev64 rd rn = 0xdac00c00 + rn * 32 + rd
+
+abbrev pub w_rev32 : ℕ → ℕ → ℕ
+w_rev32 rd rn = 0x5ac00800 + rn * 32 + rd
+
+abbrev pub w_rev16 : ℕ → ℕ → ℕ
+w_rev16 rd rn = 0x5ac00400 + rn * 32 + rd
+
+abbrev pub w_neg_reg : ℕ → ℕ → ℕ
+w_neg_reg rd rm = w_sub_reg rd 31 rm
+
+abbrev pub w_mvn_reg : ℕ → ℕ → ℕ
+w_mvn_reg rd rm = 0xaa2003e0 + rm * 65536 + rd
+
+abbrev pub w_lsr_imm : ℕ → ℕ → ℕ → ℕ
+w_lsr_imm rd rn k = w_ubfm64 rd rn (k % 64) 63
+
+abbrev pub w_cnt_8b : ℕ → ℕ → ℕ
+w_cnt_8b vd vn = 0x0e205800 + vn * 32 + vd
+
+abbrev pub w_addv_8b : ℕ → ℕ → ℕ
+w_addv_8b vd vn = 0x0e31b800 + vn * 32 + vd
+
+abbrev pub w_umov_b0 : ℕ → ℕ → ℕ
+w_umov_b0 rd vn = 0x0e013c00 + vn * 32 + rd
+
+abbrev pub w_lsl_imm : ℕ → ℕ → ℕ → ℕ
+w_lsl_imm rd rn k = cond (eqb (k % 64) 0) (w_mov_reg rd rn) (w_ubfm64 rd rn (64 - k % 64) (63 - k % 64))
 
 abbrev pub w_uxt : Width → ℕ → ℕ → ℕ
 w_uxt Width.B8 rd rn = w_ubfm64 rd rn 0 7

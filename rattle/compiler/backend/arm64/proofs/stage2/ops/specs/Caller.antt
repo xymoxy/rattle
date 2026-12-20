@@ -1,0 +1,71 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How a caller uses the contracts of `stage2/ops`: from what Stage 1 says of a list of words
+-- (`CorrectUnary` and its kin) to `Execs`, the form that Stage 2 composes, with the operand in X0
+-- and the result in X0.
+
+from Arm64Ops.Results use CorrectUnary, Done
+from Arm64Ops.Run use x
+from Arm64Ops.Spec use Holds, encoded, is_scratch
+use Arm64Ops.Spec as S1
+use Arm64Stage2.Exec as E
+from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌
+from Rattle.arm64_buf.types use CodeBuf
+from Rattle.arm64_ops.specs use EmitsUnaryInt
+from Rattle.arm64_ops.specs.Meaning use int_ty_of, unary_op_of
+from Rattle.arm64_ops.types use UnaryOp
+from RattleLanguage.Operators use unary_value
+from RattleLanguage.Value use int
+from std.List use ◌++◌
+from RattleArm64.Step use Registers
+from RattleFunction.Processor use Cpu, Image, Rights
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Syntax use IntTy as LangTy
+from Rattle.arm64_ops.types use IntTy
+from RattleLanguage.Value use Value, fits
+from native.List use length
+from std.Bool use true
+from std.List use List
+from std.Option use Option, some
+from std.Path use ◌≡◌
+
+-- What Stage 1 reaches, Stage 2 reaches.
+pub reaches_exec : {image : Image} {rights : Rights} {P Q : Cpu Registers → Type 0} {cpu : Cpu Registers}
+    → S1.Reaches image rights P cpu
+    → ((c : Cpu Registers) → P c → Q c)
+    → E.Reaches image rights Q cpu
+reaches_exec (S1.Reaches.arrived p) f = E.Reaches.arrived (f _ p)
+reaches_exec (S1.Reaches.onward may go) f =
+    E.Reaches.onward may λ next taken. reaches_exec (go next taken) f
+
+pub loaded_s1 : {image : Image} {base : ℕ} {words : List ℕ}
+    → E.Loaded image base words → S1.Loaded image base words
+loaded_s1 code = record { fetched = code.fetched }
+
+-- One operand of `ty` in X0: the words run to their end, and leave `v` in X0 and touch no
+-- memory, nor any register but the scratch ones. `Done` says it all.
+pub unary_execs : (f : LangTy → ℤ → Option Value) (ty : LangTy) (ws : List ℕ)
+    → CorrectUnary f ty ws
+    → (a : ℤ) (v : Value)
+    → fits ty a ≡ true
+    → f ty a ≡ some v
+    → E.Execs ws (λ rights cpu. Holds ty (x cpu 0) a)
+        (λ before after. Done (length ws) is_scratch 0 (λ end. x end 0 % 2 ^ 64 ≡ encoded v) before after)
+unary_execs f ty ws correct a v fit gives image rights cpu start code pre =
+    reaches_exec (correct a v fit gives image rights cpu start (loaded_s1 code) pre)
+      (λ after done. (done.next, done))
+
+-- What `emit_unary_int` promises, as a caller (the one for `Rvalue::UnaryOp`) takes it: the words
+-- appended, and what they do for an operand in X0 that the language gives a result for.
+pub emits_unary_execs : (old new : CodeBuf) (op : UnaryOp) (ity : IntTy)
+    → EmitsUnaryInt old new op ity
+    → (ws : List ℕ) × (new.words ≡ old.words ++ ws)
+      × ((a : ℤ) (v : Value)
+          → fits (int_ty_of ity) a ≡ true
+          → unary_value (unary_op_of op) (int (int_ty_of ity) a) ≡ some v
+          → E.Execs ws (λ rights cpu. Holds (int_ty_of ity) (x cpu 0) a)
+              (λ before after. Done (length ws) is_scratch 0 (λ end. x end 0 % 2 ^ 64 ≡ encoded v) before after))
+emits_unary_execs old new op ity (ws, (words, _, _, _, _, _, _), correct) =
+    (ws, words,
+     λ a v fit gives. unary_execs (λ ty a. unary_value (unary_op_of op) (int ty a)) (int_ty_of ity) ws correct a v fit gives)
