@@ -31,6 +31,8 @@ For all but the atomics, a theorem says that every run from the first word reach
 - `stage2/emit_frame`: 12 verbatim frame & value functions/methods from `emit.rt` (`neg_off`, `align_up`, `FnCtx::{home, resolve_ty, operand_ty, load_word, load_128, store_word, store_128, write_operand_to, eval_place}`), proving byte-exact constant/wide/copy writes and projection-chain address evaluation against `RattleArm64`.
 - `stage2/emit_helpers`: 11 verbatim helper/dispatch functions/methods from `emit.rt` (`rt_key`, `neg_off`, `home`, `scalar_ty_of`, `load_word`, `store_word`, `load_generic_table`, `emit_read_variant`, `resolve_callee`, `eval_function_pointer`, `emit_read_constant`), proving variant tag dispatch, callee/fn-pointer resolution, and recursive constant emission against `RattleArm64`.
 
+`emit_frame` and `emit_helpers` take the bodies of the functions as they are in `emit.rt`, but not the types around them. `prove_stage2.py` writes small stand-ins for `Ty`, `Types`, `Environment`, `Shape`, `Interner`, the lists of MIR and `FnCtx`, with contracts of their own. So these proofs say that the bodies are right if the real types behave like the stand-ins, and nothing shows that yet.
+
 Run with `python3 stage2/prove_stage2.py all`.
 
 ## What this does not say

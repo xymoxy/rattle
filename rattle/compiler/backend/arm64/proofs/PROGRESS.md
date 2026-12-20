@@ -98,6 +98,15 @@ Updated: 2026-12-20 (local branch `experiment/arm64-proof`).
   - Proved: `rt_key`, `neg_off`, `home`, `scalar_ty_of`, `load_word`, `store_word`, `load_generic_table`, `emit_read_variant` (including `tag_sz == 0`, identity tag table, and general tag-dispatch loop with continuation invariant `loop-vi-3` over `BufExtends` and `ResolvedWindow`), `resolve_callee` (all 6 `FunctionRef` arms, strict/lenient generic arg loops, foreign adapters, and indirect descriptor dereference), `eval_function_pointer` (all 6 arms), and `emit_read_constant` (depth-bounded recursive resolution over `InStatic`, `ConstParameter`, and `Forwarded` chains).
   - Verified (`prove_stage2.py all`): `arm64_access` (1.2 s + 0.4 s), `arm64_encoders` (1.6 s + 0.4 s), `arm64_buf` (1.9 s + 0.4 s), `arm64_emit_frame` (2.0 s + 0.4 s), `arm64_emit_helpers` (2.3 s + 0.5 s) — all PROVED, TYPED, and exported as `.interface` + `.contracts`; 0 shortcuts.
 
+### Check of everything above (2026-12-20, from a clean checkout and an empty cache)
+- Stage 1: 2,874 declarations admitted, 0 not; regeneration changes nothing; 2,341,860 cases on the processor, 0 differences.
+- Stage 2: all 5 crates proved and typed. 11 deliberate errors in `arm64.rt`, `buf.rt` and `emit.rt` were all refused, and 2 unchanged controls admitted.
+- The compiler builds itself with the changed backend, in two stages, and its native tests pass.
+
+### Known bugs, found by running programs
+- Casts between floats and 128-bit integers in `emit_assign` are wrong, also in v0.1.3. Float to `i128`/`u128` stops at 64 bits (`1e20 as i128`), and 128 bits to a float rounds more than once or loses everything (`-1i128 as f64`).
+- From reading only: a saturating cast from `i128` to `u64` gives `u64::MAX` for numbers from 2^63 on.
+
 ## Next
 
 - **Step 3.5b:** `emit.rt::emit_assign` (all 21 `Rvalue` arms, connecting Stage 1 scalar/128-bit/cast theorems via `ops.rt` contracts + FP `fmadd`/conversions).
