@@ -29,12 +29,13 @@ For all but the atomics, a theorem says that every run from the first word reach
 - `stage2/encoders`: 47 verbatim encoders and helpers from `arm64.rt` (`Width`, `Cond`, `mask_signed`, `movz`/`movk`/`movn`, `add`/`sub`/`cmp`, `ubfm64`/`sbfm64`/`uxt`/`sxt`, `mul`, `cset`/`csel`, `ldr`/`str`/`ldur`/`stur`, `adr`, `b`/`bl`/`b_cond`/`cbz`/`cbnz`/`br`/`blr`).
 - `stage2/buf`: all 31/31 verbatim `CodeBuf` methods on `alloc::vec::Vec<u32>` from `buf.rt` (100% of `buf.rt`: `new`, `emit`, `byte_len`, labels/branches, `load_imm`, `add_const`, `sub_const`, `add_index`, `stack_offset`, `forwarded`, `load_at`, `store_at`, `resolve_labels`, relocation helpers `load_item_offset`/`load_item_addr`/`branch_to`/`jump_item`/`call_item`/`call_import`, memory loops `emit_memcpy_up`/`emit_memmove`/`emit_memset`/`emit_memcmp`, and total `copy_fixed`).
 - `stage2/emit_frame`: 12 verbatim frame & value functions/methods from `emit.rt` (`neg_off`, `align_up`, `FnCtx::{home, resolve_ty, operand_ty, load_word, load_128, store_word, store_128, write_operand_to, eval_place}`), proving byte-exact constant/wide/copy writes and projection-chain address evaluation against `RattleArm64`.
+- `stage2/emit_helpers`: 11 verbatim helper/dispatch functions/methods from `emit.rt` (`rt_key`, `neg_off`, `home`, `scalar_ty_of`, `load_word`, `store_word`, `load_generic_table`, `emit_read_variant`, `resolve_callee`, `eval_function_pointer`, `emit_read_constant`), proving variant tag dispatch, callee/fn-pointer resolution, and recursive constant emission against `RattleArm64`.
 
 Run with `python3 stage2/prove_stage2.py all`.
 
 ## What this does not say
 
-- Nothing yet about the unproved parts of the backend: the rest of `emit.rt` (assignments, constants, calls, control flow, vectors), casts to and from 128 bits, the rest of the optimizers, the runtime, and the Mach-O and ELF writers.
+- Nothing yet about the unproved parts of the backend: the rest of `emit.rt` (assignments, calls, control flow, vectors), casts to and from 128 bits, the rest of the optimizers, the runtime, and the Mach-O and ELF writers.
 - Nothing about `ops.rt` itself (Stage 1 proves the concrete words `extract/extract.py` gets from running the emitter; Stage 2 will connect `emit_assign` to them).
 - The model is taken from anthropics/rattle#3 (Eugene Bokhan, commit `8e51fed9a`), which is an unmerged draft, with local additions (`fmin`, `fmax`, `cnt`, `addv`) and ARMv8-A fixes (`fp_minnm`, `fp_maxnm`). That a processor behaves as the model says is tested, not proved.
 - `shl:saturating` and `shr:saturating` (2 lines of `extract.py --words`) and unsigned `abs` (15 lines) have no semantics in the language, so they have no theorems; all 896 defined scalar sequences (plus 48 multi-threaded atomic stress sequences) are covered.

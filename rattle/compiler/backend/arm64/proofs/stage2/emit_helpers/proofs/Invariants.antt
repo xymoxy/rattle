@@ -1,0 +1,136 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Loop invariants for `stage2/emit_helpers`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Stage2.Exec use Loaded, Reaches
+from Arm64Stage2.StepLemmas use Frame
+from Rattle.arm64_buf.specs use BufAppended, PatchesInBounds, ResolvedWindow, eff_addr
+from Rattle.arm64_buf.types use CodeBuf
+from Rattle.arm64_emit_helpers.crate.given use
+    impl-FnCtx-b-emit_read_constant-given, impl-FnCtx-b-emit_read_variant-given,
+    impl-FnCtx-b-eval_function_pointer-given, impl-FnCtx-b-resolve_callee-given,
+    impl-Types-b-method-given
+from Rattle.arm64_emit_helpers.specs use
+    BufExtends, ReadVariantPre, drop, is_identity_tags, resolve_gargs_known, resolve_gargs_strict,
+    shape_tags, shape_tags_from, unwrap_u32, variant_of_tags
+from RattleArm64.Step use Registers
+from RattleArm64.Words use read_le, trunc
+from RattleFunction.Processor use Cpu, Image, Rights
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use false, true, ◌||◌
+from std.List use List, ◌++◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub impl-Types-b-method {𝓁} : impl-Types-b-method-given {𝓁, _}
+impl-Types-b-method = record {
+  loop-i = λ it.
+    (it.i ≤ length it.me.args.now)
+    × (it.v ++ drop it.i it.me.args.now ≡ it.me.args.now);
+}
+
+abbrev pub impl-FnCtx-b-emit_read_variant {𝓁} : impl-FnCtx-b-emit_read_variant-given {𝓁, _}
+impl-FnCtx-b-emit_read_variant = record {
+  loop-vi = λ it.
+    let sh = it.shape.now in
+    (it.vi ≤ sh.vc)
+    × (it.ts ++ shape_tags_from sh it.vi (sh.vc - it.vi) ≡ shape_tags sh);
+
+  loop-vi-2 = λ it.
+    (it.vi ≤ length it.tags)
+    × (is_identity_tags (drop it.vi it.tags) it.vi ≡ is_identity_tags it.tags 0);
+
+  loop-vi-3 = λ it.
+    let old_b = it.args.self.old.b in
+    let cur_b = it.self.old.b in
+    let tags = it.tags in
+    let def_v = unwrap_u32 it.untagged in
+    let done_lbl = it.done in
+    let start_len = length old_b.words in
+    (it.vi ≤ length tags)
+    × (n_so_far : ℕ)
+    × BufAppended old_b cur_b n_so_far
+    × (cur_b.fixups ≡ old_b.fixups)
+    × PatchesInBounds cur_b
+    × (length old_b.labels ≤ done_lbl)
+    × (done_lbl < length cur_b.labels)
+    × (get_elem? cur_b.labels done_lbl ≡ some none)
+    × ((final_b : CodeBuf) (tail_n : ℕ) (resolved : List ℕ)
+        → BufExtends cur_b final_b tail_n
+        → get_elem? final_b.labels done_lbl ≡ some (some (length final_b.words))
+        → length final_b.words < 2 ^ 18
+        → ResolvedWindow final_b start_len (n_so_far + tail_n) resolved
+        → (image : Image) (rights : Rights) (before : Cpu Registers) (pc0 : ℕ)
+        → before.registers.pc ≡ trunc 64 pc0
+        → Loaded image pc0 resolved
+        → ReadVariantPre old_b.frame it.args.self.old.types it.args.ty it.args.base it.args.base_off rights before
+        → let raw = read_le it.tag_sz before.bytes (trunc 64 (eff_addr before.registers it.args.base it.args.base_off + it.tag_off)) in
+          let v_all = variant_of_tags tags raw def_v 0 in
+          let v_rem = variant_of_tags (drop it.vi tags) raw def_v it.vi in
+          Reaches image rights
+            (λ mid.
+              ((v_all ≡ v_rem)
+               × (mid.registers.pc ≡ trunc 64 (pc0 + 4 * n_so_far))
+               × (mid.registers.x 0 ≡ def_v)
+               × (mid.registers.x 9 ≡ raw)
+               × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before mid)
+              ⊎
+              ((mid.registers.pc ≡ trunc 64 (pc0 + 4 * (n_so_far + tail_n)))
+               × (mid.registers.x 0 ≡ v_all)
+               × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before mid))
+            before);
+}
+
+abbrev pub impl-FnCtx-b-resolve_callee {𝓁} : impl-FnCtx-b-resolve_callee-given {𝓁, _}
+impl-FnCtx-b-resolve_callee = record {
+  loop-ga = λ it.
+    elim (resolve_gargs_strict it.args.self.old.env it.ga-iterator.slice.now) [
+      | none ↦ none
+      | some rest ↦ some (it.concrete_args ++ rest)
+    ]
+    ≡ resolve_gargs_strict it.args.self.old.env it.gargs.now.slice.now;
+
+  loop-ea = λ it.
+    elim (resolve_gargs_known it.args.self.old.env it.ea-iterator.slice.now) [
+      | none ↦ none
+      | some rest ↦ some (it.fn_args ++ rest)
+    ]
+    ≡ elim (resolve_gargs_known it.args.self.old.env it.extra_args.now.slice.now) [
+        | none ↦ none
+        | some rest ↦ some (it.fn_args-initial ++ rest)
+      ];
+}
+
+abbrev pub impl-FnCtx-b-eval_function_pointer {𝓁} : impl-FnCtx-b-eval_function_pointer-given {𝓁, _}
+impl-FnCtx-b-eval_function_pointer = record {
+  loop-ga = λ it.
+    elim (resolve_gargs_known it.args.self.old.env it.ga-iterator.slice.now) [
+      | none ↦ none
+      | some rest ↦ some (it.concrete_args ++ rest)
+    ]
+    ≡ resolve_gargs_known it.args.self.old.env it.gargs.now.slice.now;
+
+  loop-ea = λ it.
+    elim (resolve_gargs_known it.args.self.old.env it.ea-iterator.slice.now) [
+      | none ↦ none
+      | some rest ↦ some (it.fn_args ++ rest)
+    ]
+    ≡ elim (resolve_gargs_known it.args.self.old.env it.extra_args.now.slice.now) [
+        | none ↦ none
+        | some rest ↦ some (it.fn_args-initial ++ rest)
+      ];
+}
+
+abbrev pub impl-FnCtx-b-emit_read_constant {𝓁} : impl-FnCtx-b-emit_read_constant-given {𝓁, _}
+impl-FnCtx-b-emit_read_constant = record {
+  loop-c = λ it.
+    (it.ci ≤ it.args.idx)
+    × (get_elem? it.imp.constants.slice.now it.args.idx
+       ≡ get_elem? it.c-iterator.slice.now (it.args.idx - it.ci));
+}

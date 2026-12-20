@@ -87,7 +87,18 @@ Updated: 2026-12-20 (local branch `experiment/arm64-proof`).
   - Preconditions surfaced by formal proof: `load_128` requires `lo ≠ X29` (loading `lo` must not clobber the frame pointer before loading `hi`); `eval_place` requires `dst_reg ≠ X29` (the running address register must not clobber the frame pointer before loading index operands).
   - Verified (`prove_stage2.py all`): `arm64_access` (1.3 s + 0.4 s), `arm64_encoders` (1.7 s + 0.4 s), `arm64_buf` (1.9 s + 0.4 s), `arm64_emit_frame` (2.0 s + 0.4 s) — all PROVED, TYPED, and exported as `.interface` + `.contracts`; 0 shortcuts.
 
+### Step 3.5a: `emit.rt` helpers, variants, callees, fn pointers & constants (`stage2/emit_helpers`, 11 verbatim functions/methods) (DONE)
+- **Backend UB/overflow fixes (separate cherry-pickable commit `16ce7808c`):**
+  - Replaced `movz` with `load_imm` for variant indices (`emit.rt:405,431,439`) and `u64 as i64` with `.cast_signed()` for offsets (`emit.rt:412,994,1006,1029`), fixing 7 real UB/overflow bugs when variant indices exceed 16 bits or offsets exceed `i64::MAX`.
+- **Shared loop step helpers (`stage2/shared/src/LoopLemmas.antt`):**
+  - Added `exec_sub_at`, `exec_cbnz_step`, `exec_cmp_imm_zero_step`, `exec_csel`, `exec_cmp_reg`, and `exec_cset`.
+- **Buffer extension predicate (`BufExtends` in `stage2/emit_helpers/specs/Lib.antt`):**
+  - Distinguished `BufExtends` (preserves bound labels `some (some t)`) from `BufAppended` (preserves all labels including unbound `some none`), plus `buf_app_bind_fresh` (binding a freshly allocated label preserves `BufAppended` on the outer buffer).
+- **Verbatim `emit.rt` helper proofs (`stage2/emit_helpers/`, 11 functions/methods proved against `RattleArm64`):**
+  - Proved: `rt_key`, `neg_off`, `home`, `scalar_ty_of`, `load_word`, `store_word`, `load_generic_table`, `emit_read_variant` (including `tag_sz == 0`, identity tag table, and general tag-dispatch loop with continuation invariant `loop-vi-3` over `BufExtends` and `ResolvedWindow`), `resolve_callee` (all 6 `FunctionRef` arms, strict/lenient generic arg loops, foreign adapters, and indirect descriptor dereference), `eval_function_pointer` (all 6 arms), and `emit_read_constant` (depth-bounded recursive resolution over `InStatic`, `ConstParameter`, and `Forwarded` chains).
+  - Verified (`prove_stage2.py all`): `arm64_access` (1.2 s + 0.4 s), `arm64_encoders` (1.6 s + 0.4 s), `arm64_buf` (1.9 s + 0.4 s), `arm64_emit_frame` (2.0 s + 0.4 s), `arm64_emit_helpers` (2.3 s + 0.5 s) — all PROVED, TYPED, and exported as `.interface` + `.contracts`; 0 shortcuts.
+
 ## Next
 
-- **Step 3.5:** `emit.rt` assignments & constants (`emit_read_constant`, `emit_read_variant`, `emit_assign`, connecting Stage 1 theorems).
-- **Step 3.6+:** `emit.rt` calls/control flow, optimizers (`copies.rt`, `promote.rt`), vectors (`emit_vector`), Stage 3 (Linux & macOS).
+- **Step 3.5b:** `emit.rt::emit_assign` (all 21 `Rvalue` arms, connecting Stage 1 scalar/128-bit/cast theorems via `ops.rt` contracts + FP `fmadd`/conversions).
+- **Step 3.6+:** `emit.rt` calls/control flow (`emit_intrinsic`, `measure_body`, `emit_body`, `compile_function`), optimizers (`copies.rt`, `copies/doubles.rt`, remaining `promote.rt`), vectors (`emit_vector`), Stage 3 (Linux & macOS).
