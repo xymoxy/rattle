@@ -402,14 +402,14 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         };
 
         if vcount <= 1 || tag_sz == 0 {
-            self.b.emit(movz(X0, untagged.unwrap_or(0), 0));
+            self.b.load_imm(X0, untagged.unwrap_or(0) as u64);
             return Ok(());
         }
 
         // Load raw tag bytes into X9
         let w = Width::from_bytes(tag_sz);
         self.b
-            .load_at(w, X9, base, base_off.wrapping_add(tag_off as i64));
+            .load_at(w, X9, base, base_off.wrapping_add(tag_off.cast_signed()));
 
         // Fast path: identity mapping tag_of_variant(v) == Some(v) for all v
         let mut is_identity = untagged.is_none();
@@ -428,7 +428,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
 
         // General niche / explicit discriminant mapping
         let done = self.b.new_label();
-        self.b.emit(movz(X0, untagged.unwrap_or(0), 0));
+        self.b.load_imm(X0, untagged.unwrap_or(0) as u64);
         vi = 0;
         while vi < tags.len() {
             if let Some(Some(tv)) = tags.get(vi).copied() {
@@ -436,7 +436,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 self.b.load_imm(X11, tv);
                 self.b.emit(cmp_reg(X9, X11));
                 self.b.b_cond(Cond::Ne, next);
-                self.b.emit(movz(X0, vi as u32, 0));
+                self.b.load_imm(X0, vi as u64);
                 self.b.b(done);
                 self.b.bind(next);
             }
@@ -991,7 +991,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         self.write_operand_to(
                             fop,
                             FP,
-                            neg_off(h.depth).wrapping_add((foff as i64)),
+                            neg_off(h.depth).wrapping_add(foff.cast_signed()),
                         )?;
                     }
                     fi = fi.wrapping_add(1);
@@ -1003,7 +1003,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                             Width::from_bytes(tag_sz),
                             X9,
                             FP,
-                            neg_off(h.depth).wrapping_add((tag_off as i64)),
+                            neg_off(h.depth).wrapping_add(tag_off.cast_signed()),
                         );
                     }
                 }
@@ -1026,7 +1026,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                             FP,
                             neg_off(h.depth),
                             FP,
-                            neg_off(sh.depth).wrapping_add((foff as i64)),
+                            neg_off(sh.depth).wrapping_add(foff.cast_signed()),
                             h.size,
                         );
                     }
