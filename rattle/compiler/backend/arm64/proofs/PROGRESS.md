@@ -113,10 +113,15 @@ Updated: 2026-12-20 (local branch `experiment/arm64-proof`).
 - Checked: all 6 crates from an empty cache; 20 deliberate errors refused, the unchanged control admitted.
 - `prove_stage2.py ops` doesn't build the encoders again if they changed. Use `all` after a change to `ops/words.py`.
 
+### `emit_frame` with the real types
+- `ensure_real_crates` builds the interfaces and contracts of `mir`, `layout`, `foreign`, `base` and all below them without Bazel (about 3 minutes, then cached). `real_types/specs/RealTypes.antt` has what the proofs use of them.
+- `write_operand_to` is `#[partial]` now, as `Types::layout` is.
+- Checked after the merge with `stage2/ops`: all 6 crates from an empty cache, 11 deliberate errors refused, 2 controls admitted.
+
 ## Next
 
 1. `ops.rt`, what the rest needs: numeric words for resolved branches (`resolve_labels` gives them only through `decode`), which needs word clauses for `b_rel`, `cbz`, `cbnz` and `b_cond`; and the exact words of `load_imm`. Then shifts, `Min`/`Max`, comparisons, saturation, division, casts, floats, 128 bits, atomics.
 2. 128-bit casts: fixed and partly proved on `proof/casts`.
-3. The real types of `mir` and `layout` in place of the stand-ins: on `proof/types`.
+3. `emit_helpers` with the real types, as `emit_frame` has them. Open: `resolve_callee`, `eval_function_pointer`, `emit_read_constant` and `emit_read_variant`. The real `Types::declaration`, `arguments_of`, `instantiate` and `method` promise relations to the program (`Declares`, `Learns`, `Agrees`), not lookups, so the theorems have to speak of whatever these calls return. The real `Interner` and `HashMap` compile and prove with no contract of their own.
 4. `emit_assign`, with the real types and the contracts of `ops`.
 5. `emit_intrinsic`, `measure_body`, `emit_body`, `compile_function`, the optimizers (`copies.rt`, `copies/doubles.rt`, the rest of `promote.rt`), `emit_vector`, then Stage 3.

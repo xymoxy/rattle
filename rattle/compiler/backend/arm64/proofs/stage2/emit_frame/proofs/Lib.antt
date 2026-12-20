@@ -16,28 +16,37 @@ from Rattle.arm64_buf.specs use
     ResolvedWindow, eff_addr
 from Rattle.arm64_buf.types use BranchPatch, CodeBuf
 from Rattle.arm64_emit_frame.specs use
-    EmitsEvalPlace, EmitsLoad128, EmitsLoadWord, EmitsStore128, EmitsStoreWord,
-    EmitsWriteOperandTo, EvalPlacePre, EvalProjsPre, Load128Pre, LoadWordPre, PlaceWordOk,
-    ResultMatches, Store128Pre, StoreWordPre, WordOperandOk, WordSizeOk, WriteOpPost, WriteOpPre,
-    WriteOpSizeOk, default_home, elem_step, env_resolve, eval_128_hi, eval_128_lo, eval_place_addr,
-    eval_projs_addr, eval_projs_ty, eval_word_op, field_step, fp_slot, home_of, neg_off_spec,
-    operand_size_spec, operand_ty_spec, place_final_ty, projs_word_ok, shape_field, ty_idx,
-    types_info, types_layout, types_shape, types_view
-from Rattle.arm64_emit_frame.types use
-    Concrete, Environment, FnCtx, Home, Layout, Operand, Place, Projection, Shape, String, Ty,
-    TypeInfo, Types, View
+    AllLoad, reqs, EmitsEvalPlace, EmitsLoad128, EmitsLoadWord, EmitsStore128, EmitsStoreWord,
+    EmitsWriteOperandTo, EvalPlacePre, Load128Pre, LoadWordPre, OperandOwned, OperandSize,
+    PlaceWordOk, Store128Pre, StoreWordPre, WalkPre, WordOperandOk, WordSizeOk, WriteOpPost,
+    WriteOpPre, WriteOpSizeOk, default_home, eval_128_hi, eval_128_lo, eval_word_op, fp_slot,
+    home_of, neg_off_spec, operand_ty_spec, projs_word_ok, walk, walk_ty
+from Rattle.arm64_emit_frame.specs.RealTypes use
+    Grows, ResOk, ResOwned, elem_step, elem_step_mono, field_step, field_step_mono, elem_step_array, elem_step_simd, field_of_shape, field_step_mu, field_step_shape, fos_some, is_mu, owns_at_field, grows_refl, grows_trans, shows_view, grows_view, learns_grows, view_in
+from Rattle.arm64_emit_frame.types use FnCtx, Home
 from Rattle.arm64_encoders.specs use FromBytesOk, width_bits, width_bytes
 from Rattle.arm64_encoders.types use Width
+from Rattle.layout.specs.Interpreting use IsLaidOut, Known, Owns, OwnsAll, OwnsParts, Shows, shape_in, size_in
+from Rattle.layout.specs.Internal.Ranges use Knows
+from RattleLemmas.Results use IfOk
+from RattleLemmas.Options use IfSome
+from RattleUsable.Conditions use Each
+from Rattle.layout.specs.Shape use at_field, second_of_pair, types_in
+from Rattle.layout.specs.Internal.Lookups use handle_for, scalar_index
+from Rattle.layout.types use
+    concrete-Concrete as Concrete, error-Error as Error, layout-Layout as Layout, types-View as View
+from Rattle.mir.specs.Types.Rvalues.RvaluePlace use Place
+from Rattle.mir.types use rvalue-Operand as Operand, rvalue-Projection as Projection, ty-Ty as Ty
 from RattleArm64.Decode use decode
 from RattleArm64.Step use Registers, all_read, all_write, read_sp, read_xzr, sp_aligned
 from RattleArm64.Syntax use AddrMode, Instr, decode_atomic_size, load_store, store_m
 from RattleArm64.Words use from_signed, read_le, trunc, write_le
 from RattleFunction.Processor use Cpu, Rights
-from RattleGenerated.Prelude use Err, Ok, Result, ThisTarget
+from RattleGenerated.Prelude use Err, Ok, Result, ThisTarget, ⊤
 from RattleIntegers.Integer use difference, modulo, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
 from RattleOwnership.References use RefValue
 from native.Bits use two-pow-pos
-from native.Bool use eqb, ltb
+from native.Bool use eqb, ltb, ltb-eq-true_iff
 from native.List use get_elem?, length
 from native.Nat use add-mul-mod_self_left, div-add-mod, mod-eq_of_lt, mod-lt, pow-add
 from std.Bool use Bool, cond, false, true, ◌||◌
@@ -225,30 +234,6 @@ and_then_none {𝓁} : {A B : Type 0} {P : A → Type 𝓁} {D : Type 𝓁} {o :
     → res ≡ none
 and_then_none {P} {D} {res} ho hpost =
     (subst (λ opt. elim opt [ some x ↦ P x | none ↦ (res ≡ none) × D ]) ho hpost).0
-
-eval_place_err_ok : (s0 s1 : FnCtx) (place : Place) (dst : ℕ) (e : String)
-    → s1.homes ≡ s0.homes → s1.types ≡ s0.types → s1.env ≡ s0.env
-    → place_final_ty s0.env s0.types place ≡ none
-    → EmitsEvalPlace s0 s1 place dst (Err e)
-eval_place_err_ok s0 s1 place dst e hh ht he hpf =
-    (hh, ht, he,
-     subst (λ o. elim o [
-       | none ↦ (e' : String) × Path (Result Concrete String) (Err e) (Err e')
-       | some fty ↦ Path (Result Concrete String) (Err e) (Ok fty)
-           × (added : List ℕ)
-           × (s1.b.words ≡ s0.b.words ++ added)
-           × (s1.b.frame ≡ s0.b.frame)
-           × (s1.b.after_label ≡ s0.b.after_label)
-           × (s1.b.labels ≡ s0.b.labels)
-           × (s1.b.patches ≡ s0.b.patches)
-           × (s1.b.fixups ≡ s0.b.fixups)
-           × (s1.b.short_branches ≡ s0.b.short_branches)
-           × LastNotStore s1.b
-           × Execs added (EvalPlacePre s0.b.frame s0.homes s0.env s0.types place)
-               (λ before after.
-                 (after.registers.x dst ≡ eval_place_addr s0.homes s0.env s0.types before place)
-                 × Frame (λ i. eqb i dst || eqb i 11 || eqb i 12 || eqb i 15) false false false before after)
-     ]) (sym hpf) (e, refl))
 
 -- ---- Width / `FromBytesOk` helper
 
@@ -616,147 +601,304 @@ eval_word_op_lt64 homes cpu (Operand.Copy l) hsz _ =
 eval_word_op_lt64 _ _ (Operand.Constant _ _) _ hlt = hlt
 eval_word_op_lt64 _ _ (Operand.WideConstant _ bits) _ _ = mod-lt bits (two-pow-pos 64)
 
+-- The `map_err` that `resolve_ty` does.
+map_err_resok {𝓁} : {A : Type 0} {D : Type 𝓁} {P : Error → List ℕ → Type 𝓁} {r : Result A Error} {res : Result A (List ℕ)}
+    → elim r [ Ok x ↦ (res ≡ Ok x) × D | Err e ↦ (m : List ℕ) × (res ≡ Err m) × P e m ]
+    → ResOk r res
+map_err_resok {r = Ok _} h = h.0
+map_err_resok {r = Err _} h = (h.0, h.1)
+
+map_err_owned {𝓁} : {K : Known} {D : Type 𝓁} {P : Error → List ℕ → Type 𝓁} {r : Result Concrete Error} {res : Result Concrete (List ℕ)}
+    → IfOk r (Knows K.nodes)
+    → elim r [ Ok x ↦ (res ≡ Ok x) × D | Err e ↦ (m : List ℕ) × (res ≡ Err m) × P e m ]
+    → ResOwned K res
+map_err_owned {K} {r = Ok _} ho h = subst (ResOwned K) (sym h.0) ho
+map_err_owned {K} {r = Err _} _ h = subst (ResOwned K) (sym h.1) tt
+
+-- What `layout` and `map_err` say of the size.
+layout_size_fact {𝓁} : {D : Type 𝓁} {P : Error → List ℕ → Type 𝓁} {K : Known} {ty : Concrete} {lres : Result Layout Error} {mres : Result Layout (List ℕ)} {l : Layout}
+    → IfOk lres (λ it. size_in K ty ≡ some it.size)
+    → elim lres [ Ok x ↦ (mres ≡ Ok x) × D | Err e ↦ (m : List ℕ) × (mres ≡ Err m) × P e m ]
+    → mres ≡ Ok l
+    → size_in K ty ≡ some l.size
+layout_size_fact {K = K} {ty = ty} {lres = Ok x} hs hm hl = subst (λ y. size_in K ty ≡ some y.size) (ok_inj (sym hm.0 ∙ hl)) hs
+layout_size_fact {lres = Err e} {l = l} _ hm hl = absurd (ok_ne_err l hm.0 (sym hl ∙ hm.1))
+
+resok_ok : {A : Type 0} {r : Result A Error} {res : Result A (List ℕ)} {c : A} → ResOk r res → res ≡ Ok c → r ≡ Ok c
+resok_ok {r = Ok a} h hc = ap (λ x. Ok x) (ok_inj (sym h ∙ hc))
+resok_ok {r = Err _} (m, h) hc = absurd (ok_ne_err _ m (sym hc ∙ h))
+
+-- ---- Walking projections, step by step
+
+abbrev bind_c : Option Concrete → (Concrete → Option Concrete) → Option Concrete
+bind_c (some d) g = g d
+bind_c none _ = none
+
+abbrev bind_w : Option (Concrete × ℕ) → (Concrete → ℕ → Option (Concrete × ℕ)) → Option (Concrete × ℕ)
+bind_w (some (t, x)) g = g t x
+bind_w none _ = none
+
+abbrev bind_l : Option Concrete → (Concrete → List Operand) → List Operand
+bind_l (some d) g = g d
+bind_l none _ = []
+
+walk_ty_append : (k : Known) (c : Concrete) (xs ys : List Projection)
+    → walk_ty k c (xs ++ ys) ≡ bind_c (walk_ty k c xs) (λ d. walk_ty k d ys)
+walk_ty_append k c [] ys = refl
+walk_ty_append k c (Projection.Field v f ∷ xs) ys =
+    elim (field_step k c v f) as (λ o.
+        elim o [ some (_, t) ↦ walk_ty k t (xs ++ ys) | none ↦ none ]
+        ≡ bind_c (elim o [ some (_, t) ↦ walk_ty k t xs | none ↦ none ]) (λ d. walk_ty k d ys)) [
+      | some (_, t) ↦ walk_ty_append k t xs ys
+      | none ↦ refl
+    ]
+walk_ty_append k c (Projection.Element idx ∷ xs) ys =
+    elim (elem_step k c) as (λ o.
+        elim o [ some (_, t) ↦ walk_ty k t (xs ++ ys) | none ↦ none ]
+        ≡ bind_c (elim o [ some (_, t) ↦ walk_ty k t xs | none ↦ none ]) (λ d. walk_ty k d ys)) [
+      | some (_, t) ↦ walk_ty_append k t xs ys
+      | none ↦ refl
+    ]
+walk_ty_append k c (Projection.Further idx ∷ xs) ys =
+    elim (size_in k c) as (λ o.
+        elim o [ some _ ↦ walk_ty k c (xs ++ ys) | none ↦ none ]
+        ≡ bind_c (elim o [ some _ ↦ walk_ty k c xs | none ↦ none ]) (λ d. walk_ty k d ys)) [
+      | some _ ↦ walk_ty_append k c xs ys
+      | none ↦ refl
+    ]
+walk_ty_append k c (Projection.Unaligned ∷ xs) ys = walk_ty_append k c xs ys
+
+walk_append : (k : Known) (homes : List Home) (cpu : Cpu Registers) (c : Concrete) (a : ℕ) (xs ys : List Projection)
+    → walk k homes cpu c a (xs ++ ys)
+      ≡ bind_w (walk k homes cpu c a xs) (λ t x. walk k homes cpu t x ys)
+walk_append k homes cpu c a [] ys = refl
+walk_append k homes cpu c a (Projection.Field v f ∷ xs) ys =
+    elim (field_step k c v f) as (λ o.
+        elim o [ some (foff, t) ↦ walk k homes cpu t (trunc 64 (a + foff)) (xs ++ ys) | none ↦ none ]
+        ≡ bind_w (elim o [ some (foff, t) ↦ walk k homes cpu t (trunc 64 (a + foff)) xs | none ↦ none ]) (λ t x. walk k homes cpu t x ys)) [
+      | some (foff, t) ↦ walk_append k homes cpu t (trunc 64 (a + foff)) xs ys
+      | none ↦ refl
+    ]
+walk_append k homes cpu c a (Projection.Element idx ∷ xs) ys =
+    elim (elem_step k c) as (λ o.
+        elim o [ some (esz, t) ↦ walk k homes cpu t (trunc 64 (a + eval_word_op homes cpu idx * esz)) (xs ++ ys) | none ↦ none ]
+        ≡ bind_w (elim o [ some (esz, t) ↦ walk k homes cpu t (trunc 64 (a + eval_word_op homes cpu idx * esz)) xs | none ↦ none ]) (λ t x. walk k homes cpu t x ys)) [
+      | some (esz, t) ↦ walk_append k homes cpu t (trunc 64 (a + eval_word_op homes cpu idx * esz)) xs ys
+      | none ↦ refl
+    ]
+walk_append k homes cpu c a (Projection.Further idx ∷ xs) ys =
+    elim (size_in k c) as (λ o.
+        elim o [ some sz ↦ walk k homes cpu c (trunc 64 (a + eval_word_op homes cpu idx * sz)) (xs ++ ys) | none ↦ none ]
+        ≡ bind_w (elim o [ some sz ↦ walk k homes cpu c (trunc 64 (a + eval_word_op homes cpu idx * sz)) xs | none ↦ none ]) (λ t x. walk k homes cpu t x ys)) [
+      | some sz ↦ walk_append k homes cpu c (trunc 64 (a + eval_word_op homes cpu idx * sz)) xs ys
+      | none ↦ refl
+    ]
+walk_append k homes cpu c a (Projection.Unaligned ∷ xs) ys = walk_append k homes cpu c a xs ys
+
+reqs_append : (k : Known) (c : Concrete) (xs ys : List Projection)
+    → reqs k c (xs ++ ys) ≡ reqs k c xs ++ bind_l (walk_ty k c xs) (λ d. reqs k d ys)
+reqs_append k c [] ys = refl
+reqs_append k c (Projection.Field v f ∷ xs) ys =
+    elim (field_step k c v f) as (λ o.
+        elim o [ some (_, t) ↦ reqs k t (xs ++ ys) | none ↦ [] ]
+        ≡ elim o [ some (_, t) ↦ reqs k t xs | none ↦ [] ]
+          ++ bind_l (elim o [ some (_, t) ↦ walk_ty k t xs | none ↦ none ]) (λ d. reqs k d ys)) [
+      | some (_, t) ↦ reqs_append k t xs ys
+      | none ↦ refl
+    ]
+reqs_append k c (Projection.Element idx ∷ xs) ys =
+    elim (elem_step k c) as (λ o.
+        elim o [ some (esz, t) ↦ cond (ltb 0 esz) [ idx ] [] ++ reqs k t (xs ++ ys) | none ↦ [] ]
+        ≡ elim o [ some (esz, t) ↦ cond (ltb 0 esz) [ idx ] [] ++ reqs k t xs | none ↦ [] ]
+          ++ bind_l (elim o [ some (_, t) ↦ walk_ty k t xs | none ↦ none ]) (λ d. reqs k d ys)) [
+      | some (esz, t) ↦
+          ap (λ z. cond (ltb 0 esz) [ idx ] [] ++ z) (reqs_append k t xs ys)
+          ∙ sym (app_assoc (cond (ltb 0 esz) [ idx ] []) (reqs k t xs) (bind_l (walk_ty k t xs) (λ d. reqs k d ys)))
+      | none ↦ refl
+    ]
+reqs_append k c (Projection.Further idx ∷ xs) ys =
+    elim (size_in k c) as (λ o.
+        elim o [ some sz ↦ cond (ltb 0 sz) [ idx ] [] ++ reqs k c (xs ++ ys) | none ↦ [] ]
+        ≡ elim o [ some sz ↦ cond (ltb 0 sz) [ idx ] [] ++ reqs k c xs | none ↦ [] ]
+          ++ bind_l (elim o [ some _ ↦ walk_ty k c xs | none ↦ none ]) (λ d. reqs k d ys)) [
+      | some sz ↦
+          ap (λ z. cond (ltb 0 sz) [ idx ] [] ++ z) (reqs_append k c xs ys)
+          ∙ sym (app_assoc (cond (ltb 0 sz) [ idx ] []) (reqs k c xs) (bind_l (walk_ty k c xs) (λ d. reqs k d ys)))
+      | none ↦ refl
+    ]
+reqs_append k c (Projection.Unaligned ∷ xs) ys = reqs_append k c xs ys
+
+-- A walk that is found in a table is found again in a larger one.
+walk_ty_mono : {a b : Known} → Grows a b → (c : Concrete) (xs : List Projection) (d : Concrete)
+    → walk_ty a c xs ≡ some d → walk_ty b c xs ≡ some d
+walk_ty_mono g c [] d h = h
+walk_ty_mono {a} {b} g c (Projection.Field v f ∷ xs) d h =
+    elim (field_step a c v f) as (λ o. field_step a c v f ≡ o → elim o [ some (_, t) ↦ walk_ty a t xs | none ↦ none ] ≡ some d → walk_ty b c (Projection.Field v f ∷ xs) ≡ some d) [
+      | some (foff, t) ↦ λ hf h'.
+          subst (λ o. elim o [ some (_, t') ↦ walk_ty b t' xs | none ↦ none ] ≡ some d) (sym (field_step_mono g c v f hf))
+            (walk_ty_mono g t xs d h')
+      | none ↦ λ _ h'. absurd (none-ne-some d h')
+    ] refl h
+walk_ty_mono {a} {b} g c (Projection.Element idx ∷ xs) d h =
+    elim (elem_step a c) as (λ o. elem_step a c ≡ o → elim o [ some (_, t) ↦ walk_ty a t xs | none ↦ none ] ≡ some d → walk_ty b c (Projection.Element idx ∷ xs) ≡ some d) [
+      | some (esz, t) ↦ λ hf h'.
+          subst (λ o. elim o [ some (_, t') ↦ walk_ty b t' xs | none ↦ none ] ≡ some d) (sym (elem_step_mono g c hf))
+            (walk_ty_mono g t xs d h')
+      | none ↦ λ _ h'. absurd (none-ne-some d h')
+    ] refl h
+walk_ty_mono {a} {b} g c (Projection.Further idx ∷ xs) d h =
+    elim (size_in a c) as (λ o. size_in a c ≡ o → elim o [ some _ ↦ walk_ty a c xs | none ↦ none ] ≡ some d → walk_ty b c (Projection.Further idx ∷ xs) ≡ some d) [
+      | some sz ↦ λ hf h'.
+          subst (λ o. elim o [ some _ ↦ walk_ty b c xs | none ↦ none ] ≡ some d) (sym (g.sizes c sz hf))
+            (walk_ty_mono g c xs d h')
+      | none ↦ λ _ h'. absurd (none-ne-some d h')
+    ] refl h
+walk_ty_mono g c (Projection.Unaligned ∷ xs) d h = walk_ty_mono g c xs d h
+
+reqs_mono : {a b : Known} → Grows a b → (c : Concrete) (xs : List Projection) (d : Concrete)
+    → walk_ty a c xs ≡ some d → reqs b c xs ≡ reqs a c xs
+reqs_mono g c [] d _ = refl
+reqs_mono {a} {b} g c (Projection.Field v f ∷ xs) d h =
+    elim (field_step a c v f) as (λ o. field_step a c v f ≡ o → elim o [ some (_, t) ↦ walk_ty a t xs | none ↦ none ] ≡ some d → reqs b c (Projection.Field v f ∷ xs) ≡ elim o [ some (_, t) ↦ reqs a t xs | none ↦ [] ]) [
+      | some (foff, t) ↦ λ hf h'.
+          ap (λ o. elim o [ some (_, t') ↦ reqs b t' xs | none ↦ [] ]) (field_step_mono g c v f hf) ∙ reqs_mono g t xs d h'
+      | none ↦ λ _ h'. absurd (none-ne-some d h')
+    ] refl h
+reqs_mono {a} {b} g c (Projection.Element idx ∷ xs) d h =
+    elim (elem_step a c) as (λ o. elem_step a c ≡ o → elim o [ some (_, t) ↦ walk_ty a t xs | none ↦ none ] ≡ some d → reqs b c (Projection.Element idx ∷ xs) ≡ elim o [ some (esz, t) ↦ cond (ltb 0 esz) [ idx ] [] ++ reqs a t xs | none ↦ [] ]) [
+      | some (esz, t) ↦ λ hf h'.
+          ap (λ o. elim o [ some (esz', t') ↦ cond (ltb 0 esz') [ idx ] [] ++ reqs b t' xs | none ↦ [] ]) (elem_step_mono g c hf)
+          ∙ ap (λ z. cond (ltb 0 esz) [ idx ] [] ++ z) (reqs_mono g t xs d h')
+      | none ↦ λ _ h'. absurd (none-ne-some d h')
+    ] refl h
+reqs_mono {a} {b} g c (Projection.Further idx ∷ xs) d h =
+    elim (size_in a c) as (λ o. size_in a c ≡ o → elim o [ some _ ↦ walk_ty a c xs | none ↦ none ] ≡ some d → reqs b c (Projection.Further idx ∷ xs) ≡ elim o [ some sz ↦ cond (ltb 0 sz) [ idx ] [] ++ reqs a c xs | none ↦ [] ]) [
+      | some sz ↦ λ hf h'.
+          ap (λ o. elim o [ some sz' ↦ cond (ltb 0 sz') [ idx ] [] ++ reqs b c xs | none ↦ [] ]) (g.sizes c sz hf)
+          ∙ ap (λ z. cond (ltb 0 sz) [ idx ] [] ++ z) (reqs_mono g c xs d h')
+      | none ↦ λ _ h'. absurd (none-ne-some d h')
+    ] refl h
+reqs_mono g c (Projection.Unaligned ∷ xs) d h = reqs_mono g c xs d h
+
+walk_mono : {a b : Known} → Grows a b → (homes : List Home) (cpu : Cpu Registers) (c : Concrete) (x : ℕ) (xs : List Projection) (r : Concrete × ℕ)
+    → walk a homes cpu c x xs ≡ some r → walk b homes cpu c x xs ≡ some r
+walk_mono g homes cpu c x [] r h = h
+walk_mono {a} {b} g homes cpu c x (Projection.Field v f ∷ xs) r h =
+    elim (field_step a c v f) as (λ o. field_step a c v f ≡ o → elim o [ some (foff, t) ↦ walk a homes cpu t (trunc 64 (x + foff)) xs | none ↦ none ] ≡ some r → walk b homes cpu c x (Projection.Field v f ∷ xs) ≡ some r) [
+      | some (foff, t) ↦ λ hf h'.
+          subst (λ o. elim o [ some (foff', t') ↦ walk b homes cpu t' (trunc 64 (x + foff')) xs | none ↦ none ] ≡ some r) (sym (field_step_mono g c v f hf))
+            (walk_mono g homes cpu t (trunc 64 (x + foff)) xs r h')
+      | none ↦ λ _ h'. absurd (none-ne-some r h')
+    ] refl h
+walk_mono {a} {b} g homes cpu c x (Projection.Element idx ∷ xs) r h =
+    elim (elem_step a c) as (λ o. elem_step a c ≡ o → elim o [ some (esz, t) ↦ walk a homes cpu t (trunc 64 (x + eval_word_op homes cpu idx * esz)) xs | none ↦ none ] ≡ some r → walk b homes cpu c x (Projection.Element idx ∷ xs) ≡ some r) [
+      | some (esz, t) ↦ λ hf h'.
+          subst (λ o. elim o [ some (esz', t') ↦ walk b homes cpu t' (trunc 64 (x + eval_word_op homes cpu idx * esz')) xs | none ↦ none ] ≡ some r) (sym (elem_step_mono g c hf))
+            (walk_mono g homes cpu t (trunc 64 (x + eval_word_op homes cpu idx * esz)) xs r h')
+      | none ↦ λ _ h'. absurd (none-ne-some r h')
+    ] refl h
+walk_mono {a} {b} g homes cpu c x (Projection.Further idx ∷ xs) r h =
+    elim (size_in a c) as (λ o. size_in a c ≡ o → elim o [ some sz ↦ walk a homes cpu c (trunc 64 (x + eval_word_op homes cpu idx * sz)) xs | none ↦ none ] ≡ some r → walk b homes cpu c x (Projection.Further idx ∷ xs) ≡ some r) [
+      | some sz ↦ λ hf h'.
+          subst (λ o. elim o [ some sz' ↦ walk b homes cpu c (trunc 64 (x + eval_word_op homes cpu idx * sz')) xs | none ↦ none ] ≡ some r) (sym (g.sizes c sz hf))
+            (walk_mono g homes cpu c (trunc 64 (x + eval_word_op homes cpu idx * sz)) xs r h')
+      | none ↦ λ _ h'. absurd (none-ne-some r h')
+    ] refl h
+walk_mono g homes cpu c x (Projection.Unaligned ∷ xs) r h = walk_mono g homes cpu c x xs r h
+
+allload_left : (fr : ℕ) (homes : List Home) (rights : Rights) (cpu : Cpu Registers) (xs ys : List Operand)
+    → AllLoad fr homes rights cpu (xs ++ ys) → AllLoad fr homes rights cpu xs
+allload_left fr homes rights cpu [] ys _ = tt
+allload_left fr homes rights cpu (x ∷ xs) ys (h, hs) = (h, allload_left fr homes rights cpu xs ys hs)
+
+allload_right : (fr : ℕ) (homes : List Home) (rights : Rights) (cpu : Cpu Registers) (xs ys : List Operand)
+    → AllLoad fr homes rights cpu (xs ++ ys) → AllLoad fr homes rights cpu ys
+allload_right fr homes rights cpu [] ys h = h
+allload_right fr homes rights cpu (x ∷ xs) ys (_, hs) = allload_right fr homes rights cpu xs ys hs
+
+allload_join : (fr : ℕ) (homes : List Home) (rights : Rights) (cpu : Cpu Registers) (xs ys : List Operand)
+    → AllLoad fr homes rights cpu xs → AllLoad fr homes rights cpu ys → AllLoad fr homes rights cpu (xs ++ ys)
+allload_join fr homes rights cpu [] ys _ h = h
+allload_join fr homes rights cpu (x ∷ xs) ys (h, hs) hy = (h, allload_join fr homes rights cpu xs ys hs hy)
+
+-- The step from a walk of `consumed` to one with `p` more.
+
+app_snoc_cons : {A : Type 0} (xs : List A) (p : A) (ys : List A) → xs ++ (p ∷ ys) ≡ (xs ++ [ p ]) ++ ys
+app_snoc_cons xs p ys = sym (app_assoc xs [ p ] ys)
+
+walk_ty_snoc : {a b : Known} → Grows a b → (c0 cur : Concrete) (consumed : List Projection) (p : Projection)
+    → walk_ty a c0 consumed ≡ some cur → walk_ty b c0 (consumed ++ [ p ]) ≡ walk_ty b cur [ p ]
+walk_ty_snoc {a} {b} g c0 cur consumed p h =
+    walk_ty_append b c0 consumed [ p ]
+    ∙ ap (λ o. bind_c o (λ d. walk_ty b d [ p ])) (walk_ty_mono g c0 consumed cur h)
+
+walk_snoc : {a b : Known} → Grows a b → (homes : List Home) (cpu : Cpu Registers) (c0 cur : Concrete) (x0 x : ℕ) (consumed : List Projection) (p : Projection)
+    → walk a homes cpu c0 x0 consumed ≡ some (cur, x) → walk b homes cpu c0 x0 (consumed ++ [ p ]) ≡ walk b homes cpu cur x [ p ]
+walk_snoc {a} {b} g homes cpu c0 cur x0 x consumed p h =
+    walk_append b homes cpu c0 x0 consumed [ p ]
+    ∙ ap (λ o. bind_w o (λ t y. walk b homes cpu t y [ p ])) (walk_mono g homes cpu c0 x0 consumed (cur, x) h)
+
+pre_split : (fr : ℕ) (homes : List Home) {a b : Known} → Grows a b → (c0 cur : Concrete) (consumed : List Projection) (p : Projection) (place : Place)
+    (rights : Rights) (cpu : Cpu Registers)
+    → walk_ty a c0 consumed ≡ some cur
+    → EvalPlacePre fr homes b c0 (consumed ++ [ p ]) place rights cpu
+    → EvalPlacePre fr homes a c0 consumed place rights cpu × AllLoad fr homes rights cpu (reqs b cur [ p ])
+pre_split fr homes {a} {b} g c0 cur consumed p place rights cpu hw (hf, hp, hl) =
+    let hr : reqs b c0 (consumed ++ [ p ]) ≡ reqs b c0 consumed ++ reqs b cur [ p ] =
+      reqs_append b c0 consumed [ p ] ∙ ap (λ o. reqs b c0 consumed ++ bind_l o (λ d. reqs b d [ p ])) (walk_ty_mono g c0 consumed cur hw) in
+    let hl' : AllLoad fr homes rights cpu (reqs b c0 consumed ++ reqs b cur [ p ]) =
+      subst (AllLoad fr homes rights cpu) hr hl in
+    ((hf, hp, subst (AllLoad fr homes rights cpu) (reqs_mono g c0 consumed cur hw) (allload_left fr homes rights cpu (reqs b c0 consumed) (reqs b cur [ p ]) hl')),
+     allload_right fr homes rights cpu (reqs b c0 consumed) (reqs b cur [ p ]) hl')
+
+abbrev LoopRun : (fr : ℕ) (homes : List Home) (k : Known) (c0 : Concrete) (consumed : List Projection) (place : Place)
+    (dst : ℕ) (added : List ℕ) (t : Concrete) → Type 0
+LoopRun fr homes k c0 consumed place dst added t =
+    Execs added (EvalPlacePre fr homes k c0 consumed place)
+      (λ before after.
+        (walk k homes before c0 (eval_word_op homes before place.pointer) consumed ≡ some (t, after.registers.x dst))
+        × (after.registers.x dst < 2 ^ 64)
+        × Frame (λ i. eqb i dst || eqb i 11 || eqb i 12 || eqb i 15) false false false before after)
+
+reqs_further : {k : Known} {c : Concrete} {idx : Operand} {sz : ℕ}
+    → size_in k c ≡ some sz → reqs k c [ Projection.Further idx ] ≡ cond (ltb 0 sz) [ idx ] []
+reqs_further {k} {c} {idx} {sz} h =
+    ap (λ o. elim o [ some sz' ↦ cond (ltb 0 sz') [ idx ] [] ++ [] | none ↦ [] ]) h ∙ app_nil (cond (ltb 0 sz) [ idx ] [])
+
+reqs_element : {k : Known} {c : Concrete} {idx : Operand} {esz : ℕ} {ety : Concrete}
+    → elem_step k c ≡ some (esz, ety) → reqs k c [ Projection.Element idx ] ≡ cond (ltb 0 esz) [ idx ] []
+reqs_element {k} {c} {idx} {esz} {ety} h =
+    ap (λ o. elim o [ some (esz', _) ↦ cond (ltb 0 esz') [ idx ] [] ++ [] | none ↦ [] ]) h ∙ app_nil (cond (ltb 0 esz) [ idx ] [])
+
+ltb_zero : (n : ℕ) → 0 < n → ltb 0 n ≡ true
+ltb_zero n h = (ltb-eq-true_iff 0 n).1 h
+
 -- ---- Now answer all crate goals
 
 mod _ where
   from Rattle.arm64_emit_frame.crate.needs use
-      impl-Environment-resolve-returns-goal, impl-FnCtx-eval_place-load_word-then-cur_sz-gt0-requires-goal,
-      impl-FnCtx-eval_place-load_word-then-elem_sz-gt0-requires-goal,
-      impl-FnCtx-eval_place-loop-proj-init-goal, impl-FnCtx-eval_place-loop-proj-preserved-goal,
-      impl-FnCtx-eval_place-returns-goal, impl-FnCtx-eval_place-returns-in-Element-goal,
-      impl-FnCtx-eval_place-returns-in_err-foff-goal,
-      impl-FnCtx-eval_place-returns-in_err-map_err-2-goal,
-      impl-FnCtx-eval_place-returns-in_err-map_err-3-goal,
-      impl-FnCtx-eval_place-returns-in_err-map_err-goal, impl-FnCtx-home-returns-goal,
-      impl-FnCtx-load_128-returns-goal, impl-FnCtx-load_word-returns-goal,
-      impl-FnCtx-store_128-returns-goal, impl-FnCtx-store_word-returns-goal,
-      impl-FnCtx-write_operand_to-loop-done-init-goal,
-      impl-FnCtx-write_operand_to-loop-done-preserved-goal,
-      impl-FnCtx-write_operand_to-returns-goal,
-      impl-FnCtx-write_operand_to-returns-then-sz-eq0-goal, impl-Shape-field-returns-goal,
-      impl-Shape-field-returns-in_err-get-goal, impl-Types-layout-returns-goal,
-      impl-Types-try_shape-returns-goal, impl-Types-view-returns-goal
-
-  -- ---- Boundary helpers (Shape, Types, Environment)
-
-  pub impl-Shape-field-returns-in_err-get {𝓁} : impl-Shape-field-returns-in_err-get-goal {𝓁}
-  impl-Shape-field-returns-in_err-get known =
-      let hget = slice_get_eq known.deref.result.now known.args.variant known.get.result known.get.ensures.value in
-      let h1 : get_elem? known.args.self.now.fields known.args.variant ≡ none =
-        ap (λ xs. get_elem? xs known.args.variant) (sym known.deref.ensures.value) ∙ sym hget
-        ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) known.in_err-get.is in
-      sym (ap (λ o. elim o [ some fs ↦ get_elem? fs known.args.index | none ↦ none ]) h1)
-
-  pub impl-Shape-field-returns {𝓁} : impl-Shape-field-returns-goal {𝓁}
-  impl-Shape-field-returns known =
-      let h1 : get_elem? known.args.self.now.fields known.args.variant ≡ some known.in_ok-get.field-0.now =
-        ap (λ xs. get_elem? xs known.args.variant) (sym known.deref.ensures.value)
-        ∙ sym (slice_get_eq known.deref.result.now known.args.variant known.get.result known.get.ensures.value)
-        ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) known.in_ok-get.is in
-      let h2 : known.copied.result ≡ get_elem? known.in_ok-get.field-0.now known.args.index =
-        known.copied.ensures.value
-        ∙ slice_get_eq known.deref-2.result.now known.args.index known.get-2.result known.get-2.ensures.value
-        ∙ ap (λ xs. get_elem? xs known.args.index) known.deref-2.ensures.value in
-      h2 ∙ sym (ap (λ o. elim o [ some fs ↦ get_elem? fs known.args.index | none ↦ none ]) h1)
-
-  pub impl-Types-layout-returns {𝓁} : impl-Types-layout-returns-goal {𝓁}
-  impl-Types-layout-returns known =
-      let hget = ap (λ xs. get_elem? xs known.args.ty.field-0) (sym known.deref.ensures.value)
-        ∙ sym (slice_get_eq known.deref.result.now known.args.ty.field-0 known.get.result known.get.ensures.value) in
-      (known.end-self,
-       elim known.match-get.branch [
-         | inl w ↦
-             let hi : types_info known.args.self.old known.args.ty ≡ some w.in-Some.field-0.now =
-               hget ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) w.in-Some.is in
-             subst (λ o. elim o [ some l ↦ known.match-get.value ≡ Ok l | none ↦ known.match-get.value ≡ Err tt ])
-               (sym (ap (λ o. elim o [ some info ↦ info.layout | none ↦ none ]) hi))
-               (elim w.match-layout.branch [
-                 | inl wl ↦
-                     subst (λ o. elim o [ some l ↦ known.match-get.value ≡ Ok l | none ↦ known.match-get.value ≡ Err tt ])
-                       (sym wl.in-Some-layout.is) (w.value-is ∙ wl.value-is)
-                 | inr wn ↦
-                     subst (λ o. elim o [ some l ↦ known.match-get.value ≡ Ok l | none ↦ known.match-get.value ≡ Err tt ])
-                       (sym wn.in-None.is) (w.value-is ∙ wn.value-is)
-               ])
-         | inr w ↦
-             let hi : types_info known.args.self.old known.args.ty ≡ none =
-               hget ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) w.in-None-get.is in
-             subst (λ o. elim o [ some l ↦ known.match-get.value ≡ Ok l | none ↦ known.match-get.value ≡ Err tt ])
-               (sym (ap (λ o. elim o [ some info ↦ info.layout | none ↦ none ]) hi)) w.value-is
-       ])
-
-  pub impl-Types-view-returns {𝓁} : impl-Types-view-returns-goal {𝓁}
-  impl-Types-view-returns known =
-      let hget = ap (λ xs. get_elem? xs known.args.ty.field-0) (sym known.deref.ensures.value)
-        ∙ sym (slice_get_eq known.deref.result.now known.args.ty.field-0 known.get.result known.get.ensures.value) in
-      elim known.match-get.branch [
-        | inl w ↦
-            let hi : types_info known.args.self.now known.args.ty ≡ some w.in-Some.field-0.now =
-              hget ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) w.in-Some.is in
-            w.value-is ∙ sym (ap (λ o. elim o [ some info ↦ info.view | none ↦ View.Scalar Ty.Usize ]) hi)
-        | inr w ↦
-            let hi : types_info known.args.self.now known.args.ty ≡ none =
-              hget ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) w.in-None.is in
-            w.value-is ∙ sym (ap (λ o. elim o [ some info ↦ info.view | none ↦ View.Scalar Ty.Usize ]) hi)
-      ]
-
-  pub impl-Types-try_shape-returns {𝓁} : impl-Types-try_shape-returns-goal {𝓁}
-  impl-Types-try_shape-returns known =
-      let hget = ap (λ xs. get_elem? xs known.args.ty.field-0) (sym known.deref.ensures.value)
-        ∙ sym (slice_get_eq known.deref.result.now known.args.ty.field-0 known.get.result known.get.ensures.value) in
-      elim known.match-get.branch [
-        | inl w ↦
-            let hi : types_info known.args.self.now known.args.ty ≡ some w.in-Some.field-0.now =
-              hget ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) w.in-Some.is in
-            subst (λ o. elim o [ some sh ↦ (r : RefValue Shape) × (known.match-get.value ≡ some r) × (r.now ≡ sh) | none ↦ known.match-get.value ≡ none ])
-              (sym (ap (λ o. elim o [ some info ↦ info.shape | none ↦ none ]) hi))
-              (elim w.as_ref.result as (λ ar. w.in-Some.field-0.now.shape ≡ elim ar [ some v ↦ some v.now | none ↦ none ] → known.match-get.value ≡ ar → elim w.in-Some.field-0.now.shape [ some sh ↦ (r : RefValue Shape) × (known.match-get.value ≡ some r) × (r.now ≡ sh) | none ↦ known.match-get.value ≡ none ]) [
-                | some r ↦ λ hsh hval. subst (λ o. elim o [ some sh ↦ (r' : RefValue Shape) × (known.match-get.value ≡ some r') × (r'.now ≡ sh) | none ↦ known.match-get.value ≡ none ]) (sym hsh) (r, hval, refl)
-                | none ↦ λ hsh hval. subst (λ o. elim o [ some sh ↦ (r' : RefValue Shape) × (known.match-get.value ≡ some r') × (r'.now ≡ sh) | none ↦ known.match-get.value ≡ none ]) (sym hsh) hval
-              ] w.as_ref.ensures.value w.value-is)
-        | inr w ↦
-            let hi : types_info known.args.self.now known.args.ty ≡ none =
-              hget ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) w.in-None.is in
-            subst (λ o. elim o [ some sh ↦ (r : RefValue Shape) × (known.match-get.value ≡ some r) × (r.now ≡ sh) | none ↦ known.match-get.value ≡ none ])
-              (sym (ap (λ o. elim o [ some info ↦ info.shape | none ↦ none ]) hi)) w.value-is
-      ]
-
-  pub impl-Environment-resolve-returns {𝓁} : impl-Environment-resolve-returns-goal {𝓁}
-  impl-Environment-resolve-returns known =
-      let hget : known.copied.result ≡ get_elem? known.args.self.now.map (ty_idx known.args.ty) =
-        known.copied.ensures.value
-        ∙ slice_get_eq known.deref.result.now known.idx.result known.get.result known.get.ensures.value
-        ∙ ap (λ xs. get_elem? xs known.idx.result) known.deref.ensures.value
-        ∙ ap (get_elem? known.args.self.now.map) known.idx.ensures.value in
-      let hflat : known.flatten.result ≡ env_resolve known.args.self.now known.args.ty =
-        known.flatten.ensures.value ∙ ap (λ o. elim o [ some inner ↦ inner | none ↦ none ]) hget in
-      elim known.match-flatten.branch [
-        | inl w ↦
-            subst (λ o. elim o [ some c ↦ known.match-flatten.value ≡ Ok c | none ↦ known.match-flatten.value ≡ Err tt ])
-              (sym w.in-Some.is ∙ hflat) w.value-is
-        | inr w ↦
-            subst (λ o. elim o [ some c ↦ known.match-flatten.value ≡ Ok c | none ↦ known.match-flatten.value ≡ Err tt ])
-              (sym w.in-None.is ∙ hflat) w.value-is
-      ]
+      impl-FnCtx-a-b-home-returns-goal, impl-FnCtx-a-b-load_128-returns-goal,
+      impl-FnCtx-a-b-load_word-returns-goal, impl-FnCtx-a-b-store_128-returns-goal,
+      impl-FnCtx-a-b-store_word-returns-goal
 
   -- ---- 1. home
-  pub impl-FnCtx-home-returns {𝓁} : impl-FnCtx-home-returns-goal {𝓁}
-  impl-FnCtx-home-returns known =
+  pub impl-FnCtx-a-b-home-returns {𝓁} : impl-FnCtx-a-b-home-returns-goal {𝓁}
+  impl-FnCtx-a-b-home-returns known =
       let hget : known.copied.result ≡ get_elem? known.args.self.now.homes known.args.local =
         known.copied.ensures.value
         ∙ slice_get_eq known.deref.result.now known.args.local known.get.result known.get.ensures.value
         ∙ ap (λ xs. get_elem? xs known.args.local) known.deref.ensures.value in
       let hdef : record { depth = 64; size = 8; align = 8; ty = known.scalar.result; is_word = true } ≡ default_home =
-        let hty : known.scalar.result ≡ record { field-0 = 0 } =
-          ap (λ v. record { field-0 = v }) known.scalar.ensures.value in
+        let hty : known.scalar.result ≡ record { index = scalar_index Ty.Usize } =
+          ap (λ v. record { index = v }) known.scalar.ensures.value in
         ap (λ t. record { depth = 64; size = 8; align = 8; ty = t; is_word = true }) hty in
       known.unwrap_or.ensures.chooses
       ∙ ap (λ d. elim known.copied.result [ some v ↦ v | none ↦ d ]) hdef
       ∙ ap (λ o. elim o [ some v ↦ v | none ↦ default_home ]) hget
 
   -- ---- 2. load_word
-  pub impl-FnCtx-load_word-returns {𝓁} : impl-FnCtx-load_word-returns-goal {𝓁}
-  impl-FnCtx-load_word-returns known =
+  pub impl-FnCtx-a-b-load_word-returns {𝓁} : impl-FnCtx-a-b-load_word-returns-goal {𝓁}
+  impl-FnCtx-a-b-load_word-returns known =
       let (hrd, _, hop_ok, hlns0) = known.requires in
       let s0 = known.args.self.old in
       let s1 = known.args.self.new in
@@ -874,8 +1016,8 @@ mod _ where
       ]
 
   -- ---- 3. load_128
-  pub impl-FnCtx-load_128-returns {𝓁} : impl-FnCtx-load_128-returns-goal {𝓁}
-  impl-FnCtx-load_128-returns known =
+  pub impl-FnCtx-a-b-load_128-returns {𝓁} : impl-FnCtx-a-b-load_128-returns-goal {𝓁}
+  impl-FnCtx-a-b-load_128-returns known =
       let (hlo, hhi, hlohi, hlo15, hhi15, hlo29, hlns0) = known.requires in
       let s0 = known.args.self.old in
       let s1 = known.args.self.new in
@@ -1016,8 +1158,8 @@ mod _ where
       ]
 
   -- ---- 4. store_word
-  pub impl-FnCtx-store_word-returns {𝓁} : impl-FnCtx-store_word-returns-goal {𝓁}
-  impl-FnCtx-store_word-returns known =
+  pub impl-FnCtx-a-b-store_word-returns {𝓁} : impl-FnCtx-a-b-store_word-returns-goal {𝓁}
+  impl-FnCtx-a-b-store_word-returns known =
       let (_, _, hsz_ok) = known.requires in
       let s0 = known.args.self.old in
       let s1 = known.args.self.new in
@@ -1091,8 +1233,8 @@ mod _ where
       ]
 
   -- ---- 5. store_128
-  pub impl-FnCtx-store_128-returns {𝓁} : impl-FnCtx-store_128-returns-goal {𝓁}
-  impl-FnCtx-store_128-returns known =
+  pub impl-FnCtx-a-b-store_128-returns {𝓁} : impl-FnCtx-a-b-store_128-returns-goal {𝓁}
+  impl-FnCtx-a-b-store_128-returns known =
       let (_, _, hlo15, hhi15) = known.requires in
       let s0 = known.args.self.old in
       let s1 = known.args.self.new in
@@ -1174,39 +1316,86 @@ mod _ where
        ap (λ b. b.short_branches) hb_eq ∙ hsb2 ∙ hsb1,
        run)
 
-  -- ---- 6. write_operand_to (4 goals)
 
-  -- Helper: extract `operand_size_spec ≡ some sz` from `operand_ty-ty`, `layout`, `map_err`, `size-sz`.
-  pub impl-FnCtx-write_operand_to-returns-then-sz-eq0 {𝓁} : impl-FnCtx-write_operand_to-returns-then-sz-eq0-goal {𝓁}
-  impl-FnCtx-write_operand_to-returns-then-sz-eq0 known =
+mod _ where
+  from Rattle.arm64_emit_frame.crate.needs use
+      impl-FnCtx-a-b-operand_ty-returns-goal, impl-FnCtx-a-b-resolve_ty-returns-goal
+
+  -- ---- 0. resolve_ty and operand_ty
+
+  pub impl-FnCtx-a-b-resolve_ty-returns {𝓁} : impl-FnCtx-a-b-resolve_ty-returns-goal {𝓁}
+  impl-FnCtx-a-b-resolve_ty-returns known =
+      (subst (λ r. ResOk r known.map_err.result) known.resolve.ensures.value
+         (map_err_resok known.map_err.ensures.value),
+       λ hown.
+         subst (λ r. ResOwned known.args.self.now.types.old known.map_err.result) known.resolve.ensures.value
+           (map_err_owned {K = known.args.self.now.types.old} (known.resolve.ensures.known known.args.self.now.types.old.nodes hown) known.map_err.ensures.value))
+
+  pub impl-FnCtx-a-b-operand_ty-returns {𝓁} : impl-FnCtx-a-b-operand_ty-returns-goal {𝓁}
+  impl-FnCtx-a-b-operand_ty-returns known =
+      let s = known.args.self.now in
+      let r = known.after-match-op.value in
+      elim known.after-match-op.branch [
+        | inl w ↦
+            let hh : w.home.result ≡ home_of s.homes w.in-Copy.field-0 = w.home.ensures.value in
+            let hv : r ≡ Ok (home_of s.homes w.in-Copy.field-0).ty = w.value-is ∙ ap (λ h. Ok h.ty) hh in
+            subst (λ op. ResOk (operand_ty_spec s.homes s.env op) r × (OperandOwned s.types.old s.homes s.env op → ResOwned s.types.old r))
+              (sym w.in-Copy.is)
+              (subst (λ v. ResOk (Ok (home_of s.homes w.in-Copy.field-0).ty) v × (Owns s.types.old (home_of s.homes w.in-Copy.field-0).ty → ResOwned s.types.old v))
+                (sym hv) (refl, λ h. h))
+        | inr w ↦
+            let (hok, hown) = w.resolve_ty.ensures.value in
+            let ty0 = w.after-match-op-2.ty in
+            elim w.after-match-op-2.branch [
+              | inl wc ↦
+                  subst (λ op. ResOk (operand_ty_spec s.homes s.env op) r × (OperandOwned s.types.old s.homes s.env op → ResOwned s.types.old r))
+                    (sym wc.in-Constant.is)
+                    (subst (λ v. ResOk (handle_for s.env wc.in-Constant.field-0) v × (OwnsAll s.types.old s.env → ResOwned s.types.old v))
+                      (sym w.value-is)
+                      (subst (λ t. ResOk (handle_for s.env t) w.resolve_ty.result × (OwnsAll s.types.old s.env → ResOwned s.types.old w.resolve_ty.result))
+                        wc.ty-is (hok, hown)))
+              | inr wc ↦
+                  subst (λ op. ResOk (operand_ty_spec s.homes s.env op) r × (OperandOwned s.types.old s.homes s.env op → ResOwned s.types.old r))
+                    (sym wc.in-WideConstant.is)
+                    (subst (λ v. ResOk (handle_for s.env wc.in-WideConstant.field-0) v × (OwnsAll s.types.old s.env → ResOwned s.types.old v))
+                      (sym w.value-is)
+                      (subst (λ t. ResOk (handle_for s.env t) w.resolve_ty.result × (OwnsAll s.types.old s.env → ResOwned s.types.old w.resolve_ty.result))
+                        wc.ty-is (hok, hown)))
+            ]
+      ]
+
+mod _ where
+  from Rattle.arm64_emit_frame.crate.needs use
+      impl-FnCtx-a-b-write_operand_to-layout-requires-goal,
+      impl-FnCtx-a-b-write_operand_to-returns-then-sz-eq0-goal
+
+  pub impl-FnCtx-a-b-write_operand_to-layout-requires {𝓁} : impl-FnCtx-a-b-write_operand_to-layout-requires-goal {𝓁}
+  impl-FnCtx-a-b-write_operand_to-layout-requires known =
+      subst (ResOwned known.args.self.old.types.old) known.in_ok-ty.is
+        (known.operand_ty-ty.ensures.value.1 known.requires.5)
+
+  pub impl-FnCtx-a-b-write_operand_to-returns-then-sz-eq0 {𝓁} : impl-FnCtx-a-b-write_operand_to-returns-then-sz-eq0-goal {𝓁}
+  impl-FnCtx-a-b-write_operand_to-returns-then-sz-eq0 known =
       let (hpib, _, _, _, _, _) = known.requires in
       let s0 = known.args.self.old in
       let s1 = known.args.self.new in
-      let (ht_eq, hlay_spec) = known.layout.ensures.value in
-      let hty_spec : operand_ty_spec s0.homes s0.env known.args.op ≡ some known.in_ok-ty.field-0 =
-        elim (operand_ty_spec s0.homes s0.env known.args.op) as (λ o. ResultMatches o known.operand_ty-ty.result → o ≡ some known.in_ok-ty.field-0) [
-          | some c ↦ λ h. ap some (ok_inj (sym h ∙ known.in_ok-ty.is))
-          | none ↦ λ (e, h). absurd (ok_ne_err known.in_ok-ty.field-0 e (sym known.in_ok-ty.is ∙ h))
-        ] known.operand_ty-ty.ensures.value in
-      let hlay_eq : types_layout s0.types known.in_ok-ty.field-0 ≡ some known.in_ok-map_err.field-0 =
-        elim (types_layout s0.types known.in_ok-ty.field-0) as (λ o. elim o [ some l ↦ known.layout.result ≡ Ok l | none ↦ known.layout.result ≡ Err tt ] → o ≡ some known.in_ok-map_err.field-0) [
-          | some _ ↦ λ h. ap some (map_err_val_of_ok h known.in_ok-map_err.is known.map_err.ensures.value)
-          | none ↦ λ h. absurd (map_err_not_err_if_ok h known.in_ok-map_err.is known.map_err.ensures.value)
-        ] hlay_spec in
-      let hsz_spec : operand_size_spec s0.homes s0.env s0.types known.args.op ≡ some 0 =
-        ap (λ o. elim o [ some ty ↦ elim (types_layout s0.types ty) [ some l ↦ some l.sz | none ↦ none ] | none ↦ none ]) hty_spec
-        ∙ ap (λ o. elim o [ some l ↦ some l.sz | none ↦ none ]) hlay_eq
-        ∙ ap some (sym known.size-sz.ensures.value ∙ known.if-sz-eq0.is) in
       let hend = known.end-self in
+      let hty : operand_ty_spec s0.homes s0.env known.args.op ≡ Ok known.in_ok-ty.field-0 =
+        resok_ok known.operand_ty-ty.ensures.value.0 known.in_ok-ty.is in
+      let hsz_l = layout_size_fact {K = known.borrow-layout.new} known.layout.ensures.size known.map_err.ensures.value known.in_ok-map_err.is in
+      let hsz_eq : known.size-sz.result ≡ known.in_ok-map_err.field-0.size = known.size-sz.ensures.value in
+      let htold : s1.types.old ≡ known.borrow-layout.new = ap (λ s. s.types.old) hend in
+      let hos : OperandSize known.borrow-layout.new s0.homes s0.env known.args.op 0 =
+        (known.in_ok-ty.field-0, hty, subst (λ n. size_in known.borrow-layout.new known.in_ok-ty.field-0 ≡ some n) (sym hsz_eq ∙ known.if-sz-eq0.is) hsz_l) in
       let hb_eq : s1.b ≡ s0.b = ap (λ s. s.b) hend in
       let hw0 : s1.b.words ≡ s0.b.words ++ [] = ap (λ b. b.words) hb_eq ∙ sym (app_nil s0.b.words) in
       let hbuf = buf_app_of_words s0.b s1.b [] hw0
           (ap (λ b. b.labels) hb_eq) (ap (λ b. b.patches) hb_eq)
           (ap (λ b. b.frame) hb_eq) (ap (λ b. b.fixups) hb_eq) (ap (λ b. b.short_branches) hb_eq) in
-      (ap (λ s. s.homes) hend, ap (λ s. s.types) hend ∙ ht_eq, ap (λ s. s.env) hend,
-       subst (λ o. elim o [ none ↦ (e : String) × Path (Result Unit String) (Ok tt) (Err e) | some sz ↦ Path (Result Unit String) (Ok tt) (Ok tt) × (nwords : ℕ) × BufAppended s0.b s1.b nwords × ((resolved : List ℕ) → ResolvedWindow s1.b (length s0.b.words) nwords resolved → Execs resolved (WriteOpPre s0.b.frame s0.homes known.args.op sz known.args.dst_reg known.args.dst_off) (WriteOpPost s0.homes known.args.op sz known.args.dst_reg known.args.dst_off)) ])
-         (sym hsz_spec)
-         (refl, 0, hbuf, λ resolved hwin.
+      (ap (λ s. s.homes) hend, ap (λ s. s.env) hend,
+       subst (λ k. Grows s0.types.old k) (sym htold) (learns_grows known.layout.ensures.value),
+       (0, subst (λ k. OperandSize k s0.homes s0.env known.args.op 0) (sym htold) hos,
+        λ _. (0, hbuf, λ resolved hwin.
            let hnil : resolved ≡ [] = window_unpatched_eq s0.b s1.b [] resolved hpib hw0 (ap (λ b. b.patches) hb_eq) hwin in
            subst (λ xs. Execs xs (WriteOpPre s0.b.frame s0.homes known.args.op 0 known.args.dst_reg known.args.dst_off) (WriteOpPost s0.homes known.args.op 0 known.args.dst_reg known.args.dst_off))
              (sym hnil)
@@ -1229,15 +1418,28 @@ mod _ where
                        (λ a. ap (λ c. c.bytes a) ha ∙ grind_qf only tt,
                         subst (Frame (λ i. eqb i 9 || eqb i 10 || eqb i 11 || eqb i 12 || eqb i 13 || eqb i 15) false true true before) (sym ha) (frame_refl before)))
                      exec_nil
-             ])))
+             ]))))
 
-  pub impl-FnCtx-write_operand_to-loop-done-init {𝓁} : impl-FnCtx-write_operand_to-loop-done-init-goal {𝓁}
-  impl-FnCtx-write_operand_to-loop-done-init known =
+
+mod _ where
+  from Rattle.arm64_emit_frame.crate.needs use
+      impl-FnCtx-a-b-write_operand_to-loop-done-init-goal,
+      impl-FnCtx-a-b-write_operand_to-loop-done-preserved-goal,
+      impl-FnCtx-a-b-write_operand_to-returns-goal
+
+  pub impl-FnCtx-a-b-write_operand_to-loop-done-init {𝓁} : impl-FnCtx-a-b-write_operand_to-loop-done-init-goal {𝓁}
+  impl-FnCtx-a-b-write_operand_to-loop-done-init known =
       let (_, _, hdst9, hdst15, _, _) = known.requires in
       let s0 = known.args.self.old in
       let dst = known.args.dst_reg in let dst_off = known.args.dst_off in
       let sz = known.size-sz.result in let bits = known.in-Constant.field-1 in
-      let (ht_eq, _) = known.layout.ensures.value in
+      let hty : operand_ty_spec s0.homes s0.env known.args.op ≡ Ok known.in_ok-ty.field-0 =
+        resok_ok known.operand_ty-ty.ensures.value.0 known.in_ok-ty.is in
+      let hsz_l = layout_size_fact {K = known.borrow-layout.new} known.layout.ensures.size known.map_err.ensures.value known.in_ok-map_err.is in
+      let hsz_eq : known.size-sz.result ≡ known.in_ok-map_err.field-0.size = known.size-sz.ensures.value in
+      let hos : OperandSize known.borrow-layout.new s0.homes s0.env known.args.op known.size-sz.result =
+        (known.in_ok-ty.field-0, hty, subst (λ n. size_in known.borrow-layout.new known.in_ok-ty.field-0 ≡ some n) (sym hsz_eq) hsz_l) in
+      let hgr = learns_grows known.layout.ensures.value in
       let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = known.load_imm-else-sz-le8.ensures.value in
       let (ws2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, _, run2) = known.store_at-else-sz-le8.ensures.value in
       let hw_all = hw2 ∙ ap (λ xs. xs ++ ws2) hw1 ∙ app_assoc s0.b.words ws1 ws2 in
@@ -1280,18 +1482,18 @@ mod _ where
               let fr1' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) fr1 in
               let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
               arrived (pc_eq, (hbytes, frame_trans fr1' fr2')) in
-      (omega, omega only known.if-sz-le8.is, refl, ht_eq, refl,
+      (omega, omega only known.if-sz-le8.is, refl, refl, hgr, hos,
        ws1 ++ ws2, hw_all, hfr2 ∙ hfr1, hal2 ∙ hal1, hlb2 ∙ hlb1, hpa2 ∙ hpa1, hfx2 ∙ hfx1, hsb2 ∙ hsb1, run)
 
-  pub impl-FnCtx-write_operand_to-loop-done-preserved {𝓁} : impl-FnCtx-write_operand_to-loop-done-preserved-goal {𝓁}
-  impl-FnCtx-write_operand_to-loop-done-preserved known =
+  pub impl-FnCtx-a-b-write_operand_to-loop-done-preserved {𝓁} : impl-FnCtx-a-b-write_operand_to-loop-done-preserved-goal {𝓁}
+  impl-FnCtx-a-b-write_operand_to-loop-done-preserved known =
       let (_, _, hdst9, hdst15, _, _) = known.requires in
       let s0 = known.args.self.old in
       let dst = known.args.dst_reg in let dst_off = known.args.dst_off in
       let sz = known.size-sz.result in let bits = known.in-Constant.field-1 in
       let done = known.loop-done.done in let w = known.if-left-ge8.w in
       let k = width_bytes w in
-      let (h8_le, hdone_le, _, ht_eq, _, prev_ws, hw_prev, hfr_prev, hal_prev, hlb_prev, hpa_prev, hfx_prev, hsb_prev, run_prev) = known.loop-done.invariant in
+      let (h8_le, hdone_le, _, _, hgr, hos, prev_ws, hw_prev, hfr_prev, hal_prev, hlb_prev, hpa_prev, hfx_prev, hsb_prev, run_prev) = known.loop-done.invariant in
       let hdone_lt : done < sz = known.loop-done-test.is in
       let hleft_eq : known.wrapping_sub-left.result ≡ sz - done = known.wrapping_sub-left.ensures.exact hdone_le in
       let hk_le_left : k ≤ sz - done =
@@ -1364,39 +1566,30 @@ mod _ where
               let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
               arrived (pc_eq, (hbytes, frame_trans fr1 fr2')) in
       (omega only (h8_le, hnext_done), subst (λ x. x ≤ sz) (sym hnext_done) hstep_le,
-       refl, ht_eq, refl, prev_ws ++ ws_st, hw_all,
+       refl, refl, hgr, hos, prev_ws ++ ws_st, hw_all,
        hfr_st ∙ hfr_prev, hal_st ∙ hal_prev, hlb_st ∙ hlb_prev, hpa_st ∙ hpa_prev, hfx_st ∙ hfx_prev, hsb_st ∙ hsb_prev, run)
 
-  pub impl-FnCtx-write_operand_to-returns {𝓁} : impl-FnCtx-write_operand_to-returns-goal {𝓁}
-  impl-FnCtx-write_operand_to-returns known =
-      let (hpib, hdst_lt, hdst9, hdst15, hlns0, hsz_ok_fn) = known.requires in
+  pub impl-FnCtx-a-b-write_operand_to-returns {𝓁} : impl-FnCtx-a-b-write_operand_to-returns-goal {𝓁}
+  impl-FnCtx-a-b-write_operand_to-returns known =
+      let (hpib, hdst_lt, hdst9, hdst15, hlns0, _) = known.requires in
       let s0 = known.args.self.old in
       let s1 = known.args.self.new in
       let dst = known.args.dst_reg in let dst_off = known.args.dst_off in
       let sz = known.size-sz.result in
-      let (ht_eq, hlay_spec) = known.layout.ensures.value in
-      let hty_spec : operand_ty_spec s0.homes s0.env known.args.op ≡ some known.in_ok-ty.field-0 =
-        elim (operand_ty_spec s0.homes s0.env known.args.op) as (λ o. ResultMatches o known.operand_ty-ty.result → o ≡ some known.in_ok-ty.field-0) [
-          | some c ↦ λ h. ap some (ok_inj (sym h ∙ known.in_ok-ty.is))
-          | none ↦ λ (e, h). absurd (ok_ne_err known.in_ok-ty.field-0 e (sym known.in_ok-ty.is ∙ h))
-        ] known.operand_ty-ty.ensures.value in
-      let hlay_eq : types_layout s0.types known.in_ok-ty.field-0 ≡ some known.in_ok-map_err.field-0 =
-        elim (types_layout s0.types known.in_ok-ty.field-0) as (λ o. elim o [ some l ↦ known.layout.result ≡ Ok l | none ↦ known.layout.result ≡ Err tt ] → o ≡ some known.in_ok-map_err.field-0) [
-          | some _ ↦ λ h. ap some (map_err_val_of_ok h known.in_ok-map_err.is known.map_err.ensures.value)
-          | none ↦ λ h. absurd (map_err_not_err_if_ok h known.in_ok-map_err.is known.map_err.ensures.value)
-        ] hlay_spec in
-      let hsz_spec : operand_size_spec s0.homes s0.env s0.types known.args.op ≡ some sz =
-        ap (λ o. elim o [ some ty ↦ elim (types_layout s0.types ty) [ some l ↦ some l.sz | none ↦ none ] | none ↦ none ]) hty_spec
-        ∙ ap (λ o. elim o [ some l ↦ some l.sz | none ↦ none ]) hlay_eq
-        ∙ ap some (sym known.size-sz.ensures.value) in
-      let hsz_ok = hsz_ok_fn sz hsz_spec in
+      let hty : operand_ty_spec s0.homes s0.env known.args.op ≡ Ok known.in_ok-ty.field-0 =
+        resok_ok known.operand_ty-ty.ensures.value.0 known.in_ok-ty.is in
+      let hsz_l = layout_size_fact {K = known.borrow-layout.new} known.layout.ensures.size known.map_err.ensures.value known.in_ok-map_err.is in
+      let hsz_eq : known.size-sz.result ≡ known.in_ok-map_err.field-0.size = known.size-sz.ensures.value in
+      let hos : OperandSize known.borrow-layout.new s0.homes s0.env known.args.op sz =
+        (known.in_ok-ty.field-0, hty, subst (λ n. size_in known.borrow-layout.new known.in_ok-ty.field-0 ≡ some n) (sym hsz_eq) hsz_l) in
+      let hgr = learns_grows known.layout.ensures.value in
       let hsz_pos : 0 < sz = omega only known.if-sz-eq0.is in
       let hend = known.end-self in
       let hb = ap (λ s. s.b) hend in
-      let body : (nwords : ℕ) × BufAppended s0.b s1.b nwords
+      let body : WriteOpSizeOk known.args.op sz → (nwords : ℕ) × BufAppended s0.b s1.b nwords
           × ((resolved : List ℕ) → ResolvedWindow s1.b (length s0.b.words) nwords resolved
               → Execs resolved (WriteOpPre s0.b.frame s0.homes known.args.op sz dst dst_off) (WriteOpPost s0.homes known.args.op sz dst dst_off)) =
-        elim known.match-op.branch [
+        λ hsz_ok. elim known.match-op.branch [
           | inl wcopy ↦
               let l = wcopy.in-Copy.field-0 in
               let hop_eq = wcopy.in-Copy.is in
@@ -1429,7 +1622,7 @@ mod _ where
                         (ap (λ b. b.fixups) hb_eq ∙ hfx2 ∙ hfx1)
                         (ap (λ b. b.short_branches) hb_eq ∙ hsb2 ∙ hsb1) in
                     let hsz_1248 : (sz ≡ 1) ⊎ (sz ≡ 2) ⊎ (sz ≡ 4) ⊎ (sz ≡ 8) =
-                      (subst (λ op. elim op [ Operand.Copy _ ↦ Unit | Operand.Constant _ _ ↦ (0 < sz → sz ≤ 8 → (sz ≡ 1) ⊎ (sz ≡ 2) ⊎ (sz ≡ 4) ⊎ (sz ≡ 8)) | Operand.WideConstant _ _ ↦ (0 < sz → sz ≡ 16) ]) hop_eq hsz_ok) hsz_pos wle8.if-sz-le8.is in
+                      (subst (λ op. WriteOpSizeOk op sz) hop_eq hsz_ok) hsz_pos wle8.if-sz-le8.is in
                     let hw_eq : width_bytes wle8.from_bytes.result ≡ sz =
                       from_bytes_exact sz wle8.from_bytes.result hsz_1248 wle8.from_bytes.ensures.value in
                     (length (ws1 ++ ws2), hbuf, λ resolved hwin.
@@ -1478,7 +1671,7 @@ mod _ where
                                 let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr2 in
                                 arrived (pc_eq, (hbytes, frame_trans fr1' fr2')))))
                 | inr wgt8 ↦
-                    let (_, hdone_le, _, _, _, added, hw_inv, hfr_inv, _, hlb_inv, hpa_inv, hfx_inv, hsb_inv, run_inv) = wgt8.loop-done.invariant in
+                    let (_, hdone_le, _, _, _, _, added, hw_inv, hfr_inv, _, hlb_inv, hpa_inv, hfx_inv, hsb_inv, run_inv) = wgt8.loop-done.invariant in
                     let hdone_eq : wgt8.loop-done.done ≡ sz = omega only (hdone_le, wgt8.loop-done-test.is) in
                     let hb_eq : s1.b ≡ wgt8.loop-done.self-b = hb ∙ wconst.self-b-is ∙ wgt8.self-b-is in
                     let hw_all : s1.b.words ≡ s0.b.words ++ added = ap (λ b. b.words) hb_eq ∙ hw_inv in
@@ -1503,7 +1696,7 @@ mod _ where
               let hop_eq = wwide.in-WideConstant.is in
               let bits = wwide.in-WideConstant.field-1 in
               let hsz16 : sz ≡ 16 =
-                (subst (λ op. elim op [ Operand.Copy _ ↦ Unit | Operand.Constant _ _ ↦ (0 < sz → sz ≤ 8 → (sz ≡ 1) ⊎ (sz ≡ 2) ⊎ (sz ≡ 4) ⊎ (sz ≡ 8)) | Operand.WideConstant _ _ ↦ (0 < sz → sz ≡ 16) ]) hop_eq hsz_ok) hsz_pos in
+                (subst (λ op. WriteOpSizeOk op sz) hop_eq hsz_ok) hsz_pos in
               let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = wwide.load_imm-in-WideConstant.ensures.value in
               let (ws2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, _, run2) = wwide.store_at-in-WideConstant.ensures.value in
               let (ws3, hw3, hfr3, hal3, hlb3, hpa3, hfx3, hsb3, _, run3) = wwide.load_imm-in-WideConstant-2.ensures.value in
@@ -1621,582 +1814,467 @@ mod _ where
                           let f4' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr4 in
                           arrived (pc_eq, (hbytes, frame_trans (frame_trans f1' f2') (frame_trans f3' f4'))))))
         ] in
-      let (nw, hbuf, hrun) = body in
-      (ap (λ s. s.homes) hend, ap (λ s. s.types) hend ∙ ht_eq, ap (λ s. s.env) hend,
-       subst (λ o. elim o [ none ↦ (e : String) × Path (Result Unit String) (Ok tt) (Err e) | some sz' ↦ Path (Result Unit String) (Ok tt) (Ok tt) × (nwords : ℕ) × BufAppended s0.b s1.b nwords × ((resolved : List ℕ) → ResolvedWindow s1.b (length s0.b.words) nwords resolved → Execs resolved (WriteOpPre s0.b.frame s0.homes known.args.op sz' dst dst_off) (WriteOpPost s0.homes known.args.op sz' dst dst_off)) ])
-         (sym hsz_spec)
-         (refl, nw, hbuf, hrun))
+      let htold : s1.types.old ≡ known.borrow-layout.new = ap (λ s. s.types.old) hend in
+      (ap (λ s. s.homes) hend, ap (λ s. s.env) hend, subst (λ k. Grows s0.types.old k) (sym htold) hgr,
+       (sz, subst (λ k. OperandSize k s0.homes s0.env known.args.op sz) (sym htold) hos, body))
 
-  -- ---- 7. eval_place (10 goals)
+mod _ where
+  from Rattle.arm64_emit_frame.crate.needs use
+      impl-FnCtx-a-b-eval_place-loop-proj-init-goal, impl-FnCtx-a-b-eval_place-loop-proj-preserved-goal,
+      impl-FnCtx-a-b-eval_place-returns-goal, impl-FnCtx-a-b-eval_place-view-requires-goal
 
-  pub impl-FnCtx-eval_place-loop-proj-init {𝓁} : impl-FnCtx-eval_place-loop-proj-init-goal {𝓁}
-  impl-FnCtx-eval_place-loop-proj-init known =
-      let (hdst, _, _, _, _, _, (hptr_ok, hprojs_ok)) = known.requires in
+  pub impl-FnCtx-a-b-eval_place-loop-proj-init {𝓁} : impl-FnCtx-a-b-eval_place-loop-proj-init-goal {𝓁}
+  impl-FnCtx-a-b-eval_place-loop-proj-init known =
+      let (hdst, _, _, _, _, _, hown_env, (hptr_ok, hprojs_ok)) = known.requires in
       let s0 = known.args.self.old in
       let place = known.args.place.now in
       let dst = known.args.dst_reg in
       let (hh, ht, he, added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns, run_ptr) = known.load_word.ensures.value in
-      let hc0 : env_resolve s0.env place.ty ≡ some known.in_ok-cur_ty.field-0 =
-        elim (env_resolve s0.env place.ty) as (λ o. ResultMatches o known.resolve_ty-cur_ty.result → o ≡ some known.in_ok-cur_ty.field-0) [
-          | some c ↦ λ h. ap some (ok_inj (sym h ∙ known.in_ok-cur_ty.is))
-          | none ↦ λ (e, h). absurd (ok_ne_err known.in_ok-cur_ty.field-0 e (sym known.in_ok-cur_ty.is ∙ h))
-        ] (subst (λ e. ResultMatches (env_resolve e place.ty) known.resolve_ty-cur_ty.result) he known.resolve_ty-cur_ty.ensures.value) in
-      let hslice : known.clone.result.slice.now ≡ place.projections.slice.now =
-        ap (λ p. p.slice.now) known.clone.ensures.value in
+      let (hres, hresown) = known.resolve_ty-cur_ty.ensures.value in
+      let htk = ap (λ t. t.old) ht in
+      let hc0 : handle_for s0.env place.ty ≡ Ok known.in_ok-cur_ty.field-0 =
+        resok_ok (subst (λ e. ResOk (handle_for e place.ty) known.resolve_ty-cur_ty.result) he hres) known.in_ok-cur_ty.is in
+      let hown_cur : Owns known.borrow-load_word.new.types.old known.in_ok-cur_ty.field-0 =
+        subst (ResOwned known.borrow-load_word.new.types.old) known.in_ok-cur_ty.is
+          (hresown (subst (λ k. OwnsAll k known.borrow-load_word.new.env) (sym htk)
+            (subst (λ e. OwnsAll s0.types.old e) (sym he) hown_env))) in
+      let hclone : known.clone.result ≡ place.projections = known.clone.ensures.value in
       let hptr_lt : elim place.pointer [ Operand.Copy _ ↦ Unit | Operand.Constant _ bits ↦ bits < 2 ^ 64 | Operand.WideConstant _ _ ↦ Unit ] =
         elim place.pointer as (λ op. place.pointer ≡ op → elim op [ Operand.Copy _ ↦ Unit | Operand.Constant _ bits ↦ bits < 2 ^ 64 | Operand.WideConstant _ _ ↦ Unit ]) [
           | Operand.Copy _ ↦ λ _. tt
           | Operand.Constant ty bits ↦ λ e. known.ranges.place-pointer-variants.Constant ty bits e
           | Operand.WideConstant _ _ ↦ λ _. tt
         ] refl in
-      (hh, ht, he,
-       subst (projs_word_ok s0.homes) (sym hslice) hprojs_ok,
-       ap (eval_projs_ty s0.types known.in_ok-cur_ty.field-0) hslice
-       ∙ sym (ap (λ o. elim o [ some c ↦ eval_projs_ty s0.types c place.projections.slice.now | none ↦ none ]) hc0),
+      (hh, he, subst (Grows s0.types.old) (sym htk) (grows_refl s0.types.old), hown_cur,
+       subst (projs_word_ok s0.homes) (sym hclone) hprojs_ok,
+       known.in_ok-cur_ty.field-0, hc0, [], sym hclone, refl,
        added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns,
        exec_conseq added
          (λ _ _ (_, hpre_ptr, _). hpre_ptr)
          (λ before after (hv, fr).
-           (ap (λ a. eval_projs_addr s0.homes s0.types before known.in_ok-cur_ty.field-0 a known.clone.result.slice.now) hv
-            ∙ ap (eval_projs_addr s0.homes s0.types before known.in_ok-cur_ty.field-0 (eval_word_op s0.homes before place.pointer)) hslice
-            ∙ sym (ap (λ o. elim o [ some c ↦ eval_projs_addr s0.homes s0.types before c (eval_word_op s0.homes before place.pointer) place.projections.slice.now | none ↦ eval_word_op s0.homes before place.pointer ]) hc0),
+           (ap (λ x. some (known.in_ok-cur_ty.field-0, x)) (sym hv),
             subst (λ x. x < 2 ^ 64) (sym hv) (eval_word_op_lt64 s0.homes before place.pointer hptr_ok hptr_lt),
-            λ rights (_, _, hprojs_pre).
-              subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.in_ok-cur_ty.field-0 ps rights before) (sym hslice)
-                (subst (λ o. elim o [ some c ↦ EvalProjsPre s0.b.frame s0.homes s0.types c place.projections.slice.now rights before | none ↦ Unit ]) hc0 hprojs_pre),
             frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr))
          run_ptr)
 
-  pub impl-FnCtx-eval_place-returns-in_err-map_err {𝓁} : impl-FnCtx-eval_place-returns-in_err-map_err-goal {𝓁}
-  impl-FnCtx-eval_place-returns-in_err-map_err known =
-      let s0 = known.args.self.old in
-      let (hh, ht, he, _, hty_inv, _, _, _, _, _, _, _, _, _, _) = known.loop-proj.invariant in
-      let (ht_l, hlay_spec) = known.layout.ensures.value in
-      let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Field known.in-Field.field-0 known.in-Field.field-1 ∷ known.borrow-next.new.slice.now =
-        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
-          (known.in-Some.is ∙ ap some known.in-Field.is) known.next.ensures.value.lower in
-      let hnone : types_layout s0.types known.loop-proj.cur_ty ≡ none =
-        elim (types_layout s0.types known.loop-proj.cur_ty) as (λ o. elim o [ some l ↦ known.layout.result ≡ Ok l | none ↦ known.layout.result ≡ Err tt ] → o ≡ none) [
-          | some _ ↦ λ h. absurd (map_err_not_ok_if_err h known.in_err-map_err.is known.map_err.ensures.value)
-          | none ↦ λ _. refl
-        ] (subst (λ t. elim (types_layout t known.loop-proj.cur_ty) [ some l ↦ known.layout.result ≡ Ok l | none ↦ known.layout.result ≡ Err tt ]) ht hlay_spec) in
-      let hpf : place_final_ty s0.env s0.types known.args.place.now ≡ none =
-        sym hty_inv
-        ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) hstep
-        ∙ ap (λ o. elim (elim o as (λ _. Option (ℕ × Concrete)) [ none ↦ none | some _ ↦ elim (types_view s0.types known.loop-proj.cur_ty) [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ] ]) [ some (_, fty) ↦ eval_projs_ty s0.types fty known.borrow-next.new.slice.now | none ↦ none ]) hnone in
-      let hend = known.end-self in
-      eval_place_err_ok s0 known.args.self.new known.args.place.now known.args.dst_reg known.in_err-map_err.field-0
-        (ap (λ s. s.homes) hend ∙ hh) (ap (λ s. s.types) hend ∙ ht_l ∙ ht) (ap (λ s. s.env) hend ∙ he) hpf
+  pub impl-FnCtx-a-b-eval_place-view-requires {𝓁} : impl-FnCtx-a-b-eval_place-view-requires-goal {𝓁}
+  impl-FnCtx-a-b-eval_place-view-requires known =
+      let (_, _, _, hown, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = known.loop-proj.invariant in
+      (learns_grows known.layout.ensures.value).owns known.loop-proj.cur_ty hown
 
-  pub impl-FnCtx-eval_place-returns-in_err-foff {𝓁} : impl-FnCtx-eval_place-returns-in_err-foff-goal {𝓁}
-  impl-FnCtx-eval_place-returns-in_err-foff known =
-      let s0 = known.args.self.old in
-      let (hh, ht, he, _, hty_inv, _, _, _, _, _, _, _, _, _, _) = known.loop-proj.invariant in
-      let (ht_l, hlay_spec) = known.layout.ensures.value in
-      let ht_now : known.borrow-layout.new ≡ s0.types = ht_l ∙ ht in
-      let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Field known.in-Field.field-0 known.in-Field.field-1 ∷ known.borrow-next.new.slice.now =
-        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
-          (known.in-Some.is ∙ ap some known.in-Field.is) known.next.ensures.value.lower in
-      let hview_eq : known.view.result ≡ types_view s0.types known.loop-proj.cur_ty =
-        known.view.ensures.value ∙ ap (λ t. types_view t known.loop-proj.cur_ty) ht_now in
-      let hfnone : field_step s0.types known.loop-proj.cur_ty known.in-Field.field-0 known.in-Field.field-1 ≡ none =
-        let hand_none : known.and_then.result ≡ none =
-          ok_or_else_none_of_err known.in_err-foff.is known.ok_or_else-foff.ensures.value in
-        let hsh_none : elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ≡ none =
-          elim (types_shape s0.types known.loop-proj.cur_ty) as (λ o.
-              elim o [ some sh ↦ (r : RefValue Shape) × (known.try_shape.result ≡ some r) × (r.now ≡ sh) | none ↦ known.try_shape.result ≡ none ]
-              → elim o [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ≡ none) [
-            | some sh ↦ λ (r, htr, hrnow).
-                let hp = and_then_some htr known.and_then.ensures.value in
-                let heq : known.and_then.result ≡ shape_field r.now known.in-Field.field-0 known.in-Field.field-1 =
-                  hp.lower.self-returns ∙ hp.lower.field.ensures in
-                ap (λ s. shape_field s known.in-Field.field-0 known.in-Field.field-1) (sym hrnow) ∙ sym heq ∙ hand_none
-            | none ↦ λ _. refl
-          ] (subst (λ t. elim (types_shape t known.loop-proj.cur_ty) [ some sh ↦ (r : RefValue Shape) × (known.try_shape.result ≡ some r) × (r.now ≡ sh) | none ↦ known.try_shape.result ≡ none ]) ht_now known.try_shape.ensures.value) in
-        let hv_not_mu : elim (types_view s0.types known.loop-proj.cur_ty) [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ] ≡ none =
-          elim known.in_default.is [
-            | inl w ↦ ap (λ v. elim v [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ]) (sym hview_eq ∙ w.is) ∙ hsh_none
-            | inr (inl w) ↦ ap (λ v. elim v [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ]) (sym hview_eq ∙ w.is) ∙ hsh_none
-            | inr (inr (inl w)) ↦ ap (λ v. elim v [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ]) (sym hview_eq ∙ w.is) ∙ hsh_none
-            | inr (inr (inr w)) ↦ ap (λ v. elim v [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ]) (sym hview_eq ∙ w.is) ∙ hsh_none
-          ] in
-        elim (types_layout s0.types known.loop-proj.cur_ty) as (λ o. elim o [ none ↦ none | some _ ↦ elim (types_view s0.types known.loop-proj.cur_ty) [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh known.in-Field.field-0 known.in-Field.field-1 | none ↦ none ] ] ] ≡ none) [
-          | none ↦ refl
-          | some _ ↦ hv_not_mu
-        ] in
-      let hpf : place_final_ty s0.env s0.types known.args.place.now ≡ none =
-        sym hty_inv ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) hstep
-        ∙ ap (λ o. elim o [ some (_, fty) ↦ eval_projs_ty s0.types fty known.borrow-next.new.slice.now | none ↦ none ]) hfnone in
-      let hend = known.end-self in
-      eval_place_err_ok s0 known.args.self.new known.args.place.now known.args.dst_reg known.in_err-foff.field-0
-        (ap (λ s. s.homes) hend ∙ hh) (ap (λ s. s.types) hend ∙ ht_now) (ap (λ s. s.env) hend ∙ he) hpf
-
-  pub impl-FnCtx-eval_place-returns-in-Element {𝓁} : impl-FnCtx-eval_place-returns-in-Element-goal {𝓁}
-  impl-FnCtx-eval_place-returns-in-Element known =
-      let s0 = known.args.self.old in
-      let (hh, ht, he, _, hty_inv, _, _, _, _, _, _, _, _, _, _) = known.loop-proj.invariant in
-      let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Element known.in-Element.field-0 ∷ known.borrow-next.new.slice.now =
-        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
-          (known.in-Some.is ∙ ap some known.in-Element.is) known.next.ensures.value.lower in
-      let hview_eq : known.view-in-Element.result ≡ types_view s0.types known.loop-proj.cur_ty =
-        known.view-in-Element.ensures.value ∙ ap (λ t. types_view t known.loop-proj.cur_ty) ht in
-      let henone : elem_step s0.types known.loop-proj.cur_ty ≡ none =
-        elim known.in_default-view.is [
-          | inl w ↦ ap (λ v. elim (elim v as (λ _. Option Concrete) [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ]) [ none ↦ none | some e ↦ elim (types_layout s0.types e) [ none ↦ none | some l ↦ some (l.sz, e) ] ]) (sym hview_eq ∙ w.is)
-          | inr (inl w) ↦ ap (λ v. elim (elim v as (λ _. Option Concrete) [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ]) [ none ↦ none | some e ↦ elim (types_layout s0.types e) [ none ↦ none | some l ↦ some (l.sz, e) ] ]) (sym hview_eq ∙ w.is)
-          | inr (inr w) ↦ ap (λ v. elim (elim v as (λ _. Option Concrete) [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ]) [ none ↦ none | some e ↦ elim (types_layout s0.types e) [ none ↦ none | some l ↦ some (l.sz, e) ] ]) (sym hview_eq ∙ w.is)
-        ] in
-      let hpf : place_final_ty s0.env s0.types known.args.place.now ≡ none =
-        sym hty_inv ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) hstep
-        ∙ ap (λ o. elim o [ some (_, ety) ↦ eval_projs_ty s0.types ety known.borrow-next.new.slice.now | none ↦ none ]) henone in
-      let hend = known.end-self in
-      eval_place_err_ok s0 known.args.self.new known.args.place.now known.args.dst_reg known.from.result
-        (ap (λ s. s.homes) hend ∙ hh) (ap (λ s. s.types) hend ∙ ht) (ap (λ s. s.env) hend ∙ he) hpf
-
-  pub impl-FnCtx-eval_place-returns-in_err-map_err-2 {𝓁} : impl-FnCtx-eval_place-returns-in_err-map_err-2-goal {𝓁}
-  impl-FnCtx-eval_place-returns-in_err-map_err-2 known =
-      let s0 = known.args.self.old in
-      let (hh, ht, he, _, hty_inv, _, _, _, _, _, _, _, _, _, _) = known.loop-proj.invariant in
-      let (ht_l, hlay_spec) = known.layout-in-Element.ensures.value in
-      let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Element known.in-Element.field-0 ∷ known.borrow-next.new.slice.now =
-        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
-          (known.in-Some.is ∙ ap some known.in-Element.is) known.next.ensures.value.lower in
-      let hview_eq : known.view-in-Element.result ≡ types_view s0.types known.loop-proj.cur_ty =
-        known.view-in-Element.ensures.value ∙ ap (λ t. types_view t known.loop-proj.cur_ty) ht in
-      let hety : elim (types_view s0.types known.loop-proj.cur_ty) [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ] ≡ some known.after-match-view-in-Element-3.e =
-        elim known.after-match-view-in-Element-3.branch [
-          | inl w ↦ ap (λ v. elim v [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ]) (sym hview_eq ∙ w.in-Array.is) ∙ ap some (sym w.e-is)
-          | inr w ↦ ap (λ v. elim v [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ]) (sym hview_eq ∙ w.in-Simd.is) ∙ ap some (sym w.e-is)
-        ] in
-      let hnone : types_layout s0.types known.after-match-view-in-Element-3.e ≡ none =
-        elim (types_layout s0.types known.after-match-view-in-Element-3.e) as (λ o. elim o [ some l ↦ known.layout-in-Element.result ≡ Ok l | none ↦ known.layout-in-Element.result ≡ Err tt ] → o ≡ none) [
-          | some _ ↦ λ h. absurd (map_err_not_ok_if_err h known.in_err-map_err-2.is known.map_err-in-Element.ensures.value)
-          | none ↦ λ _. refl
-        ] (subst (λ t. elim (types_layout t known.after-match-view-in-Element-3.e) [ some l ↦ known.layout-in-Element.result ≡ Ok l | none ↦ known.layout-in-Element.result ≡ Err tt ]) ht hlay_spec) in
-      let henone : elem_step s0.types known.loop-proj.cur_ty ≡ none =
-        ap (λ o. elim o [ none ↦ none | some e ↦ elim (types_layout s0.types e) [ none ↦ none | some l ↦ some (l.sz, e) ] ]) hety
-        ∙ ap (λ o. elim o [ none ↦ none | some l ↦ some (l.sz, known.after-match-view-in-Element-3.e) ]) hnone in
-      let hpf : place_final_ty s0.env s0.types known.args.place.now ≡ none =
-        sym hty_inv ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) hstep
-        ∙ ap (λ o. elim o [ some (_, ety) ↦ eval_projs_ty s0.types ety known.borrow-next.new.slice.now | none ↦ none ]) henone in
-      let hend = known.end-self in
-      eval_place_err_ok s0 known.args.self.new known.args.place.now known.args.dst_reg known.in_err-map_err-2.field-0
-        (ap (λ s. s.homes) hend ∙ hh) (ap (λ s. s.types) hend ∙ ht_l ∙ ht) (ap (λ s. s.env) hend ∙ he) hpf
-
-  pub impl-FnCtx-eval_place-load_word-then-elem_sz-gt0-requires {𝓁} : impl-FnCtx-eval_place-load_word-then-elem_sz-gt0-requires-goal {𝓁}
-  impl-FnCtx-eval_place-load_word-then-elem_sz-gt0-requires known =
-      let (hh, _, _, hprojs_ok, _, _, _, _, _, _, _, _, _, hlns, _) = known.loop-proj.invariant in
-      let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Element known.in-Element.field-0 ∷ known.borrow-next.new.slice.now =
-        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
-          (known.in-Some.is ∙ ap some known.in-Element.is) known.next.ensures.value.lower in
-      let (hidx_ok, _) = subst (projs_word_ok known.args.self.old.homes) hstep hprojs_ok in
-      (omega, omega, subst (λ hs. WordOperandOk hs known.in-Element.field-0) (sym hh) hidx_ok, hlns)
-
-  pub impl-FnCtx-eval_place-returns-in_err-map_err-3 {𝓁} : impl-FnCtx-eval_place-returns-in_err-map_err-3-goal {𝓁}
-  impl-FnCtx-eval_place-returns-in_err-map_err-3 known =
-      let s0 = known.args.self.old in
-      let (hh, ht, he, _, hty_inv, _, _, _, _, _, _, _, _, _, _) = known.loop-proj.invariant in
-      let (ht_l, hlay_spec) = known.layout-in-Further.ensures.value in
-      let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Further known.in-Further.field-0 ∷ known.borrow-next.new.slice.now =
-        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
-          (known.in-Some.is ∙ ap some known.in-Further.is) known.next.ensures.value.lower in
-      let hnone : types_layout s0.types known.loop-proj.cur_ty ≡ none =
-        elim (types_layout s0.types known.loop-proj.cur_ty) as (λ o. elim o [ some l ↦ known.layout-in-Further.result ≡ Ok l | none ↦ known.layout-in-Further.result ≡ Err tt ] → o ≡ none) [
-          | some _ ↦ λ h. absurd (map_err_not_ok_if_err h known.in_err-map_err-3.is known.map_err-in-Further.ensures.value)
-          | none ↦ λ _. refl
-        ] (subst (λ t. elim (types_layout t known.loop-proj.cur_ty) [ some l ↦ known.layout-in-Further.result ≡ Ok l | none ↦ known.layout-in-Further.result ≡ Err tt ]) ht hlay_spec) in
-      let hpf : place_final_ty s0.env s0.types known.args.place.now ≡ none =
-        sym hty_inv ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) hstep
-        ∙ ap (λ o. elim o [ some _ ↦ eval_projs_ty s0.types known.loop-proj.cur_ty known.borrow-next.new.slice.now | none ↦ none ]) hnone in
-      let hend = known.end-self in
-      eval_place_err_ok s0 known.args.self.new known.args.place.now known.args.dst_reg known.in_err-map_err-3.field-0
-        (ap (λ s. s.homes) hend ∙ hh) (ap (λ s. s.types) hend ∙ ht_l ∙ ht) (ap (λ s. s.env) hend ∙ he) hpf
-
-  pub impl-FnCtx-eval_place-load_word-then-cur_sz-gt0-requires {𝓁} : impl-FnCtx-eval_place-load_word-then-cur_sz-gt0-requires-goal {𝓁}
-  impl-FnCtx-eval_place-load_word-then-cur_sz-gt0-requires known =
-      let (hh, _, _, hprojs_ok, _, _, _, _, _, _, _, _, _, hlns, _) = known.loop-proj.invariant in
-      let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Further known.in-Further.field-0 ∷ known.borrow-next.new.slice.now =
-        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
-          (known.in-Some.is ∙ ap some known.in-Further.is) known.next.ensures.value.lower in
-      let (hidx_ok, _) = subst (projs_word_ok known.args.self.old.homes) hstep hprojs_ok in
-      (omega, omega, subst (λ hs. WordOperandOk hs known.in-Further.field-0) (sym hh) hidx_ok, hlns)
-
-  pub impl-FnCtx-eval_place-loop-proj-preserved {𝓁} : impl-FnCtx-eval_place-loop-proj-preserved-goal {𝓁}
-  impl-FnCtx-eval_place-loop-proj-preserved known =
-      let (hdst, hdst11, hdst12, hdst15, hdst29, _, _) = known.requires in
+  pub impl-FnCtx-a-b-eval_place-loop-proj-preserved {𝓁} : impl-FnCtx-a-b-eval_place-loop-proj-preserved-goal {𝓁}
+  impl-FnCtx-a-b-eval_place-loop-proj-preserved known =
+      let (hdst, hdst11, hdst12, hdst15, hdst29, _, _, _) = known.requires in
       let s0 = known.args.self.old in
       let dst = known.args.dst_reg in
       let place = known.args.place.now in
-      let (hh_p, ht_p, he_p, hprojs_p, hty_p, prev_ws, hw_p, hfr_p, hal_p, hlb_p, hpa_p, hfx_p, hsb_p, hlns_p, run_p) = known.loop-proj.invariant in
-      let hstep_gen : known.loop-proj.proj-iterator.slice.now ≡ known.in-Some.field-0 ∷ known.borrow-next.new.slice.now =
-        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
-          known.in-Some.is known.next.ensures.value.lower in
+      let (hh, he, hgr, hown, hprojs, c0, hc0, consumed, hcons, hwalk, added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns, run_p) = known.loop-proj.invariant in
       let hdst_ne11 : eqb dst 11 ≡ false = grind_qf only hdst11 in
       let hdst_ne15 : eqb dst 15 ≡ false = grind_qf only hdst15 in
       let hfp_ne_all : (eqb 29 dst || eqb 29 11 || eqb 29 12 || eqb 29 15) ≡ false = grind_qf only hdst29 in
+      let hstep_gen : known.loop-proj.proj-iterator ≡ known.in-Some.field-0 ∷ known.borrow-next.new =
+        subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator r known.borrow-next.new)
+          known.in-Some.is known.next.ensures.value.lower in
       elim known.match-proj.branch [
         | inl wf ↦
-            let v = wf.in-Field.field-0 in let f = wf.in-Field.field-1 in
+            let v = wf.in-Field.field-0 in
+            let f = wf.in-Field.field-1 in
             let foff = wf.after-match-view.value-field-0 in
             let fty = wf.after-match-view.value-field-1 in
-            let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Field v f ∷ known.borrow-next.new.slice.now =
-              hstep_gen ∙ ap (λ p. p ∷ known.borrow-next.new.slice.now) wf.in-Field.is in
-            let (ht_l, hlay_spec) = wf.layout.ensures.value in
-            let ht_now : wf.borrow-layout.new ≡ s0.types = ht_l ∙ ht_p in
-            let hlay_some : types_layout s0.types known.loop-proj.cur_ty ≡ some wf.in_ok-map_err.field-0 =
-              elim (types_layout s0.types known.loop-proj.cur_ty) as (λ o. elim o [ some l ↦ wf.layout.result ≡ Ok l | none ↦ wf.layout.result ≡ Err tt ] → o ≡ some wf.in_ok-map_err.field-0) [
-                | some _ ↦ λ h. ap some (map_err_val_of_ok h wf.in_ok-map_err.is wf.map_err.ensures.value)
-                | none ↦ λ h. absurd (map_err_not_err_if_ok h wf.in_ok-map_err.is wf.map_err.ensures.value)
-              ] (subst (λ t. elim (types_layout t known.loop-proj.cur_ty) [ some l ↦ wf.layout.result ≡ Ok l | none ↦ wf.layout.result ≡ Err tt ]) ht_p hlay_spec) in
-            let hview_eq : wf.view.result ≡ types_view s0.types known.loop-proj.cur_ty =
-              wf.view.ensures.value ∙ ap (λ t. types_view t known.loop-proj.cur_ty) ht_now in
-            let hfstep : field_step s0.types known.loop-proj.cur_ty v f ≡ some (foff, fty) =
-              let hv_pair : elim (types_view s0.types known.loop-proj.cur_ty) [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ] ≡ some (foff, fty) =
-                elim wf.after-match-view.branch [
-                  | inl wmu ↦
-                      ap (λ vw. elim vw [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ]) (sym hview_eq ∙ wmu.in-MaybeUninit.is)
-                      ∙ ap (λ a. some (a, wmu.in-MaybeUninit.field-0)) (sym wmu.value-field-0-is)
-                      ∙ ap (λ b. some (foff, b)) (sym wmu.value-field-1-is)
-                  | inr wsh ↦
-                      let hand_some : wsh.and_then.result ≡ some wsh.in_ok-foff.field-0 =
-                        ok_or_else_some_of_ok wsh.in_ok-foff.is wsh.ok_or_else-foff.ensures.value in
-                      let hsf : elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ≡ some (foff, fty) =
-                        elim (types_shape s0.types known.loop-proj.cur_ty) as (λ o.
-                            elim o [ some sh ↦ (r : RefValue Shape) × (wsh.try_shape.result ≡ some r) × (r.now ≡ sh) | none ↦ wsh.try_shape.result ≡ none ]
-                            → elim o [ some sh ↦ shape_field sh v f | none ↦ none ] ≡ some (foff, fty)) [
-                          | some sh ↦ λ (r, htr, hrnow).
-                              let hp = and_then_some htr wsh.and_then.ensures.value in
-                              let heq : wsh.and_then.result ≡ shape_field r.now v f =
-                                hp.lower.self-returns ∙ hp.lower.field.ensures in
-                              let pr = wsh.in_ok-foff.field-0 in
-                              ap (λ s. shape_field s v f) (sym hrnow) ∙ sym heq ∙ hand_some
-                              ∙ ap some (ap (λ x. (x, pr.1)) (sym wsh.value-field-0-is) ∙ ap (λ y. (foff, y)) (sym wsh.value-field-1-is))
-                          | none ↦ λ htr.
-                              let hn = and_then_none htr wsh.and_then.ensures.value in
-                              absurd (none-ne-some wsh.in_ok-foff.field-0 (sym hn ∙ hand_some))
-                        ] (subst (λ t. elim (types_shape t known.loop-proj.cur_ty) [ some sh ↦ (r : RefValue Shape) × (wsh.try_shape.result ≡ some r) × (r.now ≡ sh) | none ↦ wsh.try_shape.result ≡ none ]) ht_now wsh.try_shape.ensures.value) in
+            let hstep : known.loop-proj.proj-iterator ≡ Projection.Field v f ∷ known.borrow-next.new =
+              hstep_gen ∙ ap (λ p. p ∷ known.borrow-next.new) wf.in-Field.is in
+            let hrest_ok = subst (projs_word_ok s0.homes) hstep hprojs in
+            let K1 = wf.borrow-layout.new in
+            let hgr1 : Grows known.loop-proj.self.types.old K1 = learns_grows wf.layout.ensures.value in
+            let hn = layout_size_fact {K = K1} wf.layout.ensures.size wf.map_err.ensures.value wf.in_ok-map_err.is in
+            let hview : view_in K1 known.loop-proj.cur_ty ≡ some wf.view.result = shows_view {k = K1} wf.view.ensures.shows in
+            let (hfstep, hown_fty) : (field_step K1 known.loop-proj.cur_ty v f ≡ some (foff, fty)) × Owns K1 fty =
+              elim wf.after-match-view.branch [
+                | inl wmu ↦
+                    (field_step_mu {k = K1} hn (subst (λ w. view_in K1 known.loop-proj.cur_ty ≡ some w) wmu.in-MaybeUninit.is hview)
+                     ∙ ap (λ a. some (a, wmu.in-MaybeUninit.field-0)) (sym wmu.value-field-0-is)
+                     ∙ ap (λ b. some (foff, b)) (sym wmu.value-field-1-is),
+                     subst (Owns K1) (sym wmu.value-field-1-is) (subst (OwnsParts K1) wmu.in-MaybeUninit.is wf.view.ensures.owned))
+                | inr wsh ↦
+                    let hnmu : is_mu wf.view.result ≡ false =
                       elim wsh.in_default.is [
-                        | inl wd ↦ ap (λ vw. elim vw [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ]) (sym hview_eq ∙ wd.is) ∙ hsf
-                        | inr (inl wd) ↦ ap (λ vw. elim vw [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ]) (sym hview_eq ∙ wd.is) ∙ hsf
-                        | inr (inr (inl wd)) ↦ ap (λ vw. elim vw [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ]) (sym hview_eq ∙ wd.is) ∙ hsf
-                        | inr (inr (inr wd)) ↦ ap (λ vw. elim vw [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ]) (sym hview_eq ∙ wd.is) ∙ hsf
-                      ]
-                ] in
-              ap (λ o. elim o [ none ↦ none | some _ ↦ elim (types_view s0.types known.loop-proj.cur_ty) [ View.MaybeUninit inner ↦ some (0, inner) | _ ↦ elim (types_shape s0.types known.loop-proj.cur_ty) [ some sh ↦ shape_field sh v f | none ↦ none ] ] ]) hlay_some ∙ hv_pair in
-            let hty_next : eval_projs_ty s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now ≡ place_final_ty s0.env s0.types place =
-              ap (λ t. eval_projs_ty s0.types t known.borrow-next.new.slice.now) wf.cur_ty-is
-              ∙ sym (ap (λ o. elim o [ some (_, ft) ↦ eval_projs_ty s0.types ft known.borrow-next.new.slice.now | none ↦ none ]) hfstep)
-              ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) (sym hstep) ∙ hty_p in
-            let hprojs_next : projs_word_ok s0.homes known.borrow-next.new.slice.now =
-              subst (projs_word_ok s0.homes) hstep hprojs_p in
+                        | inl w ↦ ap is_mu w.is
+                        | inr (inl w) ↦ ap is_mu w.is
+                        | inr (inr (inl w)) ↦ ap is_mu w.is
+                        | inr (inr (inr (inl w))) ↦ ap is_mu w.is
+                        | inr (inr (inr (inr (inl w)))) ↦ ap is_mu w.is
+                        | inr (inr (inr (inr (inr w)))) ↦ ap is_mu w.is
+                      ] in
+                    let hand : wsh.and_then.result ≡ some wsh.in_ok-foff.field-0 =
+                      ok_or_else_some_of_ok wsh.in_ok-foff.is wsh.ok_or_else-foff.ensures.value in
+                    elim wsh.try_shape.result as (λ o. wsh.try_shape.result ≡ o → Rattle.std.specs.Collections.Hashed.referent o ≡ shape_in K1 known.loop-proj.cur_ty
+                        → (field_step K1 known.loop-proj.cur_ty v f ≡ some (foff, fty)) × Owns K1 fty) [
+                      | some r ↦ λ htr hkept.
+                          let hp = and_then_some htr wsh.and_then.ensures.value in
+                          let pr = wsh.in_ok-foff.field-0 in
+                          let hfres : hp.lower.field.result ≡ some pr = sym hp.lower.self-returns ∙ hand in
+                          let hfs : field_of_shape (some r.now) v f ≡ some pr =
+                            fos_some {sh = r.now} {v = v} {f = f} hp.lower.field.ensures.offset hp.lower.field.ensures.ty hfres in
+                          let hsh : shape_in K1 known.loop-proj.cur_ty ≡ some r.now = sym hkept in
+                          let hfld : field_step K1 known.loop-proj.cur_ty v f ≡ some pr =
+                            field_step_shape {k = K1} hn hview hnmu (subst (λ sh. field_of_shape sh v f ≡ some pr) (sym hsh) hfs) in
+                          let how = subst (λ o. IfSome o (λ shape. Each (Each (λ it. Owns K1 it × IsLaidOut K1 it)) (types_in shape.now.parts))) htr wsh.try_shape.ensures.owned in
+                          let hat : at_field (types_in r.now.parts) v f ≡ some pr.1 =
+                            sym hp.lower.field.ensures.ty ∙ ap second_of_pair hfres in
+                          (hfld ∙ ap (λ a. some (a, pr.1)) (sym wsh.value-field-0-is) ∙ ap (λ b. some (foff, b)) (sym wsh.value-field-1-is),
+                           subst (Owns K1) (sym wsh.value-field-1-is) (owns_at_field {k = K1} how hat))
+                      | none ↦ λ htr _. absurd (none-ne-some wsh.in_ok-foff.field-0 (sym (and_then_none htr wsh.and_then.ensures.value) ∙ hand))
+                    ] refl wsh.try_shape.ensures.kept
+              ] in
+            let hcur : known.match-proj.cur_ty ≡ fty = wf.cur_ty-is in
+            let hcons' : place.projections ≡ (consumed ++ [ Projection.Field v f ]) ++ known.borrow-next.new =
+              hcons ∙ ap (λ l. consumed ++ l) hstep ∙ app_snoc_cons consumed (Projection.Field v f) known.borrow-next.new in
+            let hwalk1 : walk_ty K1 c0 (consumed ++ [ Projection.Field v f ]) ≡ some fty =
+              walk_ty_snoc hgr1 c0 known.loop-proj.cur_ty consumed (Projection.Field v f) hwalk
+              ∙ ap (λ o. elim o [ some (_, t) ↦ walk_ty K1 t [] | none ↦ none ]) hfstep in
+            let hgr_all : Grows s0.types.old K1 = grows_trans hgr hgr1 in
+            let hKm : known.match-proj.self.types.old ≡ K1 = ap (λ s. s.types.old) wf.self-is in
             let hb_f = ap (λ s. s.b) wf.self-is in
             elim wf.if-foff-ne0.branch [
               | inl wadd ↦
                   let (ws_a, hw_a, hfr_a, hal_a, hlb_a, hpa_a, hfx_a, hsb_a, hlns_fn, run_a) = wadd.add_const.ensures.value in
-                  let hb_eq : known.match-proj.self.b ≡ wadd.borrow-add_const.new = hb_f ∙ wadd.self-b-is in
-                  let hw_all = ap (λ b. b.words) hb_eq ∙ hw_a ∙ ap (λ xs. xs ++ ws_a) hw_p ∙ app_assoc s0.b.words prev_ws ws_a in
-                  let run_next = exec_conseq (prev_ws ++ ws_a) (λ _ _ p. p)
-                    (λ before after (mid, (haddr_m, hlt_m, hpre_m, fr1), (_, hvx_a, fr2)).
+                  let hb_eq = hb_f ∙ wadd.self-b-is in
+                  let hw_all = ap (λ b. b.words) hb_eq ∙ hw_a ∙ ap (λ xs. xs ++ ws_a) hw ∙ app_assoc s0.b.words added ws_a in
+                  let run_pre = exec_conseq added
+                    (λ r b hp. (pre_split s0.b.frame s0.homes hgr1 c0 known.loop-proj.cur_ty consumed (Projection.Field v f) place r b hwalk hp).0)
+                    (λ _ _ q. q) run_p in
+                  let run_next = exec_conseq (added ++ ws_a) (λ _ _ p. p)
+                    (λ before after (mid, (hwk, hlt, fr1), (_, hvx_a, fr2)).
                       let hx_after : after.registers.x dst ≡ trunc 64 (mid.registers.x dst + foff) =
-                        hvx_a hdst (λ _. hlt_m)
-                        ∙ ap (λ x. trunc 64 (x + foff)) (grind_qf only (hdst, mod-eq_of_lt hlt_m)) in
-                      let haddr_after : eval_projs_addr s0.homes s0.types before known.match-proj.cur_ty (after.registers.x dst) known.borrow-next.new.slice.now ≡ eval_place_addr s0.homes s0.env s0.types before place =
-                        ap (λ t. eval_projs_addr s0.homes s0.types before t (after.registers.x dst) known.borrow-next.new.slice.now) wf.cur_ty-is
-                        ∙ ap (λ a. eval_projs_addr s0.homes s0.types before fty a known.borrow-next.new.slice.now) hx_after
-                        ∙ sym (ap (λ o. elim o [ some (fo, ft) ↦ eval_projs_addr s0.homes s0.types before ft (trunc 64 (mid.registers.x dst + fo)) known.borrow-next.new.slice.now | none ↦ mid.registers.x dst ]) hfstep)
-                        ∙ ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (mid.registers.x dst)) (sym hstep)
-                        ∙ haddr_m in
-                      let hpre_next : (rights : Rights) → EvalPlacePre s0.b.frame s0.homes s0.env s0.types place rights before → EvalProjsPre s0.b.frame s0.homes s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now rights before =
-                        λ r hp.
-                          subst (λ t. EvalProjsPre s0.b.frame s0.homes s0.types t known.borrow-next.new.slice.now r before) (sym wf.cur_ty-is)
-                            (subst (λ o. elim o [ some (_, ft) ↦ EvalProjsPre s0.b.frame s0.homes s0.types ft known.borrow-next.new.slice.now r before | none ↦ Unit ]) hfstep
-                              (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r before) hstep (hpre_m r hp))) in
+                        hvx_a hdst (λ _. hlt)
+                        ∙ ap (λ x. trunc 64 (x + foff)) (grind_qf only (hdst, mod-eq_of_lt hlt)) in
                       let fr2' = frame_weaken (λ i h. grind_qf only h) (λ _. grind_qf only hdst) (λ h. h) (λ h. h) fr2 in
-                      (haddr_after, subst (λ x. x < 2 ^ 64) (sym hx_after) (mod-lt _ (two-pow-pos 64)), hpre_next, frame_trans fr1 fr2'))
-                    (exec_seq prev_ws ws_a run_p (λ _ _ _ _ _. tt) run_a) in
-                  (ap (λ s. s.homes) wf.self-is ∙ hh_p, ap (λ s. s.types) wf.self-is ∙ ht_now, ap (λ s. s.env) wf.self-is ∙ he_p,
-                   hprojs_next, hty_next, prev_ws ++ ws_a, hw_all,
-                   ap (λ b. b.frame) hb_eq ∙ hfr_a ∙ hfr_p,
-                   ap (λ b. b.after_label) hb_eq ∙ hal_a ∙ hal_p,
-                   ap (λ b. b.labels) hb_eq ∙ hlb_a ∙ hlb_p,
-                   ap (λ b. b.patches) hb_eq ∙ hpa_a ∙ hpa_p,
-                   ap (λ b. b.fixups) hb_eq ∙ hfx_a ∙ hfx_p,
-                   ap (λ b. b.short_branches) hb_eq ∙ hsb_a ∙ hsb_p,
-                   subst LastNotStore (sym hb_eq) (hlns_fn hlns_p), run_next)
+                      (walk_snoc hgr1 s0.homes before c0 known.loop-proj.cur_ty (eval_word_op s0.homes before place.pointer) (mid.registers.x dst) consumed (Projection.Field v f) hwk
+                         ∙ ap (λ o. elim o [ some (fo, t) ↦ some (t, trunc 64 (mid.registers.x dst + fo)) | none ↦ none ]) hfstep
+                         ∙ ap (λ a. some (fty, a)) (sym hx_after),
+                       subst (λ x. x < 2 ^ 64) (sym hx_after) (mod-lt _ (two-pow-pos 64)),
+                       frame_trans fr1 fr2'))
+                    (exec_seq added ws_a run_pre (λ _ _ _ _ _. tt) run_a) in
+                  (ap (λ s. s.homes) wf.self-is ∙ hh, ap (λ s. s.env) wf.self-is ∙ he,
+                   subst (Grows s0.types.old) (sym hKm) hgr_all,
+                   subst (λ k. Owns k known.match-proj.cur_ty) (sym hKm) (subst (Owns K1) (sym hcur) hown_fty),
+                   hrest_ok, c0, hc0, consumed ++ [ Projection.Field v f ], hcons',
+                   subst (λ k. walk_ty k c0 (consumed ++ [ Projection.Field v f ]) ≡ some known.match-proj.cur_ty) (sym hKm)
+                     (subst (λ t. walk_ty K1 c0 (consumed ++ [ Projection.Field v f ]) ≡ some t) (sym hcur) hwalk1),
+                   added ++ ws_a, hw_all,
+                   ap (λ b. b.frame) hb_eq ∙ hfr_a ∙ hfr, ap (λ b. b.after_label) hb_eq ∙ hal_a ∙ hal,
+                   ap (λ b. b.labels) hb_eq ∙ hlb_a ∙ hlb, ap (λ b. b.patches) hb_eq ∙ hpa_a ∙ hpa,
+                   ap (λ b. b.fixups) hb_eq ∙ hfx_a ∙ hfx, ap (λ b. b.short_branches) hb_eq ∙ hsb_a ∙ hsb,
+                   subst LastNotStore (sym hb_eq) (hlns_fn hlns),
+                   subst (λ k. LoopRun s0.b.frame s0.homes k c0 (consumed ++ [ Projection.Field v f ]) place dst (added ++ ws_a) known.match-proj.cur_ty) (sym hKm)
+                     (subst (λ t. LoopRun s0.b.frame s0.homes K1 c0 (consumed ++ [ Projection.Field v f ]) place dst (added ++ ws_a) t) (sym hcur) run_next))
               | inr wz ↦
-                  let hb_eq : known.match-proj.self.b ≡ known.loop-proj.self.b = hb_f ∙ wz.self-b-is in
-                  let run_next = exec_conseq prev_ws (λ _ _ p. p)
-                    (λ before after (haddr_m, hlt_m, hpre_m, fr1).
+                  let hb_eq = hb_f ∙ wz.self-b-is in
+                  let run_next = exec_conseq added
+                    (λ r b hp. (pre_split s0.b.frame s0.homes hgr1 c0 known.loop-proj.cur_ty consumed (Projection.Field v f) place r b hwalk hp).0)
+                    (λ before after (hwk, hlt, fr1).
                       let htr0 : after.registers.x dst ≡ trunc 64 (after.registers.x dst + foff) =
-                        sym (mod-eq_of_lt hlt_m) ∙ ap (trunc 64) (omega only wz.if-foff-ne0.is) in
-                      let haddr_after : eval_projs_addr s0.homes s0.types before known.match-proj.cur_ty (after.registers.x dst) known.borrow-next.new.slice.now ≡ eval_place_addr s0.homes s0.env s0.types before place =
-                        ap (λ t. eval_projs_addr s0.homes s0.types before t (after.registers.x dst) known.borrow-next.new.slice.now) wf.cur_ty-is
-                        ∙ ap (λ a. eval_projs_addr s0.homes s0.types before fty a known.borrow-next.new.slice.now) htr0
-                        ∙ sym (ap (λ o. elim o [ some (fo, ft) ↦ eval_projs_addr s0.homes s0.types before ft (trunc 64 (after.registers.x dst + fo)) known.borrow-next.new.slice.now | none ↦ after.registers.x dst ]) hfstep)
-                        ∙ ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (after.registers.x dst)) (sym hstep)
-                        ∙ haddr_m in
-                      let hpre_next : (rights : Rights) → EvalPlacePre s0.b.frame s0.homes s0.env s0.types place rights before → EvalProjsPre s0.b.frame s0.homes s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now rights before =
-                        λ r hp.
-                          subst (λ t. EvalProjsPre s0.b.frame s0.homes s0.types t known.borrow-next.new.slice.now r before) (sym wf.cur_ty-is)
-                            (subst (λ o. elim o [ some (_, ft) ↦ EvalProjsPre s0.b.frame s0.homes s0.types ft known.borrow-next.new.slice.now r before | none ↦ Unit ]) hfstep
-                              (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r before) hstep (hpre_m r hp))) in
-                      (haddr_after, hlt_m, hpre_next, fr1))
+                        sym (mod-eq_of_lt hlt) ∙ ap (trunc 64) (omega only wz.if-foff-ne0.is) in
+                      (walk_snoc hgr1 s0.homes before c0 known.loop-proj.cur_ty (eval_word_op s0.homes before place.pointer) (after.registers.x dst) consumed (Projection.Field v f) hwk
+                         ∙ ap (λ o. elim o [ some (fo, t) ↦ some (t, trunc 64 (after.registers.x dst + fo)) | none ↦ none ]) hfstep
+                         ∙ ap (λ a. some (fty, a)) (sym htr0),
+                       hlt, fr1))
                     run_p in
-                  (ap (λ s. s.homes) wf.self-is ∙ hh_p, ap (λ s. s.types) wf.self-is ∙ ht_now, ap (λ s. s.env) wf.self-is ∙ he_p,
-                   hprojs_next, hty_next, prev_ws, ap (λ b. b.words) hb_eq ∙ hw_p,
-                   ap (λ b. b.frame) hb_eq ∙ hfr_p, ap (λ b. b.after_label) hb_eq ∙ hal_p,
-                   ap (λ b. b.labels) hb_eq ∙ hlb_p, ap (λ b. b.patches) hb_eq ∙ hpa_p,
-                   ap (λ b. b.fixups) hb_eq ∙ hfx_p, ap (λ b. b.short_branches) hb_eq ∙ hsb_p,
-                   subst LastNotStore (sym hb_eq) hlns_p, run_next)
+                  (ap (λ s. s.homes) wf.self-is ∙ hh, ap (λ s. s.env) wf.self-is ∙ he,
+                   subst (Grows s0.types.old) (sym hKm) hgr_all,
+                   subst (λ k. Owns k known.match-proj.cur_ty) (sym hKm) (subst (Owns K1) (sym hcur) hown_fty),
+                   hrest_ok, c0, hc0, consumed ++ [ Projection.Field v f ], hcons',
+                   subst (λ k. walk_ty k c0 (consumed ++ [ Projection.Field v f ]) ≡ some known.match-proj.cur_ty) (sym hKm)
+                     (subst (λ t. walk_ty K1 c0 (consumed ++ [ Projection.Field v f ]) ≡ some t) (sym hcur) hwalk1),
+                   added, ap (λ b. b.words) hb_eq ∙ hw, ap (λ b. b.frame) hb_eq ∙ hfr, ap (λ b. b.after_label) hb_eq ∙ hal,
+                   ap (λ b. b.labels) hb_eq ∙ hlb, ap (λ b. b.patches) hb_eq ∙ hpa, ap (λ b. b.fixups) hb_eq ∙ hfx,
+                   ap (λ b. b.short_branches) hb_eq ∙ hsb, subst LastNotStore (sym hb_eq) hlns,
+                   subst (λ k. LoopRun s0.b.frame s0.homes k c0 (consumed ++ [ Projection.Field v f ]) place dst added known.match-proj.cur_ty) (sym hKm)
+                     (subst (λ t. LoopRun s0.b.frame s0.homes K1 c0 (consumed ++ [ Projection.Field v f ]) place dst added t) (sym hcur) run_next))
             ]
         | inr (inl we) ↦
             let idx = we.in-Element.field-0 in
+            let hstep : known.loop-proj.proj-iterator ≡ Projection.Element idx ∷ known.borrow-next.new =
+              hstep_gen ∙ ap (λ p. p ∷ known.borrow-next.new) we.in-Element.is in
+            let (hidx_ok, hrest_ok) = subst (projs_word_ok s0.homes) hstep hprojs in
+            let K1 = we.borrow-layout-in-Element.new in
+            let hgr1 : Grows known.loop-proj.self.types.old K1 = learns_grows we.layout-in-Element.ensures.value in
             let ety = we.after-match-view-in-Element-3.e in
             let esz = we.size-elem_sz.result in
-            let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Element idx ∷ known.borrow-next.new.slice.now =
-              hstep_gen ∙ ap (λ p. p ∷ known.borrow-next.new.slice.now) we.in-Element.is in
-            let (_, hprojs_next) = subst (projs_word_ok s0.homes) hstep hprojs_p in
-            let (ht_l, hlay_spec) = we.layout-in-Element.ensures.value in
-            let ht_now : we.borrow-layout-in-Element.new ≡ s0.types = ht_l ∙ ht_p in
-            let hview_eq : we.view-in-Element.result ≡ types_view s0.types known.loop-proj.cur_ty =
-              we.view-in-Element.ensures.value ∙ ap (λ t. types_view t known.loop-proj.cur_ty) ht_p in
-            let hety_opt : elim (types_view s0.types known.loop-proj.cur_ty) [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ] ≡ some ety =
+            let hsz : size_in K1 ety ≡ some esz =
+              subst (λ n. size_in K1 ety ≡ some n) (sym we.size-elem_sz.ensures.value)
+                (layout_size_fact {K = K1} we.layout-in-Element.ensures.size we.map_err-in-Element.ensures.value we.in_ok-map_err-2.is) in
+            let hview : view_in known.loop-proj.self.types.old known.loop-proj.cur_ty ≡ some we.view-in-Element.result =
+              shows_view {k = known.loop-proj.self.types.old} we.view-in-Element.ensures.shows in
+            let hview1 : view_in K1 known.loop-proj.cur_ty ≡ some we.view-in-Element.result = grows_view hgr1 hview in
+            let hel : elem_step K1 known.loop-proj.cur_ty ≡ some (esz, ety) =
               elim we.after-match-view-in-Element-3.branch [
-                | inl wa ↦ ap (λ vw. elim vw [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ]) (sym hview_eq ∙ wa.in-Array.is) ∙ ap some (sym wa.e-is)
-                | inr ws ↦ ap (λ vw. elim vw [ View.Array e _ ↦ some e | View.Simd e _ ↦ some e | _ ↦ none ]) (sym hview_eq ∙ ws.in-Simd.is) ∙ ap some (sym ws.e-is)
+                | inl wa ↦ subst (λ e. elem_step K1 known.loop-proj.cur_ty ≡ some (esz, e)) (sym wa.e-is) (elem_step_array {k = K1} (subst (λ v. view_in K1 known.loop-proj.cur_ty ≡ some v) wa.in-Array.is hview1) (subst (λ e. size_in K1 e ≡ some esz) wa.e-is hsz))
+                | inr ws ↦ subst (λ e. elem_step K1 known.loop-proj.cur_ty ≡ some (esz, e)) (sym ws.e-is) (elem_step_simd {k = K1} (subst (λ v. view_in K1 known.loop-proj.cur_ty ≡ some v) ws.in-Simd.is hview1) (subst (λ e. size_in K1 e ≡ some esz) ws.e-is hsz))
               ] in
-            let hlay_some : types_layout s0.types ety ≡ some we.in_ok-map_err-2.field-0 =
-              elim (types_layout s0.types ety) as (λ o. elim o [ some l ↦ we.layout-in-Element.result ≡ Ok l | none ↦ we.layout-in-Element.result ≡ Err tt ] → o ≡ some we.in_ok-map_err-2.field-0) [
-                | some _ ↦ λ h. ap some (map_err_val_of_ok h we.in_ok-map_err-2.is we.map_err-in-Element.ensures.value)
-                | none ↦ λ h. absurd (map_err_not_err_if_ok h we.in_ok-map_err-2.is we.map_err-in-Element.ensures.value)
-              ] (subst (λ t. elim (types_layout t ety) [ some l ↦ we.layout-in-Element.result ≡ Ok l | none ↦ we.layout-in-Element.result ≡ Err tt ]) ht_p hlay_spec) in
-            let hestep : elem_step s0.types known.loop-proj.cur_ty ≡ some (esz, ety) =
-              ap (λ o. elim o [ none ↦ none | some e ↦ elim (types_layout s0.types e) [ none ↦ none | some l ↦ some (l.sz, e) ] ]) hety_opt
-              ∙ ap (λ o. elim o [ none ↦ none | some l ↦ some (l.sz, ety) ]) hlay_some
-              ∙ ap (λ x. some (x, ety)) (sym we.size-elem_sz.ensures.value) in
-            let hty_next : eval_projs_ty s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now ≡ place_final_ty s0.env s0.types place =
-              ap (λ t. eval_projs_ty s0.types t known.borrow-next.new.slice.now) we.cur_ty-is
-              ∙ sym (ap (λ o. elim o [ some (_, e) ↦ eval_projs_ty s0.types e known.borrow-next.new.slice.now | none ↦ none ]) hestep)
-              ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) (sym hstep) ∙ hty_p in
+            let hety_own : Owns known.loop-proj.self.types.old ety =
+              elim we.after-match-view-in-Element-3.branch [
+                | inl wa ↦ subst (Owns known.loop-proj.self.types.old) (sym wa.e-is) (subst (OwnsParts known.loop-proj.self.types.old) wa.in-Array.is we.view-in-Element.ensures.owned)
+                | inr ws ↦ subst (Owns known.loop-proj.self.types.old) (sym ws.e-is) (subst (OwnsParts known.loop-proj.self.types.old) ws.in-Simd.is we.view-in-Element.ensures.owned)
+              ] in
+            let hcur : known.match-proj.cur_ty ≡ ety = we.cur_ty-is in
+            let hcons' : place.projections ≡ (consumed ++ [ Projection.Element idx ]) ++ known.borrow-next.new =
+              hcons ∙ ap (λ l. consumed ++ l) hstep ∙ app_snoc_cons consumed (Projection.Element idx) known.borrow-next.new in
+            let hwalk1 : walk_ty K1 c0 (consumed ++ [ Projection.Element idx ]) ≡ some ety =
+              walk_ty_snoc hgr1 c0 known.loop-proj.cur_ty consumed (Projection.Element idx) hwalk
+              ∙ ap (λ o. elim o [ some (_, t) ↦ some t | none ↦ none ]) hel in
+            let hgr_all : Grows s0.types.old K1 = grows_trans hgr hgr1 in
+            let hown1 : Owns K1 ety = hgr1.owns ety hety_own in
+            let hreqs : reqs K1 known.loop-proj.cur_ty [ Projection.Element idx ] ≡ cond (ltb 0 esz) [ idx ] [] = reqs_element {k = K1} hel in
             elim we.if-elem_sz-gt0.branch [
               | inl wgt ↦
-                  let (hh_l, ht_lw, he_l, ws_l, hw_l, hfr_l, hal_l, hlb_l, hpa_l, hfx_l, hsb_l, _, run_l) = wgt.load_word-then-elem_sz-gt0.ensures.value in
-                  let (ws_i, hw_i, hfr_i, hal_i, hlb_i, hpa_i, hfx_i, hsb_i, hlns_i, run_i) = wgt.add_index.ensures.value in
-                  let hs_eq : known.match-proj.self ≡ record { types = wgt.borrow-load_word-then-elem_sz-gt0.new.types; env = wgt.borrow-load_word-then-elem_sz-gt0.new.env; homes = wgt.borrow-load_word-then-elem_sz-gt0.new.homes; b = wgt.borrow-add_index.new } = we.self-is ∙ wgt.self-is in
-                  let hb_eq : known.match-proj.self.b ≡ wgt.borrow-add_index.new = ap (λ s. s.b) hs_eq in
-                  let hw_all = ap (λ b. b.words) hb_eq ∙ hw_i ∙ ap (λ xs. xs ++ ws_i) (hw_l ∙ ap (λ xs. xs ++ ws_l) hw_p ∙ app_assoc s0.b.words prev_ws ws_l) ∙ app_assoc s0.b.words (prev_ws ++ ws_l) ws_i ∙ ap (λ ys. s0.b.words ++ ys) (app_assoc prev_ws ws_l ws_i) in
-                  let run_li = exec_seq ws_l ws_i run_l (λ _ _ _ _ _. tt) run_i in
-                  let run_next = exec_conseq (prev_ws ++ (ws_l ++ ws_i)) (λ _ _ p. p)
-                    (λ before after (m1, (haddr_m, hlt_m, hpre_m, fr1), (m2, (hv_idx, fr2), (hv_ai, fr3))).
-                      let hdst_m2 : m2.registers.x dst ≡ m1.registers.x dst = fr2.other_x dst (grind_qf only (hdst11, hdst15)) in
-                      let hidx_val : m2.registers.x 11 ≡ eval_word_op s0.homes before idx =
-                        hv_idx ∙ ap (λ hs. eval_word_op hs m1 idx) hh_p ∙ frame_eval_word_op idx hfp_ne_all fr1 in
-                      let hx_after : after.registers.x dst ≡ trunc 64 (m1.registers.x dst + eval_word_op s0.homes before idx * esz) =
-                        hv_ai ∙ ap (λ a. trunc 64 (a + m2.registers.x 11 * esz)) hdst_m2
-                        ∙ ap (λ idxv. trunc 64 (m1.registers.x dst + idxv * esz)) hidx_val in
-                      let haddr_after : eval_projs_addr s0.homes s0.types before known.match-proj.cur_ty (after.registers.x dst) known.borrow-next.new.slice.now ≡ eval_place_addr s0.homes s0.env s0.types before place =
-                        ap (λ t. eval_projs_addr s0.homes s0.types before t (after.registers.x dst) known.borrow-next.new.slice.now) we.cur_ty-is
-                        ∙ ap (λ a. eval_projs_addr s0.homes s0.types before ety a known.borrow-next.new.slice.now) hx_after
-                        ∙ sym (ap (λ o. elim o [ some (sz', e') ↦ eval_projs_addr s0.homes s0.types before e' (trunc 64 (m1.registers.x dst + eval_word_op s0.homes before idx * sz')) known.borrow-next.new.slice.now | none ↦ m1.registers.x dst ]) hestep)
-                        ∙ ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (m1.registers.x dst)) (sym hstep)
-                        ∙ haddr_m in
-                      let hpre_next : (rights : Rights) → EvalPlacePre s0.b.frame s0.homes s0.env s0.types place rights before → EvalProjsPre s0.b.frame s0.homes s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now rights before =
-                        λ r hp.
-                          let (_, hrest_pre) = subst (λ o. elim o [ some (sz', e') ↦ (0 < sz' → LoadWordPre s0.b.frame s0.homes idx r before) × EvalProjsPre s0.b.frame s0.homes s0.types e' known.borrow-next.new.slice.now r before | none ↦ Unit ]) hestep
-                            (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r before) hstep (hpre_m r hp)) in
-                          subst (λ t. EvalProjsPre s0.b.frame s0.homes s0.types t known.borrow-next.new.slice.now r before) (sym we.cur_ty-is) hrest_pre in
-                      let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
-                      let fr3' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr3 in
-                      (haddr_after, subst (λ x. x < 2 ^ 64) (sym hx_after) (mod-lt _ (two-pow-pos 64)), hpre_next, frame_trans fr1 (frame_trans fr2' fr3')))
-                    (exec_seq prev_ws (ws_l ++ ws_i) run_p
-                      (λ r b m1 hp (_, _, hpre_m, fr1).
-                        let (hidx_pre_fn, _) = subst (λ o. elim o [ some (sz', e') ↦ (0 < sz' → LoadWordPre s0.b.frame s0.homes idx r b) × EvalProjsPre s0.b.frame s0.homes s0.types e' known.borrow-next.new.slice.now r b | none ↦ Unit ]) hestep
-                          (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r b) hstep (hpre_m r hp)) in
-                        subst (λ f. LoadWordPre f known.loop-proj.self.homes idx r m1) (sym hfr_p)
-                          (subst (λ hs. LoadWordPre s0.b.frame hs idx r m1) (sym hh_p)
-                            (frame_load_word_pre idx hfp_ne_all fr1 (hidx_pre_fn wgt.if-elem_sz-gt0.is))))
-                      run_li) in
-                  (ap (λ s. s.homes) hs_eq ∙ hh_l ∙ hh_p, ap (λ s. s.types) hs_eq ∙ ht_lw ∙ ht_now, ap (λ s. s.env) hs_eq ∙ he_l ∙ he_p,
-                   hprojs_next, hty_next, prev_ws ++ (ws_l ++ ws_i), hw_all,
-                   ap (λ b. b.frame) hb_eq ∙ hfr_i ∙ hfr_l ∙ hfr_p,
-                   ap (λ b. b.after_label) hb_eq ∙ hal_i ∙ hal_l ∙ hal_p,
-                   ap (λ b. b.labels) hb_eq ∙ hlb_i ∙ hlb_l ∙ hlb_p,
-                   ap (λ b. b.patches) hb_eq ∙ hpa_i ∙ hpa_l ∙ hpa_p,
-                   ap (λ b. b.fixups) hb_eq ∙ hfx_i ∙ hfx_l ∙ hfx_p,
-                   ap (λ b. b.short_branches) hb_eq ∙ hsb_i ∙ hsb_l ∙ hsb_p,
-                   subst LastNotStore (sym hb_eq) hlns_i, run_next)
+                let (hh_l, ht_lw, he_l, ws_l, hw_l, hfr_l, hal_l, hlb_l, hpa_l, hfx_l, hsb_l, _, run_l) = wgt.load_word-then-elem_sz-gt0.ensures.value in
+                let (ws_i, hw_i, hfr_i, hal_i, hlb_i, hpa_i, hfx_i, hsb_i, hlns_i, run_i) = wgt.add_index.ensures.value in
+                let hs_eq = we.self-is ∙ wgt.self-is in
+                let hb_eq = ap (λ s. s.b) hs_eq in
+                let hKm : known.match-proj.self.types.old ≡ K1 = ap (λ s. s.types.old) hs_eq ∙ ap (λ t. t.old) ht_lw in
+                let hw_all = ap (λ b. b.words) hb_eq ∙ hw_i ∙ ap (λ xs. xs ++ ws_i) (hw_l ∙ ap (λ xs. xs ++ ws_l) hw ∙ app_assoc s0.b.words added ws_l) ∙ app_assoc s0.b.words (added ++ ws_l) ws_i ∙ ap (λ ys. s0.b.words ++ ys) (app_assoc added ws_l ws_i) in
+                let hpos : ltb 0 esz ≡ true = ltb_zero esz wgt.if-elem_sz-gt0.is in
+                let run_li = exec_seq ws_l ws_i run_l (λ _ _ _ _ _. tt) run_i in
+                let run_pre = exec_conseq added
+                  (λ r b hp. (pre_split s0.b.frame s0.homes hgr1 c0 known.loop-proj.cur_ty consumed (Projection.Element idx) place r b hwalk hp).0)
+                  (λ _ _ q. q) run_p in
+                let run_all = exec_seq added (ws_l ++ ws_i) run_pre
+                  (λ r b m1 hp (_, _, fr1).
+                    let (_, hidx_pre) = pre_split s0.b.frame s0.homes hgr1 c0 known.loop-proj.cur_ty consumed (Projection.Element idx) place r b hwalk hp in
+                    let hidx_pre' : LoadWordPre s0.b.frame s0.homes idx r b =
+                      (subst (λ l. AllLoad s0.b.frame s0.homes r b l) (hreqs ∙ ap (λ c. cond c [ idx ] []) hpos) hidx_pre).0 in
+                    subst (λ f. LoadWordPre f known.loop-proj.self.homes idx r m1) (sym hfr)
+                      (subst (λ hs. LoadWordPre s0.b.frame hs idx r m1) (sym hh)
+                        (frame_load_word_pre idx hfp_ne_all fr1 hidx_pre')))
+                  run_li in
+                let run_next = exec_conseq (added ++ (ws_l ++ ws_i)) (λ _ _ p. p)
+                  (λ before after (m1, (hwk, hlt, fr1), (m2, (hv_idx, fr2), (hv_ai, fr3))).
+                    let hdst_m2 : m2.registers.x dst ≡ m1.registers.x dst = fr2.other_x dst (grind_qf only (hdst_ne11, hdst_ne15)) in
+                    let hidx_val : m2.registers.x 11 ≡ eval_word_op s0.homes before idx =
+                      hv_idx ∙ ap (λ hs. eval_word_op hs m1 idx) hh ∙ frame_eval_word_op idx hfp_ne_all fr1 in
+                    let hx_after : after.registers.x dst ≡ trunc 64 (m1.registers.x dst + eval_word_op s0.homes before idx * esz) =
+                      hv_ai ∙ ap (λ a. trunc 64 (a + m2.registers.x 11 * esz)) hdst_m2
+                      ∙ ap (λ idxv. trunc 64 (m1.registers.x dst + idxv * esz)) hidx_val in
+                    let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+                    let fr3' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr3 in
+                    (walk_snoc hgr1 s0.homes before c0 known.loop-proj.cur_ty (eval_word_op s0.homes before place.pointer) (m1.registers.x dst) consumed (Projection.Element idx) hwk
+                       ∙ ap (λ o. elim o [ some (sz, t) ↦ some (t, trunc 64 (m1.registers.x dst + eval_word_op s0.homes before idx * sz)) | none ↦ none ]) hel
+                       ∙ ap (λ a. some (ety, a)) (sym hx_after),
+                     subst (λ x. x < 2 ^ 64) (sym hx_after) (mod-lt _ (two-pow-pos 64)),
+                     frame_trans fr1 (frame_trans fr2' fr3')))
+                  run_all in
+                (ap (λ s. s.homes) hs_eq ∙ hh_l ∙ hh, ap (λ s. s.env) hs_eq ∙ he_l ∙ he,
+                 subst (Grows s0.types.old) (sym hKm) hgr_all,
+                 subst (λ k. Owns k known.match-proj.cur_ty) (sym hKm) (subst (Owns K1) (sym hcur) hown1),
+                 hrest_ok, c0, hc0, consumed ++ [ Projection.Element idx ], hcons',
+                 subst (λ k. walk_ty k c0 (consumed ++ [ Projection.Element idx ]) ≡ some known.match-proj.cur_ty) (sym hKm)
+                   (subst (λ t. walk_ty K1 c0 (consumed ++ [ Projection.Element idx ]) ≡ some t) (sym hcur) hwalk1),
+                 added ++ (ws_l ++ ws_i), hw_all,
+                 ap (λ b. b.frame) hb_eq ∙ hfr_i ∙ hfr_l ∙ hfr,
+                 ap (λ b. b.after_label) hb_eq ∙ hal_i ∙ hal_l ∙ hal,
+                 ap (λ b. b.labels) hb_eq ∙ hlb_i ∙ hlb_l ∙ hlb,
+                 ap (λ b. b.patches) hb_eq ∙ hpa_i ∙ hpa_l ∙ hpa,
+                 ap (λ b. b.fixups) hb_eq ∙ hfx_i ∙ hfx_l ∙ hfx,
+                 ap (λ b. b.short_branches) hb_eq ∙ hsb_i ∙ hsb_l ∙ hsb,
+                 subst LastNotStore (sym hb_eq) hlns_i,
+                 subst (λ k. LoopRun s0.b.frame s0.homes k c0 (consumed ++ [ Projection.Element idx ]) place dst (added ++ (ws_l ++ ws_i)) known.match-proj.cur_ty) (sym hKm)
+                   (subst (λ t. LoopRun s0.b.frame s0.homes K1 c0 (consumed ++ [ Projection.Element idx ]) place dst (added ++ (ws_l ++ ws_i)) t) (sym hcur) run_next))
               | inr wz ↦
-                  let hs_eq = we.self-is ∙ wz.self-is in
-                  let hb_eq : known.match-proj.self.b ≡ known.loop-proj.self.b = ap (λ s. s.b) hs_eq in
-                  let hesz0 : esz ≡ 0 = omega only wz.if-elem_sz-gt0.is in
-                  let run_next = exec_conseq prev_ws (λ _ _ p. p)
-                    (λ before after (haddr_m, hlt_m, hpre_m, fr1).
-                      let htr0 : after.registers.x dst ≡ trunc 64 (after.registers.x dst + eval_word_op s0.homes before idx * esz) =
-                        sym (mod-eq_of_lt hlt_m) ∙ ap (trunc 64) (grind_qf only hesz0) in
-                      let haddr_after : eval_projs_addr s0.homes s0.types before known.match-proj.cur_ty (after.registers.x dst) known.borrow-next.new.slice.now ≡ eval_place_addr s0.homes s0.env s0.types before place =
-                        ap (λ t. eval_projs_addr s0.homes s0.types before t (after.registers.x dst) known.borrow-next.new.slice.now) we.cur_ty-is
-                        ∙ ap (λ a. eval_projs_addr s0.homes s0.types before ety a known.borrow-next.new.slice.now) htr0
-                        ∙ sym (ap (λ o. elim o [ some (sz', e') ↦ eval_projs_addr s0.homes s0.types before e' (trunc 64 (after.registers.x dst + eval_word_op s0.homes before idx * sz')) known.borrow-next.new.slice.now | none ↦ after.registers.x dst ]) hestep)
-                        ∙ ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (after.registers.x dst)) (sym hstep)
-                        ∙ haddr_m in
-                      let hpre_next : (rights : Rights) → EvalPlacePre s0.b.frame s0.homes s0.env s0.types place rights before → EvalProjsPre s0.b.frame s0.homes s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now rights before =
-                        λ r hp.
-                          let (_, hrest_pre) = subst (λ o. elim o [ some (sz', e') ↦ (0 < sz' → LoadWordPre s0.b.frame s0.homes idx r before) × EvalProjsPre s0.b.frame s0.homes s0.types e' known.borrow-next.new.slice.now r before | none ↦ Unit ]) hestep
-                            (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r before) hstep (hpre_m r hp)) in
-                          subst (λ t. EvalProjsPre s0.b.frame s0.homes s0.types t known.borrow-next.new.slice.now r before) (sym we.cur_ty-is) hrest_pre in
-                      (haddr_after, hlt_m, hpre_next, fr1))
-                    run_p in
-                  (ap (λ s. s.homes) hs_eq ∙ hh_p, ap (λ s. s.types) hs_eq ∙ ht_now, ap (λ s. s.env) hs_eq ∙ he_p,
-                   hprojs_next, hty_next, prev_ws, ap (λ b. b.words) hb_eq ∙ hw_p,
-                   ap (λ b. b.frame) hb_eq ∙ hfr_p, ap (λ b. b.after_label) hb_eq ∙ hal_p,
-                   ap (λ b. b.labels) hb_eq ∙ hlb_p, ap (λ b. b.patches) hb_eq ∙ hpa_p,
-                   ap (λ b. b.fixups) hb_eq ∙ hfx_p, ap (λ b. b.short_branches) hb_eq ∙ hsb_p,
-                   subst LastNotStore (sym hb_eq) hlns_p, run_next)
+                let hs_eq = we.self-is ∙ wz.self-is in
+                let hb_eq = ap (λ s. s.b) hs_eq in
+                let hKm : known.match-proj.self.types.old ≡ K1 = ap (λ s. s.types.old) hs_eq in
+                let hesz0 : esz ≡ 0 = omega only wz.if-elem_sz-gt0.is in
+                let hneg : ltb 0 esz ≡ false = ap (ltb 0) hesz0 in
+                let run_next = exec_conseq added
+                  (λ r b hp. (pre_split s0.b.frame s0.homes hgr1 c0 known.loop-proj.cur_ty consumed (Projection.Element idx) place r b hwalk hp).0)
+                  (λ before after (hwk, hlt, fr1).
+                    let htr0 : after.registers.x dst ≡ trunc 64 (after.registers.x dst + eval_word_op s0.homes before idx * esz) =
+                      sym (mod-eq_of_lt hlt) ∙ ap (trunc 64) (grind_qf only hesz0) in
+                    (walk_snoc hgr1 s0.homes before c0 known.loop-proj.cur_ty (eval_word_op s0.homes before place.pointer) (after.registers.x dst) consumed (Projection.Element idx) hwk
+                       ∙ ap (λ o. elim o [ some (sz, t) ↦ some (t, trunc 64 (after.registers.x dst + eval_word_op s0.homes before idx * sz)) | none ↦ none ]) hel
+                       ∙ ap (λ a. some (ety, a)) (sym htr0),
+                     hlt, fr1))
+                  run_p in
+                (ap (λ s. s.homes) hs_eq ∙ hh, ap (λ s. s.env) hs_eq ∙ he,
+                 subst (Grows s0.types.old) (sym hKm) hgr_all,
+                 subst (λ k. Owns k known.match-proj.cur_ty) (sym hKm) (subst (Owns K1) (sym hcur) hown1),
+                 hrest_ok, c0, hc0, consumed ++ [ Projection.Element idx ], hcons',
+                 subst (λ k. walk_ty k c0 (consumed ++ [ Projection.Element idx ]) ≡ some known.match-proj.cur_ty) (sym hKm)
+                   (subst (λ t. walk_ty K1 c0 (consumed ++ [ Projection.Element idx ]) ≡ some t) (sym hcur) hwalk1),
+                 added, ap (λ b. b.words) hb_eq ∙ hw, ap (λ b. b.frame) hb_eq ∙ hfr, ap (λ b. b.after_label) hb_eq ∙ hal,
+                 ap (λ b. b.labels) hb_eq ∙ hlb, ap (λ b. b.patches) hb_eq ∙ hpa, ap (λ b. b.fixups) hb_eq ∙ hfx,
+                 ap (λ b. b.short_branches) hb_eq ∙ hsb, subst LastNotStore (sym hb_eq) hlns,
+                 subst (λ k. LoopRun s0.b.frame s0.homes k c0 (consumed ++ [ Projection.Element idx ]) place dst added known.match-proj.cur_ty) (sym hKm)
+                   (subst (λ t. LoopRun s0.b.frame s0.homes K1 c0 (consumed ++ [ Projection.Element idx ]) place dst added t) (sym hcur) run_next))
             ]
+
         | inr (inr (inl wfu)) ↦
             let idx = wfu.in-Further.field-0 in
+            let hstep : known.loop-proj.proj-iterator ≡ Projection.Further idx ∷ known.borrow-next.new =
+              hstep_gen ∙ ap (λ p. p ∷ known.borrow-next.new) wfu.in-Further.is in
+            let (hidx_ok, hrest_ok) = subst (projs_word_ok s0.homes) hstep hprojs in
+            let K1 = wfu.borrow-layout-in-Further.new in
+            let hgr1 : Grows known.loop-proj.self.types.old K1 = learns_grows wfu.layout-in-Further.ensures.value in
             let csz = wfu.size-cur_sz.result in
-            let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Further idx ∷ known.borrow-next.new.slice.now =
-              hstep_gen ∙ ap (λ p. p ∷ known.borrow-next.new.slice.now) wfu.in-Further.is in
-            let (_, hprojs_next) = subst (projs_word_ok s0.homes) hstep hprojs_p in
-            let (ht_l, hlay_spec) = wfu.layout-in-Further.ensures.value in
-            let ht_now : wfu.borrow-layout-in-Further.new ≡ s0.types = ht_l ∙ ht_p in
-            let hlay_some : types_layout s0.types known.loop-proj.cur_ty ≡ some wfu.in_ok-map_err-3.field-0 =
-              elim (types_layout s0.types known.loop-proj.cur_ty) as (λ o. elim o [ some l ↦ wfu.layout-in-Further.result ≡ Ok l | none ↦ wfu.layout-in-Further.result ≡ Err tt ] → o ≡ some wfu.in_ok-map_err-3.field-0) [
-                | some _ ↦ λ h. ap some (map_err_val_of_ok h wfu.in_ok-map_err-3.is wfu.map_err-in-Further.ensures.value)
-                | none ↦ λ h. absurd (map_err_not_err_if_ok h wfu.in_ok-map_err-3.is wfu.map_err-in-Further.ensures.value)
-              ] (subst (λ t. elim (types_layout t known.loop-proj.cur_ty) [ some l ↦ wfu.layout-in-Further.result ≡ Ok l | none ↦ wfu.layout-in-Further.result ≡ Err tt ]) ht_p hlay_spec) in
-            let hty_next : eval_projs_ty s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now ≡ place_final_ty s0.env s0.types place =
-              ap (λ t. eval_projs_ty s0.types t known.borrow-next.new.slice.now) wfu.cur_ty-is
-              ∙ sym (ap (λ o. elim o [ some _ ↦ eval_projs_ty s0.types known.loop-proj.cur_ty known.borrow-next.new.slice.now | none ↦ none ]) hlay_some)
-              ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) (sym hstep) ∙ hty_p in
+            let hsz : size_in K1 known.loop-proj.cur_ty ≡ some csz =
+              subst (λ n. size_in K1 known.loop-proj.cur_ty ≡ some n) (sym wfu.size-cur_sz.ensures.value)
+                (layout_size_fact {K = K1} wfu.layout-in-Further.ensures.size wfu.map_err-in-Further.ensures.value wfu.in_ok-map_err-3.is) in
+            let hcur : known.match-proj.cur_ty ≡ known.loop-proj.cur_ty = wfu.cur_ty-is in
+            let hcons' : place.projections ≡ (consumed ++ [ Projection.Further idx ]) ++ known.borrow-next.new =
+              hcons ∙ ap (λ l. consumed ++ l) hstep ∙ app_snoc_cons consumed (Projection.Further idx) known.borrow-next.new in
+            let hwalk1 : walk_ty K1 c0 (consumed ++ [ Projection.Further idx ]) ≡ some known.loop-proj.cur_ty =
+              walk_ty_snoc hgr1 c0 known.loop-proj.cur_ty consumed (Projection.Further idx) hwalk
+              ∙ ap (λ o. elim o [ some _ ↦ some known.loop-proj.cur_ty | none ↦ none ]) hsz in
+            let hgr_all : Grows s0.types.old K1 = grows_trans hgr hgr1 in
+            let hown1 : Owns K1 known.loop-proj.cur_ty = hgr1.owns known.loop-proj.cur_ty hown in
+            let hreqs : reqs K1 known.loop-proj.cur_ty [ Projection.Further idx ] ≡ cond (ltb 0 csz) [ idx ] [] = reqs_further {k = K1} hsz in
             elim wfu.if-cur_sz-gt0.branch [
               | inl wgt ↦
-                  let (hh_l, ht_lw, he_l, ws_l, hw_l, hfr_l, hal_l, hlb_l, hpa_l, hfx_l, hsb_l, _, run_l) = wgt.load_word-then-cur_sz-gt0.ensures.value in
-                  let (ws_i, hw_i, hfr_i, hal_i, hlb_i, hpa_i, hfx_i, hsb_i, hlns_i, run_i) = wgt.add_index-then-cur_sz-gt0.ensures.value in
-                  let hs_eq = wfu.self-is ∙ wgt.self-is in
-                  let hb_eq : known.match-proj.self.b ≡ wgt.borrow-add_index-then-cur_sz-gt0.new = ap (λ s. s.b) hs_eq in
-                  let hw_all = ap (λ b. b.words) hb_eq ∙ hw_i ∙ ap (λ xs. xs ++ ws_i) (hw_l ∙ ap (λ xs. xs ++ ws_l) hw_p ∙ app_assoc s0.b.words prev_ws ws_l) ∙ app_assoc s0.b.words (prev_ws ++ ws_l) ws_i ∙ ap (λ ys. s0.b.words ++ ys) (app_assoc prev_ws ws_l ws_i) in
-                  let run_li = exec_seq ws_l ws_i run_l (λ _ _ _ _ _. tt) run_i in
-                  let run_next = exec_conseq (prev_ws ++ (ws_l ++ ws_i)) (λ _ _ p. p)
-                    (λ before after (m1, (haddr_m, hlt_m, hpre_m, fr1), (m2, (hv_idx, fr2), (hv_ai, fr3))).
-                      let hdst_m2 : m2.registers.x dst ≡ m1.registers.x dst = fr2.other_x dst (grind_qf only (hdst11, hdst15)) in
-                      let hidx_val : m2.registers.x 11 ≡ eval_word_op s0.homes before idx =
-                        hv_idx ∙ ap (λ hs. eval_word_op hs m1 idx) hh_p ∙ frame_eval_word_op idx hfp_ne_all fr1 in
-                      let hx_after : after.registers.x dst ≡ trunc 64 (m1.registers.x dst + eval_word_op s0.homes before idx * wfu.in_ok-map_err-3.field-0.sz) =
-                        hv_ai ∙ ap (λ a. trunc 64 (a + m2.registers.x 11 * csz)) hdst_m2
-                        ∙ ap (λ idxv. trunc 64 (m1.registers.x dst + idxv * csz)) hidx_val
-                        ∙ ap (λ sz'. trunc 64 (m1.registers.x dst + eval_word_op s0.homes before idx * sz')) wfu.size-cur_sz.ensures.value in
-                      let haddr_after : eval_projs_addr s0.homes s0.types before known.match-proj.cur_ty (after.registers.x dst) known.borrow-next.new.slice.now ≡ eval_place_addr s0.homes s0.env s0.types before place =
-                        ap (λ t. eval_projs_addr s0.homes s0.types before t (after.registers.x dst) known.borrow-next.new.slice.now) wfu.cur_ty-is
-                        ∙ ap (λ a. eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty a known.borrow-next.new.slice.now) hx_after
-                        ∙ sym (ap (λ o. elim o [ some l ↦ eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (trunc 64 (m1.registers.x dst + eval_word_op s0.homes before idx * l.sz)) known.borrow-next.new.slice.now | none ↦ m1.registers.x dst ]) hlay_some)
-                        ∙ ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (m1.registers.x dst)) (sym hstep)
-                        ∙ haddr_m in
-                      let hpre_next : (rights : Rights) → EvalPlacePre s0.b.frame s0.homes s0.env s0.types place rights before → EvalProjsPre s0.b.frame s0.homes s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now rights before =
-                        λ r hp.
-                          let (_, hrest_pre) = subst (λ o. elim o [ some l ↦ (0 < l.sz → LoadWordPre s0.b.frame s0.homes idx r before) × EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty known.borrow-next.new.slice.now r before | none ↦ Unit ]) hlay_some
-                            (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r before) hstep (hpre_m r hp)) in
-                          subst (λ t. EvalProjsPre s0.b.frame s0.homes s0.types t known.borrow-next.new.slice.now r before) (sym wfu.cur_ty-is) hrest_pre in
-                      let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
-                      let fr3' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr3 in
-                      (haddr_after, subst (λ x. x < 2 ^ 64) (sym hx_after) (mod-lt _ (two-pow-pos 64)), hpre_next, frame_trans fr1 (frame_trans fr2' fr3')))
-                    (exec_seq prev_ws (ws_l ++ ws_i) run_p
-                      (λ r b m1 hp (_, _, hpre_m, fr1).
-                        let (hidx_pre_fn, _) = subst (λ o. elim o [ some l ↦ (0 < l.sz → LoadWordPre s0.b.frame s0.homes idx r b) × EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty known.borrow-next.new.slice.now r b | none ↦ Unit ]) hlay_some
-                          (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r b) hstep (hpre_m r hp)) in
-                        subst (λ f. LoadWordPre f known.loop-proj.self.homes idx r m1) (sym hfr_p)
-                          (subst (λ hs. LoadWordPre s0.b.frame hs idx r m1) (sym hh_p)
-                            (frame_load_word_pre idx hfp_ne_all fr1 (hidx_pre_fn (omega only (wgt.if-cur_sz-gt0.is, wfu.size-cur_sz.ensures.value))))))
-                      run_li) in
-                  (ap (λ s. s.homes) hs_eq ∙ hh_l ∙ hh_p, ap (λ s. s.types) hs_eq ∙ ht_lw ∙ ht_now, ap (λ s. s.env) hs_eq ∙ he_l ∙ he_p,
-                   hprojs_next, hty_next, prev_ws ++ (ws_l ++ ws_i), hw_all,
-                   ap (λ b. b.frame) hb_eq ∙ hfr_i ∙ hfr_l ∙ hfr_p,
-                   ap (λ b. b.after_label) hb_eq ∙ hal_i ∙ hal_l ∙ hal_p,
-                   ap (λ b. b.labels) hb_eq ∙ hlb_i ∙ hlb_l ∙ hlb_p,
-                   ap (λ b. b.patches) hb_eq ∙ hpa_i ∙ hpa_l ∙ hpa_p,
-                   ap (λ b. b.fixups) hb_eq ∙ hfx_i ∙ hfx_l ∙ hfx_p,
-                   ap (λ b. b.short_branches) hb_eq ∙ hsb_i ∙ hsb_l ∙ hsb_p,
-                   subst LastNotStore (sym hb_eq) hlns_i, run_next)
+                let (hh_l, ht_lw, he_l, ws_l, hw_l, hfr_l, hal_l, hlb_l, hpa_l, hfx_l, hsb_l, _, run_l) = wgt.load_word-then-cur_sz-gt0.ensures.value in
+                let (ws_i, hw_i, hfr_i, hal_i, hlb_i, hpa_i, hfx_i, hsb_i, hlns_i, run_i) = wgt.add_index-then-cur_sz-gt0.ensures.value in
+                let hs_eq = wfu.self-is ∙ wgt.self-is in
+                let hb_eq = ap (λ s. s.b) hs_eq in
+                let hKm : known.match-proj.self.types.old ≡ K1 = ap (λ s. s.types.old) hs_eq ∙ ap (λ t. t.old) ht_lw in
+                let hw_all = ap (λ b. b.words) hb_eq ∙ hw_i ∙ ap (λ xs. xs ++ ws_i) (hw_l ∙ ap (λ xs. xs ++ ws_l) hw ∙ app_assoc s0.b.words added ws_l) ∙ app_assoc s0.b.words (added ++ ws_l) ws_i ∙ ap (λ ys. s0.b.words ++ ys) (app_assoc added ws_l ws_i) in
+                let hpos : ltb 0 csz ≡ true = ltb_zero csz wgt.if-cur_sz-gt0.is in
+                let run_li = exec_seq ws_l ws_i run_l (λ _ _ _ _ _. tt) run_i in
+                let run_pre = exec_conseq added
+                  (λ r b hp. (pre_split s0.b.frame s0.homes hgr1 c0 known.loop-proj.cur_ty consumed (Projection.Further idx) place r b hwalk hp).0)
+                  (λ _ _ q. q) run_p in
+                let run_all = exec_seq added (ws_l ++ ws_i) run_pre
+                  (λ r b m1 hp (_, _, fr1).
+                    let (_, hidx_pre) = pre_split s0.b.frame s0.homes hgr1 c0 known.loop-proj.cur_ty consumed (Projection.Further idx) place r b hwalk hp in
+                    let hidx_pre' : LoadWordPre s0.b.frame s0.homes idx r b =
+                      (subst (λ l. AllLoad s0.b.frame s0.homes r b l) (hreqs ∙ ap (λ c. cond c [ idx ] []) hpos) hidx_pre).0 in
+                    subst (λ f. LoadWordPre f known.loop-proj.self.homes idx r m1) (sym hfr)
+                      (subst (λ hs. LoadWordPre s0.b.frame hs idx r m1) (sym hh)
+                        (frame_load_word_pre idx hfp_ne_all fr1 hidx_pre')))
+                  run_li in
+                let run_next = exec_conseq (added ++ (ws_l ++ ws_i)) (λ _ _ p. p)
+                  (λ before after (m1, (hwk, hlt, fr1), (m2, (hv_idx, fr2), (hv_ai, fr3))).
+                    let hdst_m2 : m2.registers.x dst ≡ m1.registers.x dst = fr2.other_x dst (grind_qf only (hdst_ne11, hdst_ne15)) in
+                    let hidx_val : m2.registers.x 11 ≡ eval_word_op s0.homes before idx =
+                      hv_idx ∙ ap (λ hs. eval_word_op hs m1 idx) hh ∙ frame_eval_word_op idx hfp_ne_all fr1 in
+                    let hx_after : after.registers.x dst ≡ trunc 64 (m1.registers.x dst + eval_word_op s0.homes before idx * csz) =
+                      hv_ai ∙ ap (λ a. trunc 64 (a + m2.registers.x 11 * csz)) hdst_m2
+                      ∙ ap (λ idxv. trunc 64 (m1.registers.x dst + idxv * csz)) hidx_val in
+                    let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+                    let fr3' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr3 in
+                    (walk_snoc hgr1 s0.homes before c0 known.loop-proj.cur_ty (eval_word_op s0.homes before place.pointer) (m1.registers.x dst) consumed (Projection.Further idx) hwk
+                       ∙ ap (λ o. elim o [ some sz ↦ some (known.loop-proj.cur_ty, trunc 64 (m1.registers.x dst + eval_word_op s0.homes before idx * sz)) | none ↦ none ]) hsz
+                       ∙ ap (λ a. some (known.loop-proj.cur_ty, a)) (sym hx_after),
+                     subst (λ x. x < 2 ^ 64) (sym hx_after) (mod-lt _ (two-pow-pos 64)),
+                     frame_trans fr1 (frame_trans fr2' fr3')))
+                  run_all in
+                (ap (λ s. s.homes) hs_eq ∙ hh_l ∙ hh, ap (λ s. s.env) hs_eq ∙ he_l ∙ he,
+                 subst (Grows s0.types.old) (sym hKm) hgr_all,
+                 subst (λ k. Owns k known.match-proj.cur_ty) (sym hKm) (subst (Owns K1) (sym hcur) hown1),
+                 hrest_ok, c0, hc0, consumed ++ [ Projection.Further idx ], hcons',
+                 subst (λ k. walk_ty k c0 (consumed ++ [ Projection.Further idx ]) ≡ some known.match-proj.cur_ty) (sym hKm)
+                   (subst (λ t. walk_ty K1 c0 (consumed ++ [ Projection.Further idx ]) ≡ some t) (sym hcur) hwalk1),
+                 added ++ (ws_l ++ ws_i), hw_all,
+                 ap (λ b. b.frame) hb_eq ∙ hfr_i ∙ hfr_l ∙ hfr,
+                 ap (λ b. b.after_label) hb_eq ∙ hal_i ∙ hal_l ∙ hal,
+                 ap (λ b. b.labels) hb_eq ∙ hlb_i ∙ hlb_l ∙ hlb,
+                 ap (λ b. b.patches) hb_eq ∙ hpa_i ∙ hpa_l ∙ hpa,
+                 ap (λ b. b.fixups) hb_eq ∙ hfx_i ∙ hfx_l ∙ hfx,
+                 ap (λ b. b.short_branches) hb_eq ∙ hsb_i ∙ hsb_l ∙ hsb,
+                 subst LastNotStore (sym hb_eq) hlns_i,
+                 subst (λ k. LoopRun s0.b.frame s0.homes k c0 (consumed ++ [ Projection.Further idx ]) place dst (added ++ (ws_l ++ ws_i)) known.match-proj.cur_ty) (sym hKm)
+                   (subst (λ t. LoopRun s0.b.frame s0.homes K1 c0 (consumed ++ [ Projection.Further idx ]) place dst (added ++ (ws_l ++ ws_i)) t) (sym hcur) run_next))
               | inr wz ↦
-                  let hs_eq = wfu.self-is ∙ wz.self-is in
-                  let hb_eq : known.match-proj.self.b ≡ known.loop-proj.self.b = ap (λ s. s.b) hs_eq in
-                  let hcsz0 : wfu.in_ok-map_err-3.field-0.sz ≡ 0 = omega only (wz.if-cur_sz-gt0.is, wfu.size-cur_sz.ensures.value) in
-                  let run_next = exec_conseq prev_ws (λ _ _ p. p)
-                    (λ before after (haddr_m, hlt_m, hpre_m, fr1).
-                      let htr0 : after.registers.x dst ≡ trunc 64 (after.registers.x dst + eval_word_op s0.homes before idx * wfu.in_ok-map_err-3.field-0.sz) =
-                        sym (mod-eq_of_lt hlt_m) ∙ ap (trunc 64) (grind_qf only hcsz0) in
-                      let haddr_after : eval_projs_addr s0.homes s0.types before known.match-proj.cur_ty (after.registers.x dst) known.borrow-next.new.slice.now ≡ eval_place_addr s0.homes s0.env s0.types before place =
-                        ap (λ t. eval_projs_addr s0.homes s0.types before t (after.registers.x dst) known.borrow-next.new.slice.now) wfu.cur_ty-is
-                        ∙ ap (λ a. eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty a known.borrow-next.new.slice.now) htr0
-                        ∙ sym (ap (λ o. elim o [ some l ↦ eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (trunc 64 (after.registers.x dst + eval_word_op s0.homes before idx * l.sz)) known.borrow-next.new.slice.now | none ↦ after.registers.x dst ]) hlay_some)
-                        ∙ ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (after.registers.x dst)) (sym hstep)
-                        ∙ haddr_m in
-                      let hpre_next : (rights : Rights) → EvalPlacePre s0.b.frame s0.homes s0.env s0.types place rights before → EvalProjsPre s0.b.frame s0.homes s0.types known.match-proj.cur_ty known.borrow-next.new.slice.now rights before =
-                        λ r hp.
-                          let (_, hrest_pre) = subst (λ o. elim o [ some l ↦ (0 < l.sz → LoadWordPre s0.b.frame s0.homes idx r before) × EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty known.borrow-next.new.slice.now r before | none ↦ Unit ]) hlay_some
-                            (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r before) hstep (hpre_m r hp)) in
-                          subst (λ t. EvalProjsPre s0.b.frame s0.homes s0.types t known.borrow-next.new.slice.now r before) (sym wfu.cur_ty-is) hrest_pre in
-                      (haddr_after, hlt_m, hpre_next, fr1))
-                    run_p in
-                  (ap (λ s. s.homes) hs_eq ∙ hh_p, ap (λ s. s.types) hs_eq ∙ ht_now, ap (λ s. s.env) hs_eq ∙ he_p,
-                   hprojs_next, hty_next, prev_ws, ap (λ b. b.words) hb_eq ∙ hw_p,
-                   ap (λ b. b.frame) hb_eq ∙ hfr_p, ap (λ b. b.after_label) hb_eq ∙ hal_p,
-                   ap (λ b. b.labels) hb_eq ∙ hlb_p, ap (λ b. b.patches) hb_eq ∙ hpa_p,
-                   ap (λ b. b.fixups) hb_eq ∙ hfx_p, ap (λ b. b.short_branches) hb_eq ∙ hsb_p,
-                   subst LastNotStore (sym hb_eq) hlns_p, run_next)
+                let hs_eq = wfu.self-is ∙ wz.self-is in
+                let hb_eq = ap (λ s. s.b) hs_eq in
+                let hKm : known.match-proj.self.types.old ≡ K1 = ap (λ s. s.types.old) hs_eq in
+                let hcsz0 : csz ≡ 0 = omega only wz.if-cur_sz-gt0.is in
+                let hneg : ltb 0 csz ≡ false = ap (ltb 0) hcsz0 in
+                let run_next = exec_conseq added
+                  (λ r b hp. (pre_split s0.b.frame s0.homes hgr1 c0 known.loop-proj.cur_ty consumed (Projection.Further idx) place r b hwalk hp).0)
+                  (λ before after (hwk, hlt, fr1).
+                    let htr0 : after.registers.x dst ≡ trunc 64 (after.registers.x dst + eval_word_op s0.homes before idx * csz) =
+                      sym (mod-eq_of_lt hlt) ∙ ap (trunc 64) (grind_qf only hcsz0) in
+                    (walk_snoc hgr1 s0.homes before c0 known.loop-proj.cur_ty (eval_word_op s0.homes before place.pointer) (after.registers.x dst) consumed (Projection.Further idx) hwk
+                       ∙ ap (λ o. elim o [ some sz ↦ some (known.loop-proj.cur_ty, trunc 64 (after.registers.x dst + eval_word_op s0.homes before idx * sz)) | none ↦ none ]) hsz
+                       ∙ ap (λ a. some (known.loop-proj.cur_ty, a)) (sym htr0),
+                     hlt, fr1))
+                  run_p in
+                (ap (λ s. s.homes) hs_eq ∙ hh, ap (λ s. s.env) hs_eq ∙ he,
+                 subst (Grows s0.types.old) (sym hKm) hgr_all,
+                 subst (λ k. Owns k known.match-proj.cur_ty) (sym hKm) (subst (Owns K1) (sym hcur) hown1),
+                 hrest_ok, c0, hc0, consumed ++ [ Projection.Further idx ], hcons',
+                 subst (λ k. walk_ty k c0 (consumed ++ [ Projection.Further idx ]) ≡ some known.match-proj.cur_ty) (sym hKm)
+                   (subst (λ t. walk_ty K1 c0 (consumed ++ [ Projection.Further idx ]) ≡ some t) (sym hcur) hwalk1),
+                 added, ap (λ b. b.words) hb_eq ∙ hw, ap (λ b. b.frame) hb_eq ∙ hfr, ap (λ b. b.after_label) hb_eq ∙ hal,
+                 ap (λ b. b.labels) hb_eq ∙ hlb, ap (λ b. b.patches) hb_eq ∙ hpa, ap (λ b. b.fixups) hb_eq ∙ hfx,
+                 ap (λ b. b.short_branches) hb_eq ∙ hsb, subst LastNotStore (sym hb_eq) hlns,
+                 subst (λ k. LoopRun s0.b.frame s0.homes k c0 (consumed ++ [ Projection.Further idx ]) place dst added known.match-proj.cur_ty) (sym hKm)
+                   (subst (λ t. LoopRun s0.b.frame s0.homes K1 c0 (consumed ++ [ Projection.Further idx ]) place dst added t) (sym hcur) run_next))
             ]
-        | inr (inr (inr wu)) ↦
-            let hstep : known.loop-proj.proj-iterator.slice.now ≡ Projection.Unaligned ∷ known.borrow-next.new.slice.now =
-              hstep_gen ∙ ap (λ p. p ∷ known.borrow-next.new.slice.now) wu.in-Unaligned.is in
-            let hb_eq : known.match-proj.self.b ≡ known.loop-proj.self.b = ap (λ s. s.b) wu.self-is in
-            (ap (λ s. s.homes) wu.self-is ∙ hh_p, ap (λ s. s.types) wu.self-is ∙ ht_p, ap (λ s. s.env) wu.self-is ∙ he_p,
-             subst (projs_word_ok s0.homes) hstep hprojs_p,
-             ap (λ t. eval_projs_ty s0.types t known.borrow-next.new.slice.now) wu.cur_ty-is
-             ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) (sym hstep) ∙ hty_p,
-             prev_ws, ap (λ b. b.words) hb_eq ∙ hw_p,
-             ap (λ b. b.frame) hb_eq ∙ hfr_p, ap (λ b. b.after_label) hb_eq ∙ hal_p,
-             ap (λ b. b.labels) hb_eq ∙ hlb_p, ap (λ b. b.patches) hb_eq ∙ hpa_p,
-             ap (λ b. b.fixups) hb_eq ∙ hfx_p, ap (λ b. b.short_branches) hb_eq ∙ hsb_p,
-             subst LastNotStore (sym hb_eq) hlns_p,
-             exec_conseq prev_ws (λ _ _ p. p)
-               (λ before after (haddr_m, hlt_m, hpre_m, fr1).
-                 (ap (λ t. eval_projs_addr s0.homes s0.types before t (after.registers.x dst) known.borrow-next.new.slice.now) wu.cur_ty-is
-                  ∙ ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (after.registers.x dst)) (sym hstep) ∙ haddr_m,
-                  hlt_m,
-                  λ r hp. subst (λ t. EvalProjsPre s0.b.frame s0.homes s0.types t known.borrow-next.new.slice.now r before) (sym wu.cur_ty-is)
-                    (subst (λ ps. EvalProjsPre s0.b.frame s0.homes s0.types known.loop-proj.cur_ty ps r before) hstep (hpre_m r hp)),
-                  fr1))
-               run_p)
+        | inr (inr (inr wun)) ↦
+            let hs = wun.self-is in
+            let hstep : known.loop-proj.proj-iterator ≡ Projection.Unaligned ∷ known.borrow-next.new =
+              hstep_gen ∙ ap (λ p. p ∷ known.borrow-next.new) wun.in-Unaligned.is in
+            let hKm : known.match-proj.self.types.old ≡ known.loop-proj.self.types.old = ap (λ s. s.types.old) hs in
+            let hb = ap (λ s. s.b) hs in
+            let hcur : known.match-proj.cur_ty ≡ known.loop-proj.cur_ty = wun.cur_ty-is in
+            (ap (λ s. s.homes) hs ∙ hh, ap (λ s. s.env) hs ∙ he,
+             subst (Grows s0.types.old) (sym hKm) hgr,
+             subst (λ k. Owns k known.match-proj.cur_ty) (sym hKm) (subst (Owns known.loop-proj.self.types.old) (sym hcur) hown),
+             subst (projs_word_ok s0.homes) hstep hprojs,
+             c0, hc0, consumed ++ [ Projection.Unaligned ],
+             hcons ∙ ap (λ l. consumed ++ l) hstep ∙ app_snoc_cons consumed Projection.Unaligned known.borrow-next.new,
+             subst (λ k. walk_ty k c0 (consumed ++ [ Projection.Unaligned ]) ≡ some known.match-proj.cur_ty) (sym hKm)
+               (subst (λ t. walk_ty known.loop-proj.self.types.old c0 (consumed ++ [ Projection.Unaligned ]) ≡ some t) (sym hcur)
+                 (walk_ty_snoc (grows_refl known.loop-proj.self.types.old) c0 known.loop-proj.cur_ty consumed Projection.Unaligned hwalk)),
+             added, ap (λ b. b.words) hb ∙ hw, ap (λ b. b.frame) hb ∙ hfr, ap (λ b. b.after_label) hb ∙ hal,
+             ap (λ b. b.labels) hb ∙ hlb, ap (λ b. b.patches) hb ∙ hpa, ap (λ b. b.fixups) hb ∙ hfx,
+             ap (λ b. b.short_branches) hb ∙ hsb, subst LastNotStore (sym hb) hlns,
+             subst (λ k. LoopRun s0.b.frame s0.homes k c0 (consumed ++ [ Projection.Unaligned ]) place dst added known.match-proj.cur_ty) (sym hKm)
+               (subst (λ t. LoopRun s0.b.frame s0.homes known.loop-proj.self.types.old c0 (consumed ++ [ Projection.Unaligned ]) place dst added t) (sym hcur)
+                 (exec_conseq added
+                   (λ r b hp. (pre_split s0.b.frame s0.homes (grows_refl known.loop-proj.self.types.old) c0 known.loop-proj.cur_ty consumed Projection.Unaligned place r b hwalk hp).0)
+                   (λ before after (hwk, hlt, fr).
+                     (walk_snoc (grows_refl known.loop-proj.self.types.old) s0.homes before c0 known.loop-proj.cur_ty (eval_word_op s0.homes before place.pointer) (after.registers.x dst) consumed Projection.Unaligned hwk,
+                      hlt, fr))
+                   run_p)))
       ]
 
-  pub impl-FnCtx-eval_place-returns {𝓁} : impl-FnCtx-eval_place-returns-goal {𝓁}
-  impl-FnCtx-eval_place-returns known =
+  pub impl-FnCtx-a-b-eval_place-returns {𝓁} : impl-FnCtx-a-b-eval_place-returns-goal {𝓁}
+  impl-FnCtx-a-b-eval_place-returns known =
       let s0 = known.args.self.old in
       let s1 = known.args.self.new in
       let dst = known.args.dst_reg in
       let place = known.args.place.now in
-      let (hh, ht, he, _, hty_inv, added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns, run_inv) = known.loop-proj.invariant in
-      let hnil : known.loop-proj.proj-iterator.slice.now ≡ [] =
-        (subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator.slice.now r known.borrow-next.new.slice.now)
+      let cur = known.loop-proj.cur_ty in
+      let (hh, he, hgr, _, _, c0, hc0, consumed, hcons, hwalk, added, hw, hfr, hal, hlb, hpa, hfx, hsb, hlns, run_inv) = known.loop-proj.invariant in
+      let hnil : known.loop-proj.proj-iterator ≡ [] =
+        (subst (λ r. Rattle.core.specs.Traits.Iterator.YieldsFirst known.loop-proj.proj-iterator r known.borrow-next.new)
           known.in-None.is known.next.ensures.value.lower).0 in
-      let hpf : place_final_ty s0.env s0.types place ≡ some known.loop-proj.cur_ty =
-        sym hty_inv ∙ ap (eval_projs_ty s0.types known.loop-proj.cur_ty) hnil in
+      let hproj : place.projections ≡ consumed = hcons ∙ ap (λ r. consumed ++ r) hnil ∙ app_nil consumed in
       let hend = known.end-self in
       let hb_eq : s1.b ≡ known.loop-proj.self.b = ap (λ s. s.b) hend in
-      (ap (λ s. s.homes) hend ∙ hh, ap (λ s. s.types) hend ∙ ht, ap (λ s. s.env) hend ∙ he,
-       subst (λ o. elim o [ none ↦ (e : String) × Path (Result Concrete String) (Ok known.loop-proj.cur_ty) (Err e) | some fty ↦ Path (Result Concrete String) (Ok known.loop-proj.cur_ty) (Ok fty) × (added' : List ℕ) × (s1.b.words ≡ s0.b.words ++ added') × (s1.b.frame ≡ s0.b.frame) × (s1.b.after_label ≡ s0.b.after_label) × (s1.b.labels ≡ s0.b.labels) × (s1.b.patches ≡ s0.b.patches) × (s1.b.fixups ≡ s0.b.fixups) × (s1.b.short_branches ≡ s0.b.short_branches) × LastNotStore s1.b × Execs added' (EvalPlacePre s0.b.frame s0.homes s0.env s0.types place) (λ before after. (after.registers.x dst ≡ eval_place_addr s0.homes s0.env s0.types before place) × Frame (λ i. eqb i dst || eqb i 11 || eqb i 12 || eqb i 15) false false false before after) ])
-         (sym hpf)
-         (refl, added,
-          ap (λ b. b.words) hb_eq ∙ hw,
-          ap (λ b. b.frame) hb_eq ∙ hfr,
-          ap (λ b. b.after_label) hb_eq ∙ hal,
-          ap (λ b. b.labels) hb_eq ∙ hlb,
-          ap (λ b. b.patches) hb_eq ∙ hpa,
-          ap (λ b. b.fixups) hb_eq ∙ hfx,
-          ap (λ b. b.short_branches) hb_eq ∙ hsb,
-          subst LastNotStore (sym hb_eq) hlns,
-          exec_conseq added (λ _ _ p. p)
-            (λ before after (haddr, _, _, fr).
-              (sym (ap (eval_projs_addr s0.homes s0.types before known.loop-proj.cur_ty (after.registers.x dst)) hnil) ∙ haddr, fr))
-            run_inv))
+      let htk : s1.types.old ≡ known.loop-proj.self.types.old = ap (λ s. s.types.old) hend in
+      let run1 = exec_conseq added (λ _ _ p. p)
+        (λ before after (hwk, _, fr). (hwk, fr))
+        run_inv in
+      (ap (λ s. s.homes) hend ∙ hh, ap (λ s. s.env) hend ∙ he, subst (Grows s0.types.old) (sym htk) hgr,
+      (c0, hc0,
+       subst (λ ps. walk_ty s1.types.old c0 ps ≡ some cur) (sym hproj) (subst (λ k. walk_ty k c0 consumed ≡ some cur) (sym htk) hwalk),
+       added,
+       ap (λ b. b.words) hb_eq ∙ hw,
+       ap (λ b. b.frame) hb_eq ∙ hfr,
+       ap (λ b. b.after_label) hb_eq ∙ hal,
+       ap (λ b. b.labels) hb_eq ∙ hlb,
+       ap (λ b. b.patches) hb_eq ∙ hpa,
+       ap (λ b. b.fixups) hb_eq ∙ hfx,
+       ap (λ b. b.short_branches) hb_eq ∙ hsb,
+       subst LastNotStore (sym hb_eq) hlns,
+       subst (λ ps. Execs added (EvalPlacePre s0.b.frame s0.homes s1.types.old c0 ps place)
+                (λ before after. (walk s1.types.old s0.homes before c0 (eval_word_op s0.homes before place.pointer) ps ≡ some (cur, after.registers.x dst))
+                  × Frame (λ i. eqb i dst || eqb i 11 || eqb i 12 || eqb i 15) false false false before after))
+         (sym hproj)
+         (subst (λ k. Execs added (EvalPlacePre s0.b.frame s0.homes k c0 consumed place)
+                (λ before after. (walk k s0.homes before c0 (eval_word_op s0.homes before place.pointer) consumed ≡ some (cur, after.registers.x dst))
+                  × Frame (λ i. eqb i dst || eqb i 11 || eqb i 12 || eqb i 15) false false false before after))
+           (sym htk) run1)))

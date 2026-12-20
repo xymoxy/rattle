@@ -11,6 +11,7 @@ processor model via `rattle theorem` and `rattle typing`.
 """
 
 import argparse
+import hashlib
 import re
 import shutil
 import subprocess
@@ -38,12 +39,17 @@ def logic_libraries() -> list[tuple[str, Path]]:
         ("RattleBehavior", RATTLE_DIR / "compiler/backend/refinement/behavior/src"),
         ("RattleInstances", RATTLE_DIR / "compiler/backend/refinement/instances/src"),
         ("RattleFunction", RATTLE_DIR / "compiler/backend/refinement/function/src"),
-        ("RattleArm64", RATTLE_DIR / "compiler/backend/refinement/arm64/src"),
-        ("Arm64Stage2", HERE / "shared/src"),
+        # The rest of the compiler's `front_logic` (compiler/BUILD.bazel), which the crates `mir`, `layout` and `foreign` need.
+        ("RattleThreads", RATTLE_DIR / "compiler/backend/refinement/threads/src"),
         ("RattleUsable", RATTLE_DIR / "compiler/backend/abi/layout/usable/src"),
         ("RattleTables", RATTLE_DIR / "compiler/backend/abi/tables/model/src"),
+        ("RattleTableRuntime", RATTLE_DIR / "compiler/backend/abi/tables/runtime/src"),
+        ("RattleTableAssembly", RATTLE_DIR / "compiler/backend/abi/tables/assembly/src"),
+        ("RattleTableCache", RATTLE_DIR / "compiler/backend/abi/tables/cache/src"),
         ("RattleLists", RATTLE_DIR / "compiler/base/lists/src"),
         ("RattleLemmas", RATTLE_DIR / "compiler/lemmas/src"),
+        ("RattleArm64", RATTLE_DIR / "compiler/backend/refinement/arm64/src"),
+        ("Arm64Stage2", HERE / "shared/src"),
         ("Arm64Ops", PROOFS_DIR / "src"),
     ]
 
@@ -178,6 +184,183 @@ def ensure_stdlib(
         extra_contract_args=["--max-type-depth", "6"],
     )
     return "core,global,alloc", [c_i, g_i, a_i], [c_c, g_c, a_c]
+
+
+# The crates that emit.rt names, as in compiler/backend/arm64/BUILD.bazel (arm64_macos).
+REAL_CRATES = [
+    "//compiler/base",
+    "//compiler/mir",
+    "//compiler/backend/abi/layout",
+    "//compiler/backend/abi/ffi/foreign",
+]
+
+
+class CrateInfo:
+    """What a crate's BUILD.bazel says that its proof steps need."""
+
+    def __init__(self, label: str) -> None:
+        self.dir = label.removeprefix("//").split(":")[0]
+        text = (RATTLE_DIR / self.dir / "BUILD.bazel").read_text(encoding="utf-8")
+        self.name = label.split(":")[1] if ":" in label else self.dir.rsplit("/", 1)[1]
+        m = re.search(r'rattle_library\(\s*name = "' + re.escape(self.name) + r'",(.*?)\n\)', text, re.S)
+        if not m:
+            raise SystemExit(f"no rattle_library `{self.name}` in {self.dir}/BUILD.bazel")
+        body = m.group(1)
+        deps = re.search(r"deps = \[(.*?)\]", body, re.S)
+        self.deps = [d for d in re.findall(r'"(//[^"]+)"', deps.group(1))] if deps else []
+        self.const_eval = "const_eval = True" in body
+        depth = re.search(r"needs_type_depth = (\d+)", body)
+        self.depth = int(depth.group(1)) if depth else None
+        self.is_library = self.dir.startswith("library/")
+
+    def dep_names(self) -> list[str]:
+        names = [] if self.name == "core" else ["core"]
+        return names + [CrateInfo.of(d).name for d in self.deps]
+
+    _all: dict[str, "CrateInfo"] = {}
+
+    @staticmethod
+    def of(label: str) -> "CrateInfo":
+        key = label if ":" in label else label + ":" + label.rsplit("/", 1)[1]
+        if key not in CrateInfo._all:
+            CrateInfo._all[key] = CrateInfo(label)
+        return CrateInfo._all[key]
+
+
+def crate_closure(labels: list[str]) -> list[CrateInfo]:
+    """The crates and all below them, each after the crates that it uses."""
+    order: list[CrateInfo] = []
+    seen: set[str] = set()
+
+    def visit(lbl: str) -> None:
+        c = CrateInfo.of(lbl)
+        if c.name in seen:
+            return
+        seen.add(c.name)
+        for d in c.deps:
+            visit(d)
+        order.append(c)
+
+    visit("//library/core")
+    for label in labels:
+        visit(label)
+    return order
+
+
+def ensure_codegen_interface(
+    c: CrateInfo, rattle: Path, cache_dir: Path, built: dict, lib_crates: str
+) -> Path:
+    """The layouts of a crate that was built by `ensure_stdlib_crate`, which writes only its interface."""
+    out = cache_dir / f"{c.name}.rtc"
+    iface = built[c.name]["interface"]
+    marker = cache_dir / f".{c.name}_rtc_ok"
+    want = f"{rattle.stat().st_size}:{rattle.stat().st_mtime_ns}:{iface.stat().st_mtime_ns}\n"
+    if not (out.exists() and marker.exists() and marker.read_text() == want):
+        cmd = [str(rattle), "codegen-interface", "--crate-name", c.name, "--output", str(out), "--library-crates", lib_crates]
+        for d in c.dep_names():
+            cmd += ["--interface", str(built[d]["interface"]), "--codegen-interface", str(built[d]["codegen"])]
+        cmd.append(f"{c.dir}/src/lib.rt")
+        subprocess.run(cmd, cwd=RATTLE_DIR, check=True)
+        marker.write_text(want, encoding="utf-8")
+    return out
+
+
+def ensure_real_crates(
+    labels: list[str],
+    rattle: Path,
+    cache_dir: Path,
+    logic_args: list[str],
+    hashes_file: Path,
+) -> dict[str, dict]:
+    """Interface, layouts and contracts of the real crates `labels` and all below them, with no Bazel.
+
+    It does what `rattle_library` in bazel/rules.bzl does for each crate: the interface step (with `--codegen-output`),
+    then the contracts step. The contracts of a crate are taken as given here, as those of core and alloc are,
+    so this driver checks none of their proofs. Upstream proves the library crates (core, global, alloc, os,
+    access, heap, std) whenever they are built. The compiler's crates (base, limits, mir, layout, foreign,
+    types and those below them) have `proves_on_build = False`; their `theorem_test`s, tagged `manual`, are
+    listed in `//compiler:proved` (`bazel test //compiler:proved`, see rattle/README.md), which proves them.
+    """
+    built: dict[str, dict] = {}
+    libs_below: list[str] = []
+    lib_names = ["core", "global", "alloc"]
+    for c in crate_closure(labels):
+        deps = c.dep_names()
+        done_libs = list(libs_below)
+        if c.is_library:
+            libs_below.append(c.name)
+        if c.name in lib_names:
+            # core, global and alloc: the functions above, which have no layouts yet.
+            cumulative = ",".join(lib_names[: lib_names.index(c.name) + 1])
+            i, k = ensure_stdlib_crate(
+                c.name, cumulative,
+                [built[d]["interface"] for d in deps], [built[d]["contracts"] for d in deps],
+                rattle, cache_dir, logic_args, hashes_file,
+                extra_contract_args=["--max-type-depth", "6"] if c.name == "alloc" else [],
+            )
+            built[c.name] = {"interface": i, "contracts": k}
+            built[c.name]["codegen"] = ensure_codegen_interface(c, rattle, cache_dir, built, cumulative)
+            continue
+
+        iface = cache_dir / f"{c.name}.interface"
+        codegen = cache_dir / f"{c.name}.rtc"
+        contracts = cache_dir / f"{c.name}.contracts"
+        marker = cache_dir / f".{c.name}_ok"
+        crate_src = RATTLE_DIR / c.dir
+        digest = hashlib.sha256()
+        for f in sorted(crate_src.rglob("*")):
+            if f.is_file() and f.suffix in (".rt", ".antt", ".rs"):
+                digest.update(str(f).encode() + f.read_bytes())
+        dep_state = "".join(str(built[d]["contracts"].stat().st_mtime_ns) for d in deps)
+        want = f"{rattle.stat().st_size}:{rattle.stat().st_mtime_ns}:{hashes_file.stat().st_mtime_ns}:{dep_state}:{digest.hexdigest()}\n"
+        libs = ",".join(libs_below)
+        if not (iface.exists() and codegen.exists() and contracts.exists() and marker.exists() and marker.read_text() == want):
+            t0 = time.monotonic()
+            cmd = [str(rattle), "interface", "--crate-name", c.name, "--output", str(iface), "--codegen-output", str(codegen)]
+            if c.is_library:
+                cmd += ["--library-crates", libs]
+            for d in deps:
+                cmd += ["--interface", str(built[d]["interface"]), "--codegen-interface", str(built[d]["codegen"])]
+            cmd.append(f"{c.dir}/src/lib.rt")
+            subprocess.run(cmd, cwd=RATTLE_DIR, check=True)
+            t1 = time.monotonic()
+            cmd = [str(rattle), "contracts", "--crate-name", c.name, "--output", str(contracts), "--library-crates", libs]
+            if c.depth is not None:
+                cmd += ["--max-type-depth", str(c.depth)]
+            for d in deps:
+                cmd += ["--interface", str(built[d]["interface"])]
+                if c.const_eval:
+                    cmd += ["--codegen-interface", str(built[d]["codegen"])]
+            for d in sorted(set(done_libs) | set(deps)):
+                cmd += ["--contracts", str(built[d]["contracts"])]
+            cmd += [*logic_args, *crate_spec_args(crate_src), f"{c.dir}/src/lib.rt"]
+            subprocess.run(cmd, cwd=RATTLE_DIR, check=True)
+            marker.write_text(want, encoding="utf-8")
+            print(f"[stage2] built {c.name} interface in {t1 - t0:.1f}s, contracts in {time.monotonic() - t1:.1f}s", flush=True)
+        built[c.name] = {"interface": iface, "codegen": codegen, "contracts": contracts}
+    return built
+
+
+def ensure_real_environment(
+    rattle: Path, cache_dir: Path, logic_args: list[str], hashes_file: Path
+) -> tuple[str, list[Path], list[Path], list[Path], list[Path], list[Path]]:
+    """What a proof crate that names the real `mir`, `layout`, `foreign` and `base` needs.
+
+    Gives the standard library's crates (as `--library-crates`, interfaces and contracts), then the interfaces
+    and the contracts of the compiler's crates, which are the crates that emit.rt names and all below them.
+    """
+    built = ensure_real_crates(REAL_CRATES, rattle, cache_dir, logic_args, hashes_file)
+    libs = [c.name for c in crate_closure(REAL_CRATES) if c.is_library]
+    others = [c.name for c in crate_closure(REAL_CRATES) if not c.is_library]
+    direct = ["base", "mir", "layout", "foreign"]
+    return (
+        ",".join(libs),
+        [built[n]["interface"] for n in libs],
+        [built[n]["contracts"] for n in libs],
+        [built[n]["interface"] for n in direct],
+        [built[n]["contracts"] for n in others],
+        [built[n]["codegen"] for n in libs + others],
+    )
 
 
 def extract_block(text: str, pattern: str) -> str:
@@ -356,7 +539,7 @@ def build_buf_source(out_rt: Path) -> None:
     text = (ARM64_SRC / "buf.rt").read_text(encoding="utf-8")
 
     # Verbatim supporting structs/enums/constants from buf.rt
-    item_key = extract_block(text, r"(?m)^#\[derive\(Clone, Copy, Debug, PartialEq, Eq, Hash\)\]\npub struct ItemKey\b").replace("Debug, ", "").replace(", Hash", "")
+    item_key = extract_block(text, r"(?m)^#\[derive\(Clone, Copy, Debug, PartialEq, Eq, Hash\)\]\npub struct ItemKey\b").replace("Debug, ", "")
     const_lines = [
         line for line in text.splitlines()
         if re.match(r"^pub const (KIND_|RT_|MARKER_)[A-Z0-9_]+: u(8|64) =", line)
@@ -448,14 +631,14 @@ def build_emit_frame_source(out_rt: Path) -> None:
 
     methods: list[tuple[str, str]] = [
         ("home", "        ensures { result ≡ specs.home_of self.now.homes local }"),
-        ("resolve_ty", "        ensures { specs.ResultMatches (specs.env_resolve self.now.env ty) result }"),
-        ("operand_ty", "        ensures { specs.ResultMatches (specs.operand_ty_spec self.now.homes self.now.env op) result }"),
+        ("resolve_ty", "        ensures { ResOk (handle_for self.now.env ty) result × (OwnsAll self.now.types.old self.now.env → ResOwned self.now.types.old result) }"),
+        ("operand_ty", "        ensures { ResOk (specs.operand_ty_spec self.now.homes self.now.env op) result × (specs.OperandOwned self.now.types.old self.now.homes self.now.env op → ResOwned self.now.types.old result) }"),
         ("load_word", "        requires { rd < 31 × (rd ≡ 15 → ⊥) × specs.WordOperandOk self.old.homes op × buf_specs.LastNotStore self.old.b }\n        ensures { specs.EmitsLoadWord self.old self.new op rd }"),
         ("load_128", "        requires { lo < 31 × hi < 31 × (lo ≡ hi → ⊥) × (lo ≡ 15 → ⊥) × (hi ≡ 15 → ⊥) × (lo ≡ 29 → ⊥) × buf_specs.LastNotStore self.old.b }\n        ensures { specs.EmitsLoad128 self.old self.new op lo hi }"),
         ("store_word", "        requires { rs < 32 × (rs ≡ 15 → ⊥) × specs.WordSizeOk (specs.home_of self.old.homes to).size }\n        ensures { specs.EmitsStoreWord self.old self.new to rs }"),
         ("store_128", "        requires { lo < 32 × hi < 32 × (lo ≡ 15 → ⊥) × (hi ≡ 15 → ⊥) }\n        ensures { specs.EmitsStore128 self.old self.new to lo hi }"),
-        ("write_operand_to", "        requires { buf_specs.PatchesInBounds self.old.b × dst_reg < 32 × (dst_reg ≡ 9 → ⊥) × (dst_reg ≡ 15 → ⊥) × buf_specs.LastNotStore self.old.b × specs.WriteOpSizeOk self.old.homes self.old.env self.old.types op }\n        ensures { specs.EmitsWriteOperandTo self.old self.new op dst_reg dst_off result }"),
-        ("eval_place", "        requires { dst_reg < 31 × (dst_reg ≡ 11 → ⊥) × (dst_reg ≡ 12 → ⊥) × (dst_reg ≡ 15 → ⊥) × (dst_reg ≡ 29 → ⊥) × buf_specs.LastNotStore self.old.b × specs.PlaceWordOk self.old.homes place.now }\n        ensures { specs.EmitsEvalPlace self.old self.new place.now dst_reg result }"),
+        ("write_operand_to", "        requires { buf_specs.PatchesInBounds self.old.b × dst_reg < 32 × (dst_reg ≡ 9 → ⊥) × (dst_reg ≡ 15 → ⊥) × buf_specs.LastNotStore self.old.b × specs.OperandOwned self.old.types.old self.old.homes self.old.env op }\n        ensures { specs.EmitsWriteOperandTo self.old self.new op dst_reg dst_off result }"),
+        ("eval_place", "        requires { dst_reg < 31 × (dst_reg ≡ 11 → ⊥) × (dst_reg ≡ 12 → ⊥) × (dst_reg ≡ 15 → ⊥) × (dst_reg ≡ 29 → ⊥) × buf_specs.LastNotStore self.old.b × OwnsAll self.old.types.old self.old.env × specs.PlaceWordOk self.old.homes place.now }\n        ensures { specs.EmitsEvalPlace self.old self.new place.now dst_reg result }"),
     ]
 
     method_blocks = []
@@ -463,233 +646,36 @@ def build_emit_frame_source(out_rt: Path) -> None:
         raw = extract_block(impl_raw, rf"(?m)^\s+(?:#\[partial\]\n\s+)?(?:pub )?fn {re.escape(name)}\b")
         method_blocks.append(attach_contract(raw, ctr))
 
-    boundary = r'''
-pub type Local = u32;
-
-#[derive(Clone, Copy)]
-pub struct String;
-
-impl String {
-    pub fn from(_s: &str) -> Self {
-        String
-    }
-}
-
-#[derive(Clone, Copy)]
-pub enum Ty {
-    Usize,
-    Raw(u64),
-}
-
-impl Ty {
-    fn idx(self) -> usize
-        ensures { result ≡ specs.ty_idx self }
-    {
-        match self {
-            Ty::Usize => 0,
-            Ty::Raw(n) => n as usize,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct Concrete(pub u64);
-
-impl Concrete {
-    pub fn scalar(_t: Ty) -> Self
-        ensures { result.field-0 ≡ 0 }
-    {
-        Concrete(0)
-    }
-}
-
-#[derive(Clone, Copy)]
-pub enum Operand {
-    Copy(Local),
-    Constant(Ty, u64),
-    WideConstant(Ty, u128),
-}
-
-#[derive(Clone, Copy)]
-pub enum Projection {
-    Field(u32, u32),
-    Element(Operand),
-    Further(Operand),
-    Unaligned,
-}
-
-#[derive(Clone, Copy)]
-pub struct ProjList<'a> {
-    pub slice: &'a [Projection],
-}
-
-impl<'a, level l> core::iter::Iterator<l> for ProjList<'a> {
-    type Item = Projection;
-
-    ghost next_gives = {
-        λ before item after. Lift {0, l} (YieldsFirst before.slice.now item after.slice.now)
-    };
-
-    ghost remaining = {
-        record {
-            at_most = λ it. length it.slice.now;
-            shrinks = λ before item after step _. specs.fewer_projs step.lower;
-        }
-    };
-
-    fn next(&mut self) -> Option<Projection> {
-        let (first, rest) = self.slice.split_first()?;
-        self.slice = rest;
-        Some(*first)
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct Place<'a> {
-    pub pointer: Operand,
-    pub ty: Ty,
-    pub projections: ProjList<'a>,
-}
-
-#[derive(Clone, Copy)]
-pub struct Layout {
-    pub sz: u64,
-}
-
-impl Layout {
-    pub fn size(self) -> u64
-        ensures { result ≡ self.sz }
-    {
-        self.sz
-    }
-}
-
-#[derive(Clone, Copy)]
-pub enum View {
-    Scalar(Ty),
-    Array(Concrete, u64),
-    Simd(Concrete, u64),
-    MaybeUninit(Concrete),
-    Other,
-}
-
-#[derive(Drop)]
-pub struct Shape {
-    pub fields: Vec<Vec<(u64, Concrete)>>,
-}
-
-impl Shape {
-    pub fn field(&self, variant: u32, index: u64) -> Option<(u64, Concrete)>
-        ensures { result ≡ specs.shape_field self.now variant index }
-    {
-        self.fields.get(variant as usize)?.get(index as usize).copied()
-    }
-}
-
-#[derive(Drop)]
-pub struct TypeInfo {
-    pub layout: Option<Layout>,
-    pub view: View,
-    pub shape: Option<Shape>,
-}
-
-#[derive(Drop)]
-pub struct Types {
-    pub info: Vec<TypeInfo>,
-}
-
-impl Types {
-    pub fn layout(&mut self, ty: Concrete) -> Result<Layout, ()>
-        ensures {
-            (self.new ≡ self.old)
-            × elim (specs.types_layout self.old ty) [
-                | some l ↦ result ≡ Ok l
-                | none ↦ result ≡ Err tt
-              ]
-        }
-    {
-        match self.info.get(ty.0 as usize) {
-            Some(info) => match info.layout {
-                Some(l) => Ok(l),
-                None => Err(()),
-            },
-            None => Err(()),
-        }
-    }
-
-    pub fn view(&self, ty: Concrete) -> View
-        ensures { result ≡ specs.types_view self.now ty }
-    {
-        match self.info.get(ty.0 as usize) {
-            Some(info) => info.view,
-            None => View::Scalar(Ty::Usize),
-        }
-    }
-
-    pub fn try_shape(&self, ty: Concrete) -> Option<&Shape>
-        ensures {
-            elim (specs.types_shape self.now ty) [
-              | some sh ↦ (r : RefValue types.Shape) × (result ≡ some r) × (r.now ≡ sh)
-              | none ↦ result ≡ none
-            ]
-        }
-    {
-        match self.info.get(ty.0 as usize) {
-            Some(info) => info.shape.as_ref(),
-            None => None,
-        }
-    }
-}
-
-#[derive(Drop)]
-pub struct Environment {
-    pub map: Vec<Option<Concrete>>,
-}
-
-impl Environment {
-    pub fn resolve(&self, ty: Ty) -> Result<Concrete, ()>
-        ensures {
-            elim (specs.env_resolve self.now ty) [
-              | some c ↦ result ≡ Ok c
-              | none ↦ result ≡ Err tt
-            ]
-        }
-    {
-        match self.map.get(ty.idx()).copied().flatten() {
-            Some(c) => Ok(c),
-            None => Err(()),
-        }
-    }
-}
-
-#[derive(Drop)]
-struct FnCtx {
-    types: Types,
-    env: Environment,
-    homes: Vec<Home>,
-    b: CodeBuf,
-}
-'''.strip()
+    # The real types around the methods, as they are in emit.rt and data.rt (no impls, which are not used here).
+    fn_ctx = extract_block(text, r"(?m)^#\[derive\(Drop\)\]\nstruct FnCtx\b")
+    data_text = (ARM64_SRC / "data.rt").read_text(encoding="utf-8")
+    callee_key = extract_block(data_text, r"(?m)^#\[derive\(Clone, PartialEq, Eq, Hash, Drop\)\]\npub struct CalleeKey\b")
+    interner = extract_block(data_text, r"(?m)^#\[derive\(Drop\)\]\npub struct Interner\b")
 
     source = "\n\n".join([
-        "// Extracted verbatim from rattle/compiler/backend/arm64/src/emit.rt (frame & value helpers).",
+        "// Extracted verbatim from rattle/compiler/backend/arm64/src/{emit.rt,data.rt} (frame & value helpers).",
+        "// The types are those of the real crates `base`, `mir`, `layout` and `foreign`.",
         "#![total]",
         '#![targets("x86_64-linux")]',
         "use alloc::vec::Vec;",
         "use arm64_encoders::*;",
         "use arm64_buf::*;",
+        "use base::ItemId;",
+        "use foreign::Crossing;",
+        "use layout::{Concrete, Environment, Types, View};",
+        "use mir::{Local, Operand, Place, Projection, Ty};",
+        "use std::collections::HashMap;",
         "ghost { use Rattle.arm64_buf.specs as buf_specs };",
-        "ghost { from Rattle.core.specs.Traits.Iterator use YieldsFirst };",
-        "ghost { from RattleGenerated.Prelude use Err, Ok, Result };",
-        "ghost { from RattleOwnership.References use RefValue };",
-        "ghost { from native.List use length };",
-        "ghost { from std.Option use none, some };",
-        "ghost { from std.Path use ap };",
-        boundary,
+        "ghost { from Rattle.layout.specs.Internal.Lookups use handle_for };",
+        "ghost { from Rattle.layout.specs.Interpreting use Owns, OwnsAll };",
+        "ghost { from Rattle.arm64_emit_frame.specs.RealTypes use Grows, ResOk, ResOwned };",
         home_struct,
+        callee_key,
+        interner,
+        fn_ctx,
         neg_off_fn,
         align_up_fn,
-        "impl FnCtx {\n" + "\n\n".join(method_blocks) + "\n}",
+        "impl<'a, 'b> FnCtx<'a, 'b> {\n" + "\n\n".join(method_blocks) + "\n}",
     ]) + "\n"
     out_rt.write_text(source, encoding="utf-8")
 
@@ -1177,6 +1163,8 @@ def prove_crate(
     dep_contracts: list[Path] = (),
     emit_interface_and_contracts: bool = False,
     extra_args: list[str] = (),
+    real: bool = False,
+    extra_specs: list[Path] = (),
 ) -> tuple[Path | None, Path | None]:
     hashes_file, checked_dir, libs = ensure_logic(rattle, cache_dir, threads)
     logic_args = [
@@ -1188,9 +1176,18 @@ def prove_crate(
     for n, p in libs:
         logic_args += ["--logic", f"{n}={p}"]
 
-    lib_crates, std_ifaces, std_contracts = ensure_stdlib(
-        rattle, cache_dir, logic_args, hashes_file, need_alloc=need_alloc
-    )
+    if real:
+        lib_crates, std_ifaces, std_contracts, real_ifaces, real_contracts, codegen = ensure_real_environment(
+            rattle, cache_dir, logic_args, hashes_file
+        )
+        dep_ifaces = [*real_ifaces, *dep_ifaces]
+        dep_contracts = [*real_contracts, *dep_contracts]
+        cg_args = [x for p in codegen for x in ("--codegen-interface", str(p))]
+    else:
+        cg_args = []
+        lib_crates, std_ifaces, std_contracts = ensure_stdlib(
+            rattle, cache_dir, logic_args, hashes_file, need_alloc=need_alloc
+        )
     all_ifaces = [*std_ifaces, *dep_ifaces]
     all_contracts = [*std_contracts, *dep_contracts]
 
@@ -1205,6 +1202,10 @@ def prove_crate(
         rel = f.relative_to(specs_dir)
         spec_args += ["--spec", f"{rel}={f}"]
         spec_antt_args += ["--antt", f"{rel}={f}"]
+    for extra in extra_specs:
+        for f in sorted(extra.rglob("*.antt")):
+            spec_args += ["--spec", f"{f.relative_to(extra)}={f}"]
+            spec_antt_args += ["--antt", f"{f.relative_to(extra)}={f}"]
     proof_args = []
     for f in sorted(proofs_dir.rglob("*.antt")):
         proof_args += ["--antt", f"{f.relative_to(proofs_dir)}={f}"]
@@ -1220,6 +1221,7 @@ def prove_crate(
         "--library-crates", lib_crates,
         *dep_iface_args,
         *dep_ctr_args,
+        *cg_args,
         *logic_args,
         *spec_args,
         *proof_args,
@@ -1261,6 +1263,7 @@ def prove_crate(
                 "--output", str(out_iface),
                 "--library-crates", lib_crates,
                 *dep_iface_args,
+                *cg_args,
                 str(root_rt),
             ],
             cwd=RATTLE_DIR,
@@ -1274,6 +1277,7 @@ def prove_crate(
                 "--library-crates", lib_crates,
                 *dep_iface_args,
                 *dep_ctr_args,
+                *cg_args,
                 *logic_args,
                 *spec_antt_args,
                 str(root_rt),
@@ -1292,7 +1296,7 @@ def main() -> None:
     ap.add_argument("--cache", type=Path, default=Path("/tmp/arm64-stage2-cache"))
     ap.add_argument("-j", "--threads", type=int, default=8)
     ap.add_argument("--only", default=None, help="Prove only functions with this prefix")
-    ap.add_argument("target", nargs="?", default="all", choices=["access", "encoders", "buf", "emit_frame", "emit_helpers", "ops", "all"])
+    ap.add_argument("target", nargs="?", default="all", choices=["access", "encoders", "buf", "emit_frame", "emit_helpers", "real_crates", "ops", "all"])
     args = ap.parse_args()
 
     extra = ["--only", args.only] if args.only else []
@@ -1300,6 +1304,14 @@ def main() -> None:
     gen.mkdir(parents=True, exist_ok=True)
     rattle = args.rattle.resolve()
     cache = args.cache.resolve()
+
+    if args.target == "real_crates":
+        hashes_file, checked_dir, libs = ensure_logic(rattle, cache, args.threads)
+        logic_args = ["--checked-logic", str(checked_dir), "--logic-hashes", str(hashes_file), "--threads", str(args.threads), "--untracked"]
+        for n, p in libs:
+            logic_args += ["--logic", f"{n}={p}"]
+        ensure_real_crates(REAL_CRATES, rattle, cache, logic_args, hashes_file)
+        return
 
     if args.target in ("access", "all"):
         out_rt = gen / "access.rt"
@@ -1373,6 +1385,8 @@ def main() -> None:
             dep_contracts=[enc_ctr, buf_ctr],
             emit_interface_and_contracts=(args.only is None),
             extra_args=extra,
+            real=True,
+            extra_specs=[HERE / "real_types/specs"],
         )
 
     if args.target in ("emit_helpers", "all"):
