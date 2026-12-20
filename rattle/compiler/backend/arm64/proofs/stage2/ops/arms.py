@@ -59,9 +59,14 @@ class Scope:
 class Gen:
     """Generates the proof of one arm of a function from its facts."""
 
-    def __init__(self, top_scope):
+    def __init__(self, top_scope, hpy=None, hh=None, op_pat=None):
         self.scopes = [top_scope]
         self.counter = 0
+        self.path = []        # [(spec bool, polarity, proof that it holds, with ⟪w⟫ for the way)]
+        self.hpy = hpy        # Python: (signed, bits) -> is the arm handled for this type
+        self.hh = hh          # proof that the operation is handled for the type
+        self.op_pat = op_pat  # the pattern of the operation, for the lemmas of absurd ways
+        self.lemmas = []
 
     # -- names
     def lookup(self, name):
@@ -102,22 +107,31 @@ class Gen:
         if node.is_branch and re.search(r"\b(c|value) : Cond-Value", node.text):
             return self.cond_value(acc, node, raw)
         if re.match(r"signed_max", name):
-            return "signed_max_spec ⟪ity⟫", f"{acc}.ensures.value", raw
+            return "(signed_max_spec ⟪ity⟫)", f"{acc}.ensures.value", raw
         if re.match(r"signed_min", name):
-            return "signed_min_spec ⟪ity⟫", f"{acc}.ensures.value", raw
+            return "(signed_min_spec ⟪ity⟫)", f"{acc}.ensures.value", raw
         if re.match(r"unsigned_max", name):
-            return "unsigned_max_spec ⟪ity⟫", f"{acc}.ensures.value", raw
+            return "(unsigned_max_spec ⟪ity⟫)", f"{acc}.ensures.value", raw
         if re.match(r"int_bits-bits", name):
-            return "bits_spec ⟪ity⟫", f"({acc}.ensures.value ∙ bits_agree ⟪ity⟫)", raw
+            return "(bits_spec ⟪ity⟫)", f"({acc}.ensures.value ∙ bits_agree ⟪ity⟫)", raw
         if re.match(r"is_int_signed-signed", name):
-            return "is_signed_spec ⟪ity⟫", f"({acc}.ensures.value ∙ signed_agree ⟪ity⟫)", raw
+            return "(is_signed_spec ⟪ity⟫)", f"({acc}.ensures.value ∙ signed_agree ⟪ity⟫)", raw
         if re.match(r"wrapping_sub", name):
             w = where_of(node.text)
             a, pa, _ = self.value(w["self"])
             b, pb, _ = self.value(w["other"])
-            if a != "bits_spec ⟪ity⟫" or not re.fullmatch(r"\d+", b):
+            if re.fullmatch(r"\d+", a) and b == "(bits_spec ⟪ity⟫)":
+                lt = [n for sc in self.scopes for n in sc.by_name.values() if re.fullmatch(r"int_bits-bits\.result < \d+", re.search(r"is : (.*?);", n.text).group(1) if re.search(r"is : (.*?);", n.text) else "")]
+                if not lt:
+                    raise Unsupported("wrapping_sub without a bound")
+                lacc, _ = self.lookup(lt[-1].name)
+                hb = "(known.int_bits-bits.ensures.value ∙ bits_agree ⟪ity⟫)"
+                return (f"({a} - (bits_spec ⟪ity⟫))",
+                        f"(let hle : {a} - (bits_spec ⟪ity⟫) ≡ {a} - (bits_spec ⟪ity⟫) = refl in "
+                        f"let hx = {acc}.ensures.exact (omega only ({lacc}.is, {hb})) in omega only (hx, {hb}))", raw)
+            if a != "(bits_spec ⟪ity⟫)" or not re.fullmatch(r"\d+", b):
                 raise Unsupported(f"wrapping_sub {w}")
-            return (f"(bits_spec ⟪ity⟫ - {b})",
+            return (f"((bits_spec ⟪ity⟫) - {b})",
                     f"(wsub_eq {acc}.result known.int_bits-bits.result (bits_spec ⟪ity⟫) {b} {acc}.ensures.exact {pa} (bits_ge8 ⟪ity⟫) omega)", raw)
         raise Unsupported(f"value fact `{name}`")
 
@@ -167,16 +181,24 @@ class Gen:
         if kind == "signed":
             return cs, f"(sym {hs} ∙ {ref})"
         if kind in ("lt", "eq"):
-            return cs, f"(grind_qf only ({ref}, {hb}))"
+            return cs, f"(let hc : {cs} ≡ {'true' if way == 0 else 'false'} = grind_qf only ({ref}, {hb}) in hc)"
         raise Unsupported(kind)
+
+    def ends(self, t):
+        m = re.search(r"\w+ = \{ old = ([^;]+); new = ([^;]+); \}", t)
+        if m:
+            return self.buf(m.group(1)), self.buf(m.group(2))
+        if re.search(r"\w+ = args\.b[,;]", t):
+            return self.buf("args.b.old"), self.buf("args.b.new")
+        raise Unsupported(f"buffers of `{t[:60]}`")
 
     # -- steps
     def step(self, node):
         """(old, new, ws, proof) if `node` is a step that appends words, else None."""
         t = node.text
         if "self.new.words ≡ self.old.words ++ [ insn ]" in t:
-            m = re.search(r"self = \{ old = ([^;]+); new = ([^;]+); \}, insn = ([\w!-]+)\.result", t)
-            old, new, wname = self.buf(m.group(1)), self.buf(m.group(2)), m.group(3)
+            old, new = self.ends(t)
+            wname = re.search(r"insn = ([\w!-]+)\.result", t).group(1)
             wacc, wnode = self.lookup(wname)
             fn, spec_args, proofs = self.word(wnode)
             acc, _ = self.lookup(node.name)
@@ -188,15 +210,13 @@ class Gen:
         m = re.search(r"specs\.EmitsWords b\.old b\.new \(specs\.(mask|extend)_words rd rn ity\)", t)
         if m:
             w = where_of(t)
-            old = self.buf(re.search(r"old = ([^;]+);", t).group(1))
-            new = self.buf(re.search(r"new = ([^;]+);", t).group(1))
+            old, new = self.ends(t)
             acc, _ = self.lookup(node.name)
             ws = f"{m.group(1)}_words {w['rd']} {w['rn']} ⟪ity⟫"
             return old, new, ws, f"{acc}.ensures.value"
         if "specs.EmitsLoadImm self.old self.new rd val" in t:
             w = where_of(t)
-            old = self.buf(re.search(r"old = ([^;]+);", t).group(1))
-            new = self.buf(re.search(r"new = ([^;]+);", t).group(1))
+            old, new = self.ends(t)
             acc, _ = self.lookup(node.name)
             vs, vp, vr = self.value(w["val"])
             proof = f"(load_imm_emits {old} {new} {w['rd']} {vr} {acc}.ensures.value {acc}.ensures.words)"
@@ -265,7 +285,57 @@ class Gen:
             new = new2
         return proof, ws, new
 
+    def nway(self, node, start, last):
+        """A `match` on the bits: ways `in_8`, `in_16`, ... and a default one."""
+        acc, _ = self.lookup(node.name)
+        join = self.buf("args.b.new")
+        if not last:
+            raise Unsupported("match without join")
+        hb = "(known.int_bits-bits.ensures.value ∙ bits_agree ⟪ity⟫)"
+        n = len(node.alts)
+        nums = [int(re.search(r"≡ (\d+)", ch[0].text).group(1)) for _, ch in node.alts[:-1]]
+        conds = [f"eqb (bits_spec ⟪ity⟫) {m}" for m in nums]
+        outs = []
+        for k, (pat, ch) in enumerate(node.alts):
+            var = self.fresh()
+            self.scopes.append(Scope(var, ch))
+            try:
+                steps, end = self.block(ch, start)
+                proof, ws, end = self.chain(steps, start)
+                joined = self.close(ch, var, join, start, end, proof, ws)
+            finally:
+                self.scopes.pop()
+            outs.append((pat.replace("way", var), ws, joined, var, ch))
+        tails = [None] * n
+        tails[n - 1] = outs[-1][1]
+        for j in range(n - 2, -1, -1):
+            tails[j] = f"cond ({conds[j]}) ({outs[j][1]}) ({tails[j + 1]})"
+        spec = tails[0]
+
+        def step(j, inner):
+            return f"(subst (λ c. EmitsWords {start} {join} (cond c ({outs[j][1]}) ({tails[j + 1]}))) (sym {{h}}) {inner})"
+
+        arms = []
+        for k, (pat, ws, joined, var, ch) in enumerate(outs):
+            def hyp(j, val):
+                if k == n - 1:
+                    sel = "0" if j == 0 else "1." * j + "0"
+                    src = f"{var}.{ch[0].name}.is.{sel}"
+                else:
+                    src = f"{var}.{ch[0].name}.is"
+                return f"(let hh : {conds[j]} ≡ {val} = grind_qf only ({src}, {hb}) in hh)"
+            cur = f"({joined})"
+            if k < n - 1:
+                cur = step(k, cur).replace("{h}", hyp(k, "true"))
+            for j in range(min(k, n - 1) - 1, -1, -1):
+                cur = step(j, cur).replace("{h}", hyp(j, "false"))
+            arms.append(f"{pat} ↦ {cur}")
+        proof = f"(elim {acc}.branch [ {' | '.join(arms)} ])"
+        return start, join, spec, proof
+
     def branch(self, node, start, last):
+        if len(node.alts) > 2:
+            return self.nway(node, start, last)
         acc, _ = self.lookup(node.name)
         join = None
         if re.search(r"\bb : CodeBuf-Value", node.text):
@@ -279,15 +349,22 @@ class Gen:
         outs = []
         for way, (pat, ch) in enumerate(node.alts):
             var = self.fresh()
+            cs_w, hc_w = self.cond_proof(acc, node, way)
+            hc_here = hc_w.replace("⟪w⟫", var)
+            entry = (cs_w, way == 0, hc_here)
+            absurd = self.absurd_way(entry)
+            if absurd:
+                outs.append((pat.replace("way", var), "[]", absurd, var))
+                continue
+            self.path.append(entry)
             self.scopes.append(Scope(var, ch))
             try:
                 steps, end = self.block(ch, start)
                 proof, ws, end = self.chain(steps, start)
-                if join == self.buf("args.b.new") and not (ch and any(c.name == "end-b" for c in ch)):
-                    pass
                 joined = self.close(ch, var, join, start, end, proof, ws)
             finally:
                 self.scopes.pop()
+                self.path.pop()
             outs.append((pat.replace("way", var), ws, joined, var))
         wsA, wsB = outs[0][1], outs[1][1]
         spec = f"cond ({self.cond_proof(acc, node, 0)[0]}) ({wsA}) ({wsB})"
@@ -298,6 +375,48 @@ class Gen:
             arms.append(f"{pat} ↦ subst (λ c. EmitsWords {start} {join} (cond c ({wsA}) ({wsB}))) (sym {hc}) ({joined})")
         proof = f"(elim {acc}.branch [ {' | '.join(arms)} ])"
         return start, join, spec, proof
+
+    @staticmethod
+    def eval_cond(cs, signed, bits):
+        if cs == "is_signed_spec ⟪ity⟫":
+            return signed
+        m = re.fullmatch(r"ltb \(bits_spec ⟪ity⟫\) (\d+)", cs)
+        if m:
+            return bits < int(m.group(1))
+        m = re.fullmatch(r"eqb \(bits_spec ⟪ity⟫\) (\d+)", cs)
+        if m:
+            return bits == int(m.group(1))
+        raise Unsupported(f"condition `{cs}`")
+
+    def absurd_way(self, entry):
+        """A proof of the way if the handled types never reach it, with the lemma that says so."""
+        if self.hpy is None:
+            return None
+        path = self.path + [entry]
+        for signed, bits in ITYS.values():
+            if self.hpy(signed, bits) and all(self.eval_cond(c, signed, bits) == pol for c, pol, _ in path):
+                return None
+        name = f"abs_{len(self.lemmas)}_{self.op_pat_name()}"
+        sigs = " → ".join(f"({c}) ≡ {'true' if pol else 'false'}" for c, pol, _ in path)
+        lines = [f"{name} : (ity : IntTy) → handled_binary {self.op_pat} ity ≡ true → " + sigs + " → ⊥"]
+        tn = {"u8": "U8", "u16": "U16", "u32": "U32", "u64": "U64", "i8": "I8", "i16": "I16", "i32": "I32", "i64": "I64"}
+        hs = " ".join(f"h{k}" for k in range(len(path)))
+        for t_, (signed, bits) in ITYS.items():
+            if not self.hpy(signed, bits):
+                lines.append(f"{name} IntTy.{tn[t_]} h {hs} = absurd (false≢true h)")
+                continue
+            for k, (c, pol, _) in enumerate(path):
+                if self.eval_cond(c, signed, bits) != pol:
+                    lines.append(f"{name} IntTy.{tn[t_]} h {hs} = absurd (false≢true {f'h{k}' if pol else f'(sym h{k})'})")
+                    break
+        for tn_ in ("U128", "I128"):
+            lines.append(f"{name} IntTy.{tn_} h {hs} = absurd (false≢true h)")
+        self.lemmas.append("\n".join(lines))
+        args = " ".join(f"({p.replace('⟪w⟫', 'w')})" for _, _, p in path)
+        return f"absurd ({name} ⟪ity⟫ ({self.hh}) {' '.join(p for _, _, p in path)})"
+
+    def op_pat_name(self):
+        return re.sub(r"\W+", "_", self.op_pat).strip("_")
 
     def close(self, ch, var, join, start, end, proof, ws):
         """From a proof that the way appended `ws` up to `end` to one up to `join`."""
@@ -344,6 +463,11 @@ BINARY = [
     ("Add", "Strict", "add_strict", None, H_ALL, ok_all), ("Add", "Wrapping", "add_wrapping", None, H_ALL, ok_all),
     ("Sub", "Strict", "sub_strict", None, H_ALL, ok_all), ("Sub", "Wrapping", "sub_wrapping", None, H_ALL, ok_all),
     ("Mul", "Strict", "mul_strict", None, H_ALL, ok_all), ("Mul", "Wrapping", "mul_wrapping", None, H_ALL, ok_all),
+    ("Add", "Saturating", "add_saturating", None, H_NOT_SIGNED64, ok_not_signed64),
+    ("Sub", "Saturating", "sub_saturating", None, H_NOT_SIGNED64, ok_not_signed64),
+    ("Mul", "Saturating", "mul_saturating", None, H_NOT_SIGNED64, ok_not_signed64),
+    ("RotateLeft", None, "rotate_left", "right", H_ROTATE, ok_rotate),
+    ("RotateRight", None, "rotate_right", "right", H_ROTATE, ok_rotate),
     ("Shl", "Strict", "shl_strict", "right", H_ALL, ok_all), ("Shl", "Wrapping", "shl_wrapping", "right", H_ALL, ok_all),
     ("Shr", "Strict", "shr_strict", "right", H_ALL, ok_all), ("Shr", "Wrapping", "shr_wrapping", "right", H_ALL, ok_all),
     ("Min", "Strict", "min_strict", None, H_ALL, ok_all), ("Max", "Strict", "max_strict", None, H_ALL, ok_all),
@@ -456,6 +580,7 @@ def binary_arms(nodes):
     clauses = {}
     arm_texts = []
     problems = []
+    lemmas = []
     for pat, children in top.alts:
         kind = arm_kind(children)
         ctor, how = kind
@@ -477,8 +602,16 @@ def binary_arms(nodes):
         if not row_patterns:
             arm_texts.append((pat, arm_ops(kind, children, lambda p, s: f"absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) ({s}) hhandled))")))
             continue
+        hpy = hh = op_pat = None
+        if how in ("unit", "saturating"):
+            mode = "Saturating" if how == "saturating" else None
+            same = f"way.{children[0].name}.is" + (f" ∙ ap BinaryOp.{ctor} way.{children[1].name}.is" if how == "saturating" else "")
+            rows = row_for(ctor, mode)
+            hpy = rows[0][5]
+            hh = f"subst (λ o. handled_binary o known.args.ity ≡ true) ({same}) hhandled"
+            op_pat = pattern(ctor, mode)
         try:
-            g = Gen(scope0)
+            g = Gen(scope0, hpy, hh, op_pat)
             g.scopes.append(Scope("way", children))
             start = g.buf("args.b.old")
             steps, end = g.block(children, start)
@@ -499,8 +632,9 @@ def binary_arms(nodes):
                 return f"fin {p} e ({s})"
             return f"absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) ({s}) hhandled))"
         body = arm_ops(kind, children, case)
-        arm_texts.append((pat, f"let e = {proof} in\n{body}"))
-    return clauses, arm_texts, problems
+        arm_texts.append((pat, f"let e : EmitsWords {start} {g.buf('args.b.new')} ({ws}) = {proof} in\n{body}"))
+        lemmas += g.lemmas
+    return clauses, arm_texts, problems, lemmas
 
 
 # ---- the files
@@ -625,8 +759,8 @@ from Rattle.arm64_ops.specs.Window use EmitsWords
 from Rattle.arm64_ops.types use BinaryOp, IntTy, Mode
 from Rattle.arm64_encoders.types use Cond, Width
 @WORDS@
-from RattleGenerated.Prelude use ThisTarget, [], inl, inr, refl, true, ◌∷◌, ◌≡◌
-from std.Bool use cond, false≢true
+from RattleGenerated.Prelude use ThisTarget, [], eqb, inl, inr, ltb, refl, true, ◌++◌, ◌-◌, ◌∷◌, ◌≡◌
+from std.Bool use cond, false, false≢true
 from std.Path use ap, subst, sym, ◌∙◌
 
 mod Binary ⦃this_target : ThisTarget⦄ where
@@ -646,7 +780,7 @@ mod _ where
 """
 
 
-def proof_text(arm_texts, clauses):
+def proof_text(arm_texts, clauses, lemmas):
     names = sorted({w for ws in clauses.values() for w in re.findall(r"\bw_\w+", ws)})
     out = [PROOF_HEAD.replace("@WORDS@", "from Rattle.arm64_encoders.specs.Words use " + ", ".join(names))]
     for pat, body in arm_texts:
@@ -654,4 +788,171 @@ def proof_text(arm_texts, clauses):
         ind = "          "
         out.append(f"        | {pat} ↦\n" + "\n".join(ind + l for l in body.split("\n")))
     out.append("      ]\n")
-    return "\n".join(out)
+    text = "\n".join(out)
+    text = text.replace("\nmod _ where\n", "\n" + "\n\n".join(lemmas).replace("⟪ity⟫", "ity") + "\n\nmod _ where\n", 1)
+    return text
+
+
+# ---- one integer operand
+
+def ok_bits64(signed, bits):
+    return bits == 64
+
+
+H_BITS64 = "small_int ity && eqb (bits_spec ity) 64"
+
+# (ctor, theorem prefix, handled in AnTT, handled in Python)
+UNARY = [
+    ("Neg", "neg", H_ALL, ok_all), ("Not", "not", H_ALL, ok_all),
+    ("LeadingZeros", "leading_zeros", H_BITS64, ok_bits64),
+    ("SwapBytes", "swap_bytes", H_ALL, ok_all), ("ReverseBits", "reverse_bits", H_ALL, ok_all),
+]
+UNARY_UNIT = ["Neg", "Not", "LeadingZeros", "TrailingZeros", "CountOnes", "SwapBytes", "ReverseBits", "IsNan", "Canonical"]
+UNARY_MODE = ["Abs", "Sqrt"]
+
+
+def unary_rows(ctor):
+    return [r for r in UNARY if r[0] == ctor]
+
+
+def unary_spec_section(clauses):
+    lines = ["-- BEGIN GENERATED unary", "", "abbrev pub handled_unary : UnaryOp → IntTy → Bool"]
+    for c in UNARY_UNIT:
+        r = unary_rows(c)
+        lines.append(f"handled_unary UnaryOp.{c} ity = {r[0][2] if r else 'false'}")
+    lines += ["handled_unary (UnaryOp.Abs _) _ = false", "handled_unary (UnaryOp.Sqrt _) _ = false",
+              "handled_unary (UnaryOp.ToWhole _ _) _ = false", "",
+              "abbrev pub unary_int_words : UnaryOp → IntTy → List ℕ"]
+    for p, ws in clauses.items():
+        lines.append(f"unary_int_words {p} ity = {render(ws, 'ity')}")
+    lines += ["unary_int_words _ _ = []", "", "-- END GENERATED unary"]
+    return "\n".join(lines)
+
+
+def unary_bridge_text(thm_modules):
+    names = sorted({f"{r[1]}_{t}" for r in UNARY for t in ITYS})
+    by_mod = {}
+    for n in names:
+        by_mod.setdefault(thm_modules[n], []).append(n)
+    out = ["-- Copyright 2026 Anthropic PBC", "-- SPDX-License-Identifier: Apache-2.0", "",
+           "-- GENERATED by `stage2/ops/build.py`. Do not edit.",
+           "-- Stage 1 says that the words that `specs.unary_int_words` lists are right: this picks the theorem.", ""]
+    for mod, ns in sorted(by_mod.items()):
+        out.append(f"from Arm64Ops.{mod} use " + ", ".join(ns))
+    out += ["from Rattle.arm64_ops.specs use UnaryIntCorrect, handled_unary, unary_int_words",
+            "from Rattle.arm64_ops.types use IntTy, UnaryOp",
+            "from std.Bool use false≢true, true", "from std.Path use ◌≡◌", "",
+            "pub unary_int_correct : (op : UnaryOp) (ity : IntTy) → handled_unary op ity ≡ true",
+            "    → UnaryIntCorrect op ity (unary_int_words op ity)"]
+    ity_names = {"u8": "U8", "u16": "U16", "u32": "U32", "u64": "U64", "i8": "I8", "i16": "I16", "i32": "I32", "i64": "I64"}
+    for ctor in UNARY_UNIT:
+        pat = f"UnaryOp.{ctor}"
+        rows = unary_rows(ctor)
+        if not rows:
+            out.append(f"unary_int_correct {pat} _ h = absurd (false≢true h)")
+            continue
+        r = rows[0]
+        for t, tn in ity_names.items():
+            if r[3](*ITYS[t]):
+                out.append(f"unary_int_correct {pat} IntTy.{tn} _ = {r[1]}_{t}")
+            else:
+                out.append(f"unary_int_correct {pat} IntTy.{tn} h = absurd (false≢true h)")
+        for tn in ("U128", "I128"):
+            out.append(f"unary_int_correct {pat} IntTy.{tn} h = absurd (false≢true h)")
+    for pat in ["(UnaryOp.Abs _)", "(UnaryOp.Sqrt _)", "(UnaryOp.ToWhole _ _)"]:
+        out.append(f"unary_int_correct {pat} _ h = absurd (false≢true h)")
+    return "\n".join(out) + "\n"
+
+
+UNARY_HEAD = """-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- GENERATED by `stage2/ops/build.py` from `ops/shapes/emit_unary_int.txt`. Do not edit.
+-- The proof of `emit_unary_int`, an arm of its `match` at a time.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.arm64_ops.crate.proofs use
+    bits_agree, bits_ge8, emits_none, emits_seq, load_imm_emits, signed_agree, unary_done, wsub_eq
+from Rattle.arm64_buf.specs use imm_words
+from Rattle.arm64_ops.specs use EmitsUnaryInt, bits_spec, extend_words, handled_unary, is_signed_spec, mask_words, unary_int_words
+from Rattle.arm64_ops.specs.Window use EmitsWords
+from Rattle.arm64_ops.types use IntTy, UnaryOp
+from Rattle.arm64_encoders.types use Cond, Width
+@WORDS@
+from RattleGenerated.Prelude use ThisTarget, [], eqb, inl, inr, ltb, refl, true, ◌++◌, ◌-◌, ◌∷◌, ◌≡◌
+from std.Bool use cond, false, false≢true
+from std.Path use ap, subst, sym, ◌∙◌
+
+mod Unary ⦃this_target : ThisTarget⦄ where
+
+mod _ where
+  from Rattle.arm64_ops.crate.needs use emit_unary_int-returns-goal
+
+  pub emit_unary_int-returns {𝓁} : emit_unary_int-returns-goal {𝓁}
+  emit_unary_int-returns known =
+      let (hhandled, hpib) = known.requires in
+      let fin = λ (op : UnaryOp) (e : EmitsWords known.args.b.old known.args.b.new (unary_int_words op known.args.ity))
+          (same : known.args.op ≡ op).
+        subst (λ o. EmitsUnaryInt known.args.b.old known.args.b.new o known.args.ity) (sym same)
+          (unary_done known.args.b.old known.args.b.new op known.args.ity
+            (subst (λ o. handled_unary o known.args.ity ≡ true) same hhandled) hpib e) in
+      elim known.match-op.branch [
+"""
+
+
+def unary_arms(nodes):
+    top = [n for n in nodes if n.is_branch][-1]
+    scope0 = Scope("known", list(nodes))
+    clauses, arm_texts, problems, lemmas = {}, [], [], []
+    for pat, children in top.alts:
+        first = children[0]
+        if first.name.startswith("in_default"):
+            names = ctors_of(first.text)
+            parts = []
+            for k, c in enumerate(names):
+                if k == 0:
+                    p = "inl a"
+                elif k < len(names) - 1:
+                    p = "inr (" * k + "inl a" + ")" * k
+                else:
+                    p = "inr (" * (k - 1) + "inr a" + ")" * (k - 1) if k > 1 else "inr a"
+                parts.append(f"| {p} ↦ absurd (false≢true (subst (λ o. handled_unary o known.args.ity ≡ true) a.is hhandled))")
+            arm_texts.append((pat, "elim way." + first.name + ".is [\n" + "\n".join(parts) + "\n]"))
+            continue
+        ctor = re.search(r"make-(\w+)", first.text).group(1)
+        same = f"way.{first.name}.is"
+        mode_arm = "field-0" in first.text
+        rows = unary_rows(ctor)
+        unhandled = f"absurd (false≢true (subst (λ o. handled_unary o known.args.ity ≡ true) ({same}) hhandled))"
+        if not rows:
+            arm_texts.append((pat, unhandled))
+            continue
+        try:
+            g = Gen(scope0, rows[0][3], f"subst (λ o. handled_unary o known.args.ity ≡ true) ({same}) hhandled",
+                    f"UnaryOp.{ctor}")
+            g.scopes.append(Scope("way", children))
+            start = g.buf("args.b.old")
+            steps, end = g.block(children, start)
+            proof, ws, end = g.chain(steps, start)
+            if end != g.buf("args.b.new"):
+                raise Unsupported(f"arm ends at {end}")
+        except Unsupported as e:
+            problems.append((ctor, str(e)))
+            arm_texts.append((pat, unhandled))
+            continue
+        clauses[f"UnaryOp.{ctor}"] = ws
+        arm_texts.append((pat, f"let e : EmitsWords {start} {g.buf('args.b.new')} ({ws}) = {proof} in\nfin UnaryOp.{ctor} e ({same})"))
+        lemmas += g.lemmas
+    return clauses, arm_texts, problems, lemmas
+
+
+def unary_proof_text(arm_texts, clauses, lemmas):
+    names = sorted({w for ws in clauses.values() for w in re.findall(r"\bw_\w+", ws)})
+    out = [UNARY_HEAD.replace("@WORDS@", "from Rattle.arm64_encoders.specs.Words use " + ", ".join(names))]
+    for pat, body in arm_texts:
+        body = body.replace("⟪ity⟫", "known.args.ity")
+        out.append(f"        | {pat} ↦\n" + "\n".join("          " + l for l in body.split("\n")))
+    out.append("      ]\n")
+    text = "\n".join(out)
+    lem = "\n\n".join(lemmas).replace("handled_binary", "handled_unary").replace("⟪ity⟫", "ity")
+    return text.replace("\nmod _ where\n", "\n" + lem + "\n\nmod _ where\n", 1)

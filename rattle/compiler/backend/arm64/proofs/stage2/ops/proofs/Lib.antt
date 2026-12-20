@@ -6,6 +6,7 @@
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
 pub mod Binary
+pub mod Unary
 
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
@@ -17,7 +18,7 @@ from Rattle.arm64_buf.specs use EmitsLoadImm, PatchesInBounds, imm_words
 from Rattle.arm64_buf.types use CodeBuf
 from Rattle.arm64_encoders.specs.Words use w_lsr_imm, w_rbit
 from Rattle.arm64_ops.specs use
-    EmitsBinaryInt, EmitsUnaryInt, binary_int_words, handled_binary, bits_spec, mask_words, handled_unary, rev_tail, is_signed_spec, small_int, swap_words_of, unary_int_words
+    EmitsBinaryInt, EmitsUnaryInt, binary_int_words, handled_binary, bits_spec, mask_words, handled_unary, is_signed_spec, small_int, unary_int_words
 from Rattle.arm64_ops.specs.BinaryBridge use binary_int_correct
 from Rattle.arm64_ops.specs.Bridge use unary_int_correct
 from Rattle.arm64_ops.specs.Window use EmitsWords, emits_window
@@ -90,16 +91,6 @@ bits_agree IntTy.I32 = refl
 bits_agree IntTy.I64 = refl
 bits_agree IntTy.I128 = refl
 
-rev_tail_lt : (bits : ℕ) → bits < 64 → rev_tail bits ≡ [ w_lsr_imm 0 0 (64 - bits) ]
-rev_tail_lt bits h =
-    let lt : ltb bits 64 ≡ true = grind in
-    ap (λ c. cond c [ w_lsr_imm 0 0 (64 - bits) ] []) lt
-
-rev_tail_ge : (bits : ℕ) → 64 ≤ bits → rev_tail bits ≡ []
-rev_tail_ge bits h =
-    let lt : ltb bits 64 ≡ false = grind in
-    ap (λ c. cond c [ w_lsr_imm 0 0 (64 - bits) ] []) lt
-
 app_assoc : {A : Type 0} (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
 app_assoc [] ys zs = refl
 app_assoc (x ∷ xs) ys zs = ap (λ t. x ∷ t) (app_assoc xs ys zs)
@@ -116,15 +107,15 @@ emits_none a b e =
      ap (λ s. s.labels) e, ap (λ s. s.patches) e, ap (λ s. s.fixups) e, ap (λ s. s.short_branches) e)
 
 -- The words are the ones that `unary_int_words` says, so Stage 1 says that they are right.
-unary_done : (old new : CodeBuf) (op : UnaryOp) (ity : IntTy)
-    → handled_unary op ≡ true → small_int ity ≡ true → PatchesInBounds old
+pub unary_done : (old new : CodeBuf) (op : UnaryOp) (ity : IntTy)
+    → handled_unary op ity ≡ true → PatchesInBounds old
     → EmitsWords old new (unary_int_words op ity)
     → EmitsUnaryInt old new op ity
-unary_done old new op ity h small hpib e =
-    (unary_int_words op ity, emits_window old new (unary_int_words op ity) hpib e, unary_int_correct op h ity small)
+unary_done old new op ity h hpib e =
+    (unary_int_words op ity, emits_window old new (unary_int_words op ity) hpib e, unary_int_correct op ity h)
 
 mod _ where
-  from Rattle.arm64_ops.crate.needs use emit_unary_int-returns-goal, extend_int-returns-goal, mask_int-returns-goal
+  from Rattle.arm64_ops.crate.needs use extend_int-returns-goal, mask_int-returns-goal
 
   pub mask_int-returns {𝓁} : mask_int-returns-goal {𝓁}
   mask_int-returns known =
@@ -195,83 +186,4 @@ mod _ where
             ]
         | inr way ↦
             grind_qf only (way.mask_int.ensures.value, hs, way.if-is_signed.is)
-      ]
-
-  pub emit_unary_int-returns {𝓁} : emit_unary_int-returns-goal {𝓁}
-  emit_unary_int-returns known =
-      let (hhandled, hsmall, hpib) = known.requires in
-      let fin = λ (op : UnaryOp) (e : EmitsWords known.args.b.old known.args.b.new (unary_int_words op known.args.ity))
-          (same : known.args.op ≡ op) (h : handled_unary op ≡ true).
-        subst (λ o. EmitsUnaryInt known.args.b.old known.args.b.new o known.args.ity) (sym same)
-          (unary_done known.args.b.old known.args.b.new op known.args.ity h hsmall hpib e) in
-      elim known.match-op.branch [
-        | inl way ↦
-            let e1 = subst (λ r. EmitsWords known.args.b.old way.borrow-emit.new [ r ]) way.neg_reg.ensures.word way.emit.ensures.value in
-            fin UnaryOp.Neg (emits_seq known.args.b.old way.borrow-emit.new known.args.b.new e1 way.mask_int.ensures.value) way.in-Neg.is refl
-        | inr (inl way) ↦
-            let e1 = subst (λ r. EmitsWords known.args.b.old way.borrow-emit-in-Not.new [ r ]) way.mvn_reg.ensures.word way.emit-in-Not.ensures.value in
-            fin UnaryOp.Not (emits_seq known.args.b.old way.borrow-emit-in-Not.new known.args.b.new e1 way.mask_int-in-Not.ensures.value) way.in-Not.is refl
-        | inr (inr (inl way)) ↦
-            absurd (false≢true (subst (λ o. handled_unary o ≡ true) way.in-Abs.is hhandled))
-        | inr (inr (inr (inl way))) ↦
-            absurd (false≢true (subst (λ o. handled_unary o ≡ true) way.in-LeadingZeros.is hhandled))
-        | inr (inr (inr (inr (inl way)))) ↦
-            absurd (false≢true (subst (λ o. handled_unary o ≡ true) way.in-TrailingZeros.is hhandled))
-        | inr (inr (inr (inr (inr (inl way))))) ↦
-            absurd (false≢true (subst (λ o. handled_unary o ≡ true) way.in-CountOnes.is hhandled))
-        | inr (inr (inr (inr (inr (inr (inl way)))))) ↦
-            let hb : bits_spec known.args.ity ≡ known.int_bits-bits.result =
-              sym (known.int_bits-bits.ensures.value ∙ bits_agree known.args.ity) in
-            let swap = λ (e : EmitsWords known.args.b.old known.args.b.new (swap_words_of (bits_spec known.args.ity))).
-              fin UnaryOp.SwapBytes e way.in-SwapBytes.is refl in
-            elim way.match-bits.branch [
-              | inl a ↦
-                  let e1 = subst (λ r. EmitsWords known.args.b.old known.args.b.new [ r ]) a.uxt.ensures.word a.emit-in_8.ensures.value in
-                  swap (subst (λ n. EmitsWords known.args.b.old known.args.b.new (swap_words_of n)) (sym (hb ∙ a.in_8.is)) e1)
-              | inr (inl a) ↦
-                  let e1 = subst (λ r. EmitsWords known.args.b.old a.borrow-emit-in_16.new [ r ]) a.rev16.ensures.word a.emit-in_16.ensures.value in
-                  let e2 = subst (λ r. EmitsWords a.borrow-emit-in_16.new known.args.b.new [ r ]) a.uxt-in_16.ensures.word a.emit-in_16-2.ensures.value in
-                  swap (subst (λ n. EmitsWords known.args.b.old known.args.b.new (swap_words_of n)) (sym (hb ∙ a.in_16.is)) (emits_seq known.args.b.old a.borrow-emit-in_16.new known.args.b.new e1 e2))
-              | inr (inr (inl a)) ↦
-                  let e1 = subst (λ r. EmitsWords known.args.b.old a.borrow-emit-in_32.new [ r ]) a.rev32.ensures.word a.emit-in_32.ensures.value in
-                  let e2 = subst (λ r. EmitsWords a.borrow-emit-in_32.new known.args.b.new [ r ]) a.uxt-in_32.ensures.word a.emit-in_32-2.ensures.value in
-                  swap (subst (λ n. EmitsWords known.args.b.old known.args.b.new (swap_words_of n)) (sym (hb ∙ a.in_32.is)) (emits_seq known.args.b.old a.borrow-emit-in_32.new known.args.b.new e1 e2))
-              | inr (inr (inr a)) ↦
-                  let (n8, (n16, (n32, _))) = a.in_default.is in
-                  let h8 : eqb (bits_spec known.args.ity) 8 ≡ false = grind_qf only (n8, hb) in
-                  let h16 : eqb (bits_spec known.args.ity) 16 ≡ false = grind_qf only (n16, hb) in
-                  let h32 : eqb (bits_spec known.args.ity) 32 ≡ false = grind_qf only (n32, hb) in
-                  let e1 = subst (λ r. EmitsWords known.args.b.old known.args.b.new [ r ]) a.rev64.ensures.word a.emit-in_default.ensures.value in
-                  swap (grind_qf only (e1, h8, h16, h32))
-            ]
-        | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦
-            let hb : bits_spec known.args.ity ≡ known.int_bits-bits.result =
-              sym (known.int_bits-bits.ensures.value ∙ bits_agree known.args.ity) in
-            let e0 = way.mask_int-in-ReverseBits.ensures.value in
-            let e1 = subst (λ r. EmitsWords way.borrow-mask_int-in-ReverseBits.new way.borrow-emit-in-ReverseBits.new [ r ])
-              way.rbit-in-ReverseBits.ensures.word way.emit-in-ReverseBits.ensures.value in
-            let rev = λ (t : List ℕ) (e : EmitsWords known.args.b.old known.args.b.new ((mask_words 0 0 known.args.ity ++ [ w_rbit 0 0 ]) ++ t))
-                (same : t ≡ rev_tail (bits_spec known.args.ity)).
-              fin UnaryOp.ReverseBits (subst (λ u. EmitsWords known.args.b.old known.args.b.new ((mask_words 0 0 known.args.ity ++ [ w_rbit 0 0 ]) ++ u)) same e)
-                way.in-ReverseBits.is refl in
-            elim way.if-bits-lt64-in-ReverseBits.branch [
-              | inl a ↦
-                  let lt : bits_spec known.args.ity < 64 = omega only (hb, a.if-bits-lt64-in-ReverseBits.is) in
-                  let wk : a.wrapping_sub-then-bits-lt64.result ≡ 64 - bits_spec known.args.ity =
-                    a.wrapping_sub-then-bits-lt64.ensures.exact (omega only (hb, a.if-bits-lt64-in-ReverseBits.is))
-                    ∙ ap (λ n. 64 - n) (sym hb) in
-                  let e2 = subst (λ r. EmitsWords way.borrow-emit-in-ReverseBits.new known.args.b.new [ r ])
-                    (a.lsr_imm.ensures.word ∙ ap (λ k. w_lsr_imm 0 0 k) wk) a.emit-then-bits-lt64-6.ensures.value in
-                  rev [ w_lsr_imm 0 0 (64 - bits_spec known.args.ity) ] (emits_seq known.args.b.old way.borrow-emit-in-ReverseBits.new known.args.b.new (emits_seq known.args.b.old way.borrow-mask_int-in-ReverseBits.new way.borrow-emit-in-ReverseBits.new e0 e1) e2) (sym (rev_tail_lt (bits_spec known.args.ity) lt))
-              | inr a ↦
-                  let ge : 64 ≤ bits_spec known.args.ity = omega only (hb, a.if-bits-lt64-in-ReverseBits.is) in
-                  rev [] (emits_seq known.args.b.old way.borrow-emit-in-ReverseBits.new known.args.b.new (emits_seq known.args.b.old way.borrow-mask_int-in-ReverseBits.new way.borrow-emit-in-ReverseBits.new e0 e1) (emits_none way.borrow-emit-in-ReverseBits.new known.args.b.new a.end-b)) (sym (rev_tail_ge (bits_spec known.args.ity) ge))
-            ]
-        | inr (inr (inr (inr (inr (inr (inr (inr way))))))) ↦
-            elim way.in_default-op.is [
-              | inl a ↦ absurd (false≢true (subst (λ o. handled_unary o ≡ true) a.is hhandled))
-              | inr (inl a) ↦ absurd (false≢true (subst (λ o. handled_unary o ≡ true) a.is hhandled))
-              | inr (inr (inl a)) ↦ absurd (false≢true (subst (λ o. handled_unary o ≡ true) a.is hhandled))
-              | inr (inr (inr a)) ↦ absurd (false≢true (subst (λ o. handled_unary o ≡ true) a.is hhandled))
-            ]
       ]

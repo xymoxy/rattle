@@ -13,7 +13,8 @@ from native.Bits use bit_and-bit_or_distrib_left, bit_and-bit_or_distrib_right, 
 from native.Nat use mod-eq_of_lt, mod-lt, pow-add
 from RattleGenerated.Prelude use ThisTarget
 from std.Logic use inl, inr
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Bool use cond
 
 mod Words ⦃this_target : ThisTarget⦄ where
 
@@ -129,7 +130,7 @@ pack_bfm op rr immr imms hop hrr hir his =
 
 mod _ where
   from Rattle.arm64_encoders.crate.needs use
-      ubfm64-returns-clause-word-goal, sbfm64-returns-clause-word-goal, mov_reg-returns-clause-word-goal, movz-returns-clause-word-goal, movk-returns-clause-word-goal, movn-returns-clause-word-goal, sub_reg-returns-clause-word-goal, orr_reg-returns-clause-word-goal, add_reg-returns-clause-word-goal, subs_reg-returns-clause-word-goal, mul-returns-clause-word-goal, adds_reg-returns-clause-word-goal, adc_reg-returns-clause-word-goal, adcs_reg-returns-clause-word-goal, sbc_reg-returns-clause-word-goal, sbcs_reg-returns-clause-word-goal, and_reg-returns-clause-word-goal, eor_reg-returns-clause-word-goal, lslv-returns-clause-word-goal, lsrv-returns-clause-word-goal, asrv-returns-clause-word-goal, rorv-returns-clause-word-goal, rorv32-returns-clause-word-goal, udiv-returns-clause-word-goal, sdiv-returns-clause-word-goal, umulh-returns-clause-word-goal, smulh-returns-clause-word-goal, rbit-returns-clause-word-goal, clz-returns-clause-word-goal, rev64-returns-clause-word-goal, rev32-returns-clause-word-goal, rev16-returns-clause-word-goal, mvn_reg-returns-clause-word-goal, lsr_imm-returns-clause-word-goal, cnt_8b-returns-clause-word-goal, addv_8b-returns-clause-word-goal, umov_b0-returns-clause-word-goal, lsl_imm-returns-clause-word-goal, subs_imm-returns-clause-word-goal, asr_imm-returns-clause-word-goal, csel-returns-clause-word-goal, cset-returns-clause-word-goal
+      ubfm64-returns-clause-word-goal, sbfm64-returns-clause-word-goal, mov_reg-returns-clause-word-goal, movz-returns-clause-word-goal, movk-returns-clause-word-goal, movn-returns-clause-word-goal, sub_reg-returns-clause-word-goal, orr_reg-returns-clause-word-goal, add_reg-returns-clause-word-goal, subs_reg-returns-clause-word-goal, mul-returns-clause-word-goal, adds_reg-returns-clause-word-goal, adc_reg-returns-clause-word-goal, adcs_reg-returns-clause-word-goal, sbc_reg-returns-clause-word-goal, sbcs_reg-returns-clause-word-goal, and_reg-returns-clause-word-goal, eor_reg-returns-clause-word-goal, lslv-returns-clause-word-goal, lsrv-returns-clause-word-goal, asrv-returns-clause-word-goal, rorv-returns-clause-word-goal, rorv32-returns-clause-word-goal, udiv-returns-clause-word-goal, sdiv-returns-clause-word-goal, umulh-returns-clause-word-goal, smulh-returns-clause-word-goal, rbit-returns-clause-word-goal, clz-returns-clause-word-goal, rev64-returns-clause-word-goal, rev32-returns-clause-word-goal, rev16-returns-clause-word-goal, mvn_reg-returns-clause-word-goal, lsr_imm-returns-clause-word-goal, cnt_8b-returns-clause-word-goal, addv_8b-returns-clause-word-goal, umov_b0-returns-clause-word-goal, lsl_imm-returns-clause-word-goal, subs_imm-returns-clause-word-goal, asr_imm-returns-clause-word-goal, csel-returns-clause-word-goal, cset-returns-clause-word-goal, fmov_from_gpr-returns-clause-word-goal
 
   pub ubfm64-returns-clause-word {𝓁} : ubfm64-returns-clause-word-goal {𝓁}
   ubfm64-returns-clause-word known =
@@ -439,4 +440,24 @@ mod _ where
         ∙ ap (λ y. bit_or (bit_or 0x9a9f07e0 (ic * 4096)) y) h2
         ∙ ap (λ t. bit_or t known.args.rd) s1
         ∙ s2
+
+  pub fmov_from_gpr-returns-clause-word {𝓁} : fmov_from_gpr-returns-clause-word-goal {𝓁}
+  fmov_from_gpr-returns-clause-word known =
+        let (hfd, hrn) = known.requires in
+        elim known.if-is_double.branch [
+          | inl wt ↦
+              let hpack : bit_or 0x9e670000 wt.rd_rn.result ≡ 0x9e670000 + known.args.rn * 32 + known.args.fd =
+                ap (bit_or 0x9e670000) wt.rd_rn.ensures.value
+                ∙ bit_or_aligned 0x9e670000 (known.args.rn * 32 + known.args.fd) 10 omega (omega only (hfd, hrn))
+                ∙ omega in
+              subst (λ d. known.if-is_double.value ≡ cond d (0x9e670000 + known.args.rn * 32 + known.args.fd) (0x1e270000 + known.args.rn * 32 + known.args.fd))
+                (sym wt.if-is_double.is) (wt.value-is ∙ hpack)
+          | inr wf ↦
+              let hpack : bit_or 0x1e270000 wf.rd_rn-else-is_double.result ≡ 0x1e270000 + known.args.rn * 32 + known.args.fd =
+                ap (bit_or 0x1e270000) wf.rd_rn-else-is_double.ensures.value
+                ∙ bit_or_aligned 0x1e270000 (known.args.rn * 32 + known.args.fd) 10 omega (omega only (hfd, hrn))
+                ∙ omega in
+              subst (λ d. known.if-is_double.value ≡ cond d (0x9e670000 + known.args.rn * 32 + known.args.fd) (0x1e270000 + known.args.rn * 32 + known.args.fd))
+                (sym wf.if-is_double.is) (wf.value-is ∙ hpack)
+        ]
 

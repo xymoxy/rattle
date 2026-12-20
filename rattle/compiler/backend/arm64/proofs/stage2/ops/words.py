@@ -217,6 +217,27 @@ enc("cset", [("rd", "reg"), ("c", "cond")], "0x9a9f07e0 + invert_code (cond_code
       ∙ ap (λ t. bit_or t known.args.rd) s1
       ∙ s2""")
 
+enc("fmov_from_gpr", [("is_double", "bool"), ("fd", "reg"), ("rn", "reg")],
+    "cond is_double (0x9e670000 + rn * 32 + fd) (0x1e270000 + rn * 32 + fd)",
+    proof="""
+      let (hfd, hrn) = known.requires in
+      elim known.if-is_double.branch [
+        | inl wt ↦
+            let hpack : bit_or 0x9e670000 wt.rd_rn.result ≡ 0x9e670000 + known.args.rn * 32 + known.args.fd =
+              ap (bit_or 0x9e670000) wt.rd_rn.ensures.value
+              ∙ bit_or_aligned 0x9e670000 (known.args.rn * 32 + known.args.fd) 10 omega (omega only (hfd, hrn))
+              ∙ omega in
+            subst (λ d. known.if-is_double.value ≡ cond d (0x9e670000 + known.args.rn * 32 + known.args.fd) (0x1e270000 + known.args.rn * 32 + known.args.fd))
+              (sym wt.if-is_double.is) (wt.value-is ∙ hpack)
+        | inr wf ↦
+            let hpack : bit_or 0x1e270000 wf.rd_rn-else-is_double.result ≡ 0x1e270000 + known.args.rn * 32 + known.args.fd =
+              ap (bit_or 0x1e270000) wf.rd_rn-else-is_double.ensures.value
+              ∙ bit_or_aligned 0x1e270000 (known.args.rn * 32 + known.args.fd) 10 omega (omega only (hfd, hrn))
+              ∙ omega in
+            subst (λ d. known.if-is_double.value ≡ cond d (0x9e670000 + known.args.rn * 32 + known.args.fd) (0x1e270000 + known.args.rn * 32 + known.args.fd))
+              (sym wf.if-is_double.is) (wf.value-is ∙ hpack)
+      ]""")
+
 
 HELPERS = ["cond_code_lt", "mod32_id", "bit_and_window_zero", "bit_or_window_add", "bit_or_op_rd_rn_rm", "pack_mov_wide", "pack_bfm"]
 
@@ -303,7 +324,8 @@ def proofs_text(lib_text):
         "from native.Nat use mod-eq_of_lt, mod-lt, pow-add",
         "from RattleGenerated.Prelude use ThisTarget",
         "from std.Logic use inl, inr",
-        "from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌",
+        "from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌",
+        "from std.Bool use cond",
         "",
         "mod Words ⦃this_target : ThisTarget⦄ where",
         "",

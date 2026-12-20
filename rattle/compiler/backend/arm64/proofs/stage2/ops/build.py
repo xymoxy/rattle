@@ -93,7 +93,7 @@ CONTRACTS = {
     "mask_int": "    requires { rd < 32 × rn < 32 }\n    ensures { specs.EmitsWords b.old b.new (specs.mask_words rd rn ity) }",
     "extend_int": "    requires { rd < 32 × rn < 32 }\n    ensures { specs.EmitsWords b.old b.new (specs.extend_words rd rn ity) }",
     "emit_binary_int": "    requires { specs.handled_binary op ity ≡ true × bufs.PatchesInBounds b.old }\n    ensures { specs.EmitsBinaryInt b.old b.new op ity }",
-    "emit_unary_int": "    requires { specs.handled_unary op ≡ true × specs.small_int ity ≡ true × bufs.PatchesInBounds b.old }\n    ensures { specs.EmitsUnaryInt b.old b.new op ity }",
+    "emit_unary_int": "    requires { specs.handled_unary op ity ≡ true × bufs.PatchesInBounds b.old }\n    ensures { specs.EmitsUnaryInt b.old b.new op ity }",
 }
 
 
@@ -316,7 +316,7 @@ def write_arms(proofs_dir):
     here = Path(__file__).parent
     shapes = here / "shapes" / "emit_binary_int.txt"
     nodes = shape.parse(shapes.read_text(encoding="utf-8"), "emit_binary_int")
-    clauses, arm_texts, problems = arms.binary_arms(nodes)
+    clauses, arm_texts, problems, lemmas = arms.binary_arms(nodes)
     for ctor, why in problems:
         print(f"[ops] arm `{ctor}` of emit_binary_int is left out: {why}")
     lib = here / "specs" / "Lib.antt"
@@ -324,9 +324,6 @@ def write_arms(proofs_dir):
     i = text.index("-- BEGIN GENERATED binary")
     j = text.index("-- END GENERATED binary") + len("-- END GENERATED binary")
     text = text[:i] + arms.spec_section(clauses) + text[j:]
-    i = text.index("-- BEGIN GENERATED imports")
-    j = text.index("-- END GENERATED imports") + len("-- END GENERATED imports")
-    text = text[:i] + arms.import_lines(clauses) + text[j:]
     lib.write_text(text, encoding="utf-8")
     thm_modules = {}
     for f in (here.parent.parent / "src").glob("*.antt"):
@@ -339,4 +336,35 @@ def write_arms(proofs_dir):
     if os.environ.get("OPS_STUB"):
         path.write_text("-- stub\nfrom RattleGenerated.Prelude use ThisTarget\nmod Binary ⦃this_target : ThisTarget⦄ where\n", encoding="utf-8")
     else:
-        path.write_text(arms.proof_text(arm_texts, clauses), encoding="utf-8")
+        path.write_text(arms.proof_text(arm_texts, clauses, lemmas), encoding="utf-8")
+    unary_clauses = write_unary(here, proofs_dir, thm_modules)
+    text = lib.read_text(encoding="utf-8")
+    i = text.index("-- BEGIN GENERATED imports")
+    j = text.index("-- END GENERATED imports") + len("-- END GENERATED imports")
+    text = text[:i] + arms.import_lines({**clauses, **unary_clauses}) + text[j:]
+    lib.write_text(text, encoding="utf-8")
+
+
+def write_unary(here, proofs_dir, thm_modules):
+    import os
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    import arms
+    import shape
+    nodes = shape.parse((here / "shapes" / "emit_unary_int.txt").read_text(encoding="utf-8"), "emit_unary_int")
+    clauses, arm_texts, problems, lemmas = arms.unary_arms(nodes)
+    for ctor, why in problems:
+        print(f"[ops] arm `{ctor}` of emit_unary_int is left out: {why}")
+    lib = here / "specs" / "Lib.antt"
+    text = lib.read_text(encoding="utf-8")
+    i = text.index("-- BEGIN GENERATED unary")
+    j = text.index("-- END GENERATED unary") + len("-- END GENERATED unary")
+    text = text[:i] + arms.unary_spec_section(clauses) + text[j:]
+    lib.write_text(text, encoding="utf-8")
+    (here / "specs" / "Bridge.antt").write_text(arms.unary_bridge_text(thm_modules), encoding="utf-8")
+    path = Path(proofs_dir) / "Unary.antt"
+    if os.environ.get("OPS_STUB_UNARY"):
+        path.write_text("-- stub\nfrom RattleGenerated.Prelude use ThisTarget\nmod Unary ⦃this_target : ThisTarget⦄ where\n", encoding="utf-8")
+    else:
+        path.write_text(arms.unary_proof_text(arm_texts, clauses, lemmas), encoding="utf-8")
+    return clauses

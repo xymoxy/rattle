@@ -8,6 +8,8 @@ from Arm64Ops.Arithmetic use add_strict_i16, add_strict_i32, add_strict_i64, add
 from Arm64Ops.Choose use max_strict_i16, max_strict_i32, max_strict_i64, max_strict_i8, max_strict_u16, max_strict_u32, max_strict_u64, max_strict_u8, min_strict_i16, min_strict_i32, min_strict_i64, min_strict_i8, min_strict_u16, min_strict_u32, min_strict_u64, min_strict_u8
 from Arm64Ops.Comparison use eq_i16, eq_i32, eq_i64, eq_i8, eq_u16, eq_u32, eq_u64, eq_u8, ge_i16, ge_i32, ge_i64, ge_i8, ge_u16, ge_u32, ge_u64, ge_u8, gt_i16, gt_i32, gt_i64, gt_i8, gt_u16, gt_u32, gt_u64, gt_u8, le_i16, le_i32, le_i64, le_i8, le_u16, le_u32, le_u64, le_u8, lt_i16, lt_i32, lt_i64, lt_i8, lt_u16, lt_u32, lt_u64, lt_u8, ne_i16, ne_i32, ne_i64, ne_i8, ne_u16, ne_u32, ne_u64, ne_u8, three_way_i16, three_way_i32, three_way_i64, three_way_i8, three_way_u16, three_way_u32, three_way_u64, three_way_u8
 from Arm64Ops.Logic use bit_and_i16, bit_and_i32, bit_and_i64, bit_and_i8, bit_and_u16, bit_and_u32, bit_and_u64, bit_and_u8, bit_nand_i16, bit_nand_i32, bit_nand_i64, bit_nand_i8, bit_nand_u16, bit_nand_u32, bit_nand_u64, bit_nand_u8, bit_or_i16, bit_or_i32, bit_or_i64, bit_or_i8, bit_or_u16, bit_or_u32, bit_or_u64, bit_or_u8, bit_xor_i16, bit_xor_i32, bit_xor_i64, bit_xor_i8, bit_xor_u16, bit_xor_u32, bit_xor_u64, bit_xor_u8
+from Arm64Ops.Rotation use rotate_left_i16, rotate_left_i32, rotate_left_i64, rotate_left_i8, rotate_left_u16, rotate_left_u32, rotate_left_u64, rotate_left_u8, rotate_right_i16, rotate_right_i32, rotate_right_i64, rotate_right_i8, rotate_right_u16, rotate_right_u32, rotate_right_u64, rotate_right_u8
+from Arm64Ops.Saturation use add_saturating_i16, add_saturating_i32, add_saturating_i64, add_saturating_i8, add_saturating_u16, add_saturating_u32, add_saturating_u64, add_saturating_u8, mul_saturating_i16, mul_saturating_i32, mul_saturating_i64, mul_saturating_i8, mul_saturating_u16, mul_saturating_u32, mul_saturating_u64, mul_saturating_u8, sub_saturating_i16, sub_saturating_i32, sub_saturating_i64, sub_saturating_i8, sub_saturating_u16, sub_saturating_u32, sub_saturating_u64, sub_saturating_u8
 from Arm64Ops.Shifts use shl_strict_i16, shl_strict_i32, shl_strict_i64, shl_strict_i8, shl_strict_u16, shl_strict_u32, shl_strict_u64, shl_strict_u8, shl_wrapping_i16, shl_wrapping_i32, shl_wrapping_i64, shl_wrapping_i8, shl_wrapping_u16, shl_wrapping_u32, shl_wrapping_u64, shl_wrapping_u8, shr_strict_i16, shr_strict_i32, shr_strict_i64, shr_strict_i8, shr_strict_u16, shr_strict_u32, shr_strict_u64, shr_strict_u8, shr_wrapping_i16, shr_wrapping_i32, shr_wrapping_i64, shr_wrapping_i8, shr_wrapping_u16, shr_wrapping_u32, shr_wrapping_u64, shr_wrapping_u8
 from Rattle.arm64_ops.specs use BinaryIntCorrect, binary_int_words, handled_binary
 from Rattle.arm64_ops.specs.Meaning use int_ty_of
@@ -37,7 +39,16 @@ binary_int_correct (BinaryOp.Add Mode.Wrapping) IntTy.I32 _ = add_wrapping_i32
 binary_int_correct (BinaryOp.Add Mode.Wrapping) IntTy.I64 _ = add_wrapping_i64
 binary_int_correct (BinaryOp.Add Mode.Wrapping) IntTy.U128 h = absurd (false≢true h)
 binary_int_correct (BinaryOp.Add Mode.Wrapping) IntTy.I128 h = absurd (false≢true h)
-binary_int_correct (BinaryOp.Add Mode.Saturating) _ h = absurd (false≢true h)
+binary_int_correct (BinaryOp.Add Mode.Saturating) IntTy.U8 _ = add_saturating_u8
+binary_int_correct (BinaryOp.Add Mode.Saturating) IntTy.U16 _ = add_saturating_u16
+binary_int_correct (BinaryOp.Add Mode.Saturating) IntTy.U32 _ = add_saturating_u32
+binary_int_correct (BinaryOp.Add Mode.Saturating) IntTy.U64 _ = add_saturating_u64
+binary_int_correct (BinaryOp.Add Mode.Saturating) IntTy.I8 _ = add_saturating_i8
+binary_int_correct (BinaryOp.Add Mode.Saturating) IntTy.I16 _ = add_saturating_i16
+binary_int_correct (BinaryOp.Add Mode.Saturating) IntTy.I32 _ = add_saturating_i32
+binary_int_correct (BinaryOp.Add Mode.Saturating) IntTy.I64 h = absurd (false≢true h)
+binary_int_correct (BinaryOp.Add Mode.Saturating) IntTy.U128 h = absurd (false≢true h)
+binary_int_correct (BinaryOp.Add Mode.Saturating) IntTy.I128 h = absurd (false≢true h)
 binary_int_correct (BinaryOp.Add Mode.AnyNan) _ h = absurd (false≢true h)
 binary_int_correct (BinaryOp.Sub Mode.Strict) IntTy.U8 _ = sub_strict_u8
 binary_int_correct (BinaryOp.Sub Mode.Strict) IntTy.U16 _ = sub_strict_u16
@@ -59,7 +70,16 @@ binary_int_correct (BinaryOp.Sub Mode.Wrapping) IntTy.I32 _ = sub_wrapping_i32
 binary_int_correct (BinaryOp.Sub Mode.Wrapping) IntTy.I64 _ = sub_wrapping_i64
 binary_int_correct (BinaryOp.Sub Mode.Wrapping) IntTy.U128 h = absurd (false≢true h)
 binary_int_correct (BinaryOp.Sub Mode.Wrapping) IntTy.I128 h = absurd (false≢true h)
-binary_int_correct (BinaryOp.Sub Mode.Saturating) _ h = absurd (false≢true h)
+binary_int_correct (BinaryOp.Sub Mode.Saturating) IntTy.U8 _ = sub_saturating_u8
+binary_int_correct (BinaryOp.Sub Mode.Saturating) IntTy.U16 _ = sub_saturating_u16
+binary_int_correct (BinaryOp.Sub Mode.Saturating) IntTy.U32 _ = sub_saturating_u32
+binary_int_correct (BinaryOp.Sub Mode.Saturating) IntTy.U64 _ = sub_saturating_u64
+binary_int_correct (BinaryOp.Sub Mode.Saturating) IntTy.I8 _ = sub_saturating_i8
+binary_int_correct (BinaryOp.Sub Mode.Saturating) IntTy.I16 _ = sub_saturating_i16
+binary_int_correct (BinaryOp.Sub Mode.Saturating) IntTy.I32 _ = sub_saturating_i32
+binary_int_correct (BinaryOp.Sub Mode.Saturating) IntTy.I64 h = absurd (false≢true h)
+binary_int_correct (BinaryOp.Sub Mode.Saturating) IntTy.U128 h = absurd (false≢true h)
+binary_int_correct (BinaryOp.Sub Mode.Saturating) IntTy.I128 h = absurd (false≢true h)
 binary_int_correct (BinaryOp.Sub Mode.AnyNan) _ h = absurd (false≢true h)
 binary_int_correct (BinaryOp.Mul Mode.Strict) IntTy.U8 _ = mul_strict_u8
 binary_int_correct (BinaryOp.Mul Mode.Strict) IntTy.U16 _ = mul_strict_u16
@@ -81,7 +101,16 @@ binary_int_correct (BinaryOp.Mul Mode.Wrapping) IntTy.I32 _ = mul_wrapping_i32
 binary_int_correct (BinaryOp.Mul Mode.Wrapping) IntTy.I64 _ = mul_wrapping_i64
 binary_int_correct (BinaryOp.Mul Mode.Wrapping) IntTy.U128 h = absurd (false≢true h)
 binary_int_correct (BinaryOp.Mul Mode.Wrapping) IntTy.I128 h = absurd (false≢true h)
-binary_int_correct (BinaryOp.Mul Mode.Saturating) _ h = absurd (false≢true h)
+binary_int_correct (BinaryOp.Mul Mode.Saturating) IntTy.U8 _ = mul_saturating_u8
+binary_int_correct (BinaryOp.Mul Mode.Saturating) IntTy.U16 _ = mul_saturating_u16
+binary_int_correct (BinaryOp.Mul Mode.Saturating) IntTy.U32 _ = mul_saturating_u32
+binary_int_correct (BinaryOp.Mul Mode.Saturating) IntTy.U64 _ = mul_saturating_u64
+binary_int_correct (BinaryOp.Mul Mode.Saturating) IntTy.I8 _ = mul_saturating_i8
+binary_int_correct (BinaryOp.Mul Mode.Saturating) IntTy.I16 _ = mul_saturating_i16
+binary_int_correct (BinaryOp.Mul Mode.Saturating) IntTy.I32 _ = mul_saturating_i32
+binary_int_correct (BinaryOp.Mul Mode.Saturating) IntTy.I64 h = absurd (false≢true h)
+binary_int_correct (BinaryOp.Mul Mode.Saturating) IntTy.U128 h = absurd (false≢true h)
+binary_int_correct (BinaryOp.Mul Mode.Saturating) IntTy.I128 h = absurd (false≢true h)
 binary_int_correct (BinaryOp.Mul Mode.AnyNan) _ h = absurd (false≢true h)
 binary_int_correct (BinaryOp.Div _) _ h = absurd (false≢true h)
 binary_int_correct (BinaryOp.Rem _) _ h = absurd (false≢true h)
@@ -198,8 +227,26 @@ binary_int_correct BinaryOp.BitNand IntTy.I32 _ = bit_nand_i32
 binary_int_correct BinaryOp.BitNand IntTy.I64 _ = bit_nand_i64
 binary_int_correct BinaryOp.BitNand IntTy.U128 h = absurd (false≢true h)
 binary_int_correct BinaryOp.BitNand IntTy.I128 h = absurd (false≢true h)
-binary_int_correct BinaryOp.RotateLeft _ h = absurd (false≢true h)
-binary_int_correct BinaryOp.RotateRight _ h = absurd (false≢true h)
+binary_int_correct BinaryOp.RotateLeft IntTy.U8 h = absurd (false≢true h)
+binary_int_correct BinaryOp.RotateLeft IntTy.U16 h = absurd (false≢true h)
+binary_int_correct BinaryOp.RotateLeft IntTy.U32 _ = rotate_left_u32 (int_ty_of IntTy.U32)
+binary_int_correct BinaryOp.RotateLeft IntTy.U64 _ = rotate_left_u64 (int_ty_of IntTy.U64)
+binary_int_correct BinaryOp.RotateLeft IntTy.I8 h = absurd (false≢true h)
+binary_int_correct BinaryOp.RotateLeft IntTy.I16 h = absurd (false≢true h)
+binary_int_correct BinaryOp.RotateLeft IntTy.I32 _ = rotate_left_i32 (int_ty_of IntTy.I32)
+binary_int_correct BinaryOp.RotateLeft IntTy.I64 _ = rotate_left_i64 (int_ty_of IntTy.I64)
+binary_int_correct BinaryOp.RotateLeft IntTy.U128 h = absurd (false≢true h)
+binary_int_correct BinaryOp.RotateLeft IntTy.I128 h = absurd (false≢true h)
+binary_int_correct BinaryOp.RotateRight IntTy.U8 h = absurd (false≢true h)
+binary_int_correct BinaryOp.RotateRight IntTy.U16 h = absurd (false≢true h)
+binary_int_correct BinaryOp.RotateRight IntTy.U32 _ = rotate_right_u32 (int_ty_of IntTy.U32)
+binary_int_correct BinaryOp.RotateRight IntTy.U64 _ = rotate_right_u64 (int_ty_of IntTy.U64)
+binary_int_correct BinaryOp.RotateRight IntTy.I8 h = absurd (false≢true h)
+binary_int_correct BinaryOp.RotateRight IntTy.I16 h = absurd (false≢true h)
+binary_int_correct BinaryOp.RotateRight IntTy.I32 _ = rotate_right_i32 (int_ty_of IntTy.I32)
+binary_int_correct BinaryOp.RotateRight IntTy.I64 _ = rotate_right_i64 (int_ty_of IntTy.I64)
+binary_int_correct BinaryOp.RotateRight IntTy.U128 h = absurd (false≢true h)
+binary_int_correct BinaryOp.RotateRight IntTy.I128 h = absurd (false≢true h)
 binary_int_correct BinaryOp.BitDeposit _ h = absurd (false≢true h)
 binary_int_correct BinaryOp.BitExtract _ h = absurd (false≢true h)
 binary_int_correct BinaryOp.CarrylessMul _ h = absurd (false≢true h)

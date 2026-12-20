@@ -1,0 +1,436 @@
+error: `emit_unary_int` has goals that its tactic doesn't prove
+   --> /private/tmp/claude-501/s/618131545352/scratchpad/cache-ops/gen/ops.rt:572:1
+    |
+572 | fn emit_unary_int(b: &mut CodeBuf, op: UnaryOp, ity: IntTy)
+    | ^
+      this-call : ThisCall
+      args : { b : MutValue CodeBuf-Value; op : UnaryOp-Value; ity : IntTy-Value; }
+      requires : ⟦specs.handled_unary op ≡ true × specs.small_int ity ≡ true × bufs.PatchesInBounds b.old⟧ where b = args.b, op = args.op, ity = args.ity
+      target : Target
+      target-width : address_space target ≡ 2 ^ usize_bits
+      wide_words : { pointer_size : target.pointer_size ≡ bits64; address_space : address_space target ≡ 2 ^ 64; }
+      ranges : { b-words-facts : vec-Vec-facts ℕ alloc-Global-Value target (λ item. item < (2 ^ 32)) (λ item. NoFact) args.b.old.words; b-fixups-facts : vec-Vec-facts Fixup-Value alloc-Global-Value target (λ item. BothFacts (item.word_idx < (address_space target)) (BothFacts (item.target.kind < (2 ^ 8)) (BothFacts (item.target.id < (2 ^ 64)) (item.target.extra < (2 ^ 64))))) (λ item. NoFact) args.b.old.fixups; b-frame : args.b.old.frame < (2 ^ 64); }
+      int_bits-bits : { result : ℕ; ensures : { value : ⟦result ≡ width (meaning.int_ty_of ity)⟧ where ity = args.ity, result = int_bits-bits.result; }; range : int_bits-bits.result < (2 ^ 32); }
+      in-Neg : { is : args.op ≡ UnaryOp-make-Neg; }
+      neg_reg : { result : ℕ; ensures : ⟦word : result ≡ words.w_neg_reg rd rm⟧ where rd = 0, rm = 0, result = neg_reg.result; range : neg_reg.result < (2 ^ 32); }
+      borrow-emit : { new : CodeBuf-Value; }
+      emit : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = args.b.old; new = borrow-emit.new; }, insn = neg_reg.result; }; }
+      ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+      -- no longer known: in-Neg, neg_reg, borrow-emit, emit, ranges-returned-b
+      in-Not : { is : args.op ≡ UnaryOp-make-Not; }
+      mvn_reg : { result : ℕ; ensures : ⟦word : result ≡ words.w_mvn_reg rd rm⟧ where rd = 0, rm = 0, result = mvn_reg.result; range : mvn_reg.result < (2 ^ 32); }
+      borrow-emit-in-Not : { new : CodeBuf-Value; }
+      emit-in-Not : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = args.b.old; new = borrow-emit-in-Not.new; }, insn = mvn_reg.result; }; }
+      ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+      -- no longer known: in-Not, mvn_reg, borrow-emit-in-Not, emit-in-Not, ranges-returned-b
+      in-Abs : { field-0 : Mode-Value; is : args.op ≡ UnaryOp-make-Abs in-Abs.field-0; }
+      is_signed : { result : Bool; ensures : { value : ⟦result ≡ is_signed (int_ty_of self)⟧ where self = args.ity, result = is_signed.result; }; }
+      if-is_signed : { is : is_signed.result ≡ true; }
+      borrow-extend_int : { new : CodeBuf-Value; }
+      extend_int : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.extend_words rd rn ity)⟧ where b = { old = args.b.old; new = borrow-extend_int.new; }, rd = 0, rn = 0, ity = args.ity; }; }
+      ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+      borrow-new_label : { new : CodeBuf-Value; }
+      new_label-pos_l : { result : ℕ; ensures : { value : ⟦result ≡ length self.old.labels × self.new.labels ≡ self.old.labels ++ [ none ] × self.new.words ≡ self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-extend_int.new; new = borrow-new_label.new; }, result = new_label-pos_l.result; }; range : new_label-pos_l.result < (address_space target); }
+      ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
+      cmp_imm : { result : ℕ; ensures : ⟦value : specs.DecodesSubsImm 31 rn imm result; word : result ≡ words.w_cmp_imm rn imm⟧ where rn = 0, imm = 0, result = cmp_imm.result; range : cmp_imm.result < (2 ^ 32); }
+      borrow-emit-then-is_signed : { new : CodeBuf-Value; }
+      emit-then-is_signed : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-new_label.new; new = borrow-emit-then-is_signed.new; }, insn = cmp_imm.result; }; }
+      ranges-returned-b-3 : { b-words-facts; b-fixups-facts; b-frame; }
+      borrow-b_cond : { new : CodeBuf-Value; }
+      b_cond : { result : ⊤; ensures : { value : ⟦specs.EmittedBranch self.old self.new label (types.BranchKind.Cond cond)⟧ where self = { old = borrow-emit-then-is_signed.new; new = borrow-b_cond.new; }, cond = Cond-make-Ge, label = new_label-pos_l.result; }; }
+      ranges-returned-b-4 : { b-words-facts; b-fixups-facts; b-frame; }
+      matches!match-mode : { value : Bool; branch :
+      | inl way
+        matches!in-Saturating : { is : in-Abs.field-0 ≡ Mode-make-Saturating; }
+        value-is : matches!match-mode.value ≡ true
+      | inr way
+        matches!in_default : { is : { is : in-Abs.field-0 ≡ Mode-make-Strict; } ⊎ ({ is : in-Abs.field-0 ≡ Mode-make-Wrapping; } ⊎ { is : in-Abs.field-0 ≡ Mode-make-AnyNan; }); }
+        value-is : matches!match-mode.value ≡ false
+      }
+      if-matches : { is : matches!match-mode.value ≡ true; }
+      signed_min : { result : ℕ; ensures : { value : ⟦result ≡ specs.signed_min_spec ity⟧ where ity = args.ity, result = signed_min.result; }; range : signed_min.result < (2 ^ 64); }
+      borrow-load_imm : { new : CodeBuf-Value; }
+      load_imm : { result : ⊤; ensures : ⟦value : specs.EmitsLoadImm self.old self.new rd val; words : self.new.words ≡ self.old.words ++ specs.imm_words rd val⟧ where self = { old = borrow-b_cond.new; new = borrow-load_imm.new; }, rd = 9, val = signed_min.result; }
+      ranges-returned-b-5 : { b-words-facts; b-fixups-facts; b-frame; }
+      borrow-new_label-then-matches : { new : CodeBuf-Value; }
+      new_label-not_min : { result : ℕ; ensures : { value : ⟦result ≡ length self.old.labels × self.new.labels ≡ self.old.labels ++ [ none ] × self.new.words ≡ self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-load_imm.new; new = borrow-new_label-then-matches.new; }, result = new_label-not_min.result; }; range : new_label-not_min.result < (address_space target); }
+      ranges-returned-b-6 : { b-words-facts; b-fixups-facts; b-frame; }
+      cmp_reg : { result : ℕ; ensures : ⟦value : specs.DecodesSubsReg 31 rn rm result; word : result ≡ words.w_cmp_reg rn rm⟧ where rn = 0, rm = 9, result = cmp_reg.result; range : cmp_reg.result < (2 ^ 32); }
+      borrow-emit-then-matches : { new : CodeBuf-Value; }
+      emit-then-matches : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-new_label-then-matches.new; new = borrow-emit-then-matches.new; }, insn = cmp_reg.result; }; }
+      ranges-returned-b-7 : { b-words-facts; b-fixups-facts; b-frame; }
+      borrow-b_cond-then-matches : { new : CodeBuf-Value; }
+      b_cond-then-matches : { result : ⊤; ensures : { value : ⟦specs.EmittedBranch self.old self.new label (types.BranchKind.Cond cond)⟧ where self = { old = borrow-emit-then-matches.new; new = borrow-b_cond-then-matches.new; }, cond = Cond-make-Ne, label = new_label-not_min.result; }; }
+      ranges-returned-b-8 : { b-words-facts; b-fixups-facts; b-frame; }
+      signed_max : { result : ℕ; ensures : { value : ⟦result ≡ specs.signed_max_spec ity⟧ where ity = args.ity, result = signed_max.result; }; range : signed_max.result < (2 ^ 64); }
+      borrow-load_imm-then-matches : { new : CodeBuf-Value; }
+      -- no longer known: if-matches, signed_min, borrow-load_imm, load_imm, ranges-returned-b-5, borrow-new_label-then-matches, new_label-not_min, ranges-returned-b-6, cmp_reg, borrow-emit-then-matches, emit-then-matches, ranges-returned-b-7, borrow-b_cond-then-matches, b_cond-then-matches, ranges-returned-b-8, signed_max, borrow-load_imm-then-matches
+      if-matches : { b : CodeBuf-Value; branch :
+      | inl way
+        if-matches : { is : matches!match-mode.value ≡ true; }
+        signed_min : { result : ℕ; ensures : { value : ⟦result ≡ specs.signed_min_spec ity⟧ where ity = args.ity, result = signed_min.result; }; range : signed_min.result < (2 ^ 64); }
+        borrow-load_imm : { new : CodeBuf-Value; }
+        load_imm : { result : ⊤; ensures : ⟦value : specs.EmitsLoadImm self.old self.new rd val; words : self.new.words ≡ self.old.words ++ specs.imm_words rd val⟧ where self = { old = borrow-b_cond.new; new = borrow-load_imm.new; }, rd = 9, val = signed_min.result; }
+        ranges-returned-b-5 : { b-words-facts; b-fixups-facts; b-frame; }
+        borrow-new_label-then-matches : { new : CodeBuf-Value; }
+        new_label-not_min : { result : ℕ; ensures : { value : ⟦result ≡ length self.old.labels × self.new.labels ≡ self.old.labels ++ [ none ] × self.new.words ≡ self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-load_imm.new; new = borrow-new_label-then-matches.new; }, result = new_label-not_min.result; }; range : new_label-not_min.result < (address_space target); }
+        ranges-returned-b-6 : { b-words-facts; b-fixups-facts; b-frame; }
+        cmp_reg : { result : ℕ; ensures : ⟦value : specs.DecodesSubsReg 31 rn rm result; word : result ≡ words.w_cmp_reg rn rm⟧ where rn = 0, rm = 9, result = cmp_reg.result; range : cmp_reg.result < (2 ^ 32); }
+        borrow-emit-then-matches : { new : CodeBuf-Value; }
+        emit-then-matches : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-new_label-then-matches.new; new = borrow-emit-then-matches.new; }, insn = cmp_reg.result; }; }
+        ranges-returned-b-7 : { b-words-facts; b-fixups-facts; b-frame; }
+        borrow-b_cond-then-matches : { new : CodeBuf-Value; }
+        b_cond-then-matches : { result : ⊤; ensures : { value : ⟦specs.EmittedBranch self.old self.new label (types.BranchKind.Cond cond)⟧ where self = { old = borrow-emit-then-matches.new; new = borrow-b_cond-then-matches.new; }, cond = Cond-make-Ne, label = new_label-not_min.result; }; }
+        ranges-returned-b-8 : { b-words-facts; b-fixups-facts; b-frame; }
+        signed_max : { result : ℕ; ensures : { value : ⟦result ≡ specs.signed_max_spec ity⟧ where ity = args.ity, result = signed_max.result; }; range : signed_max.result < (2 ^ 64); }
+        borrow-load_imm-then-matches : { new : CodeBuf-Value; }
+        load_imm-then-matches : { result : ⊤; ensures : ⟦value : specs.EmitsLoadImm self.old self.new rd val; words : self.new.words ≡ self.old.words ++ specs.imm_words rd val⟧ where self = { old = borrow-b_cond-then-matches.new; new = borrow-load_imm-then-matches.new; }, rd = 0, val = signed_max.result; }
+        ranges-returned-b-9 : { b-words-facts; b-fixups-facts; b-frame; }
+        borrow-b : { new : CodeBuf-Value; }
+        b : { result : ⊤; ensures : { value : ⟦specs.EmittedBranch self.old self.new label types.BranchKind.B⟧ where self = { old = borrow-load_imm-then-matches.new; new = borrow-b.new; }, label = new_label-pos_l.result; }; }
+        ranges-returned-b-10 : { b-words-facts; b-fixups-facts; b-frame; }
+        borrow-bind : { new : CodeBuf-Value; }
+        bind : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words × self.new.after_label ≡ length self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches × specs.LabelBound self.old.labels label (length self.old.words) self.new.labels⟧ where self = { old = borrow-b.new; new = borrow-bind.new; }, label = new_label-not_min.result; }; }
+        ranges-returned-b-11 : { b-words-facts; b-fixups-facts; b-frame; }
+        b-is : if-matches.b ≡ borrow-bind.new
+      | inr way
+        if-matches : { is : matches!match-mode.value ≡ false; }
+        b-is : if-matches.b ≡ borrow-b_cond.new
+      }
+      ranges-if-matches : { b-words-facts; b-fixups-facts; b-frame; }
+      neg_reg-then-is_signed : { result : ℕ; ensures : ⟦word : result ≡ words.w_neg_reg rd rm⟧ where rd = 0, rm = 0, result = neg_reg-then-is_signed.result; range : neg_reg-then-is_signed.result < (2 ^ 32); }
+      borrow-emit-then-is_signed-2 : { new : CodeBuf-Value; }
+      emit-then-is_signed-2 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = if-matches.b; new = borrow-emit-then-is_signed-2.new; }, insn = neg_reg-then-is_signed.result; }; }
+      ranges-returned-b-5 : { b-words-facts; b-fixups-facts; b-frame; }
+      borrow-bind-then-is_signed : { new : CodeBuf-Value; }
+      bind-then-is_signed : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words × self.new.after_label ≡ length self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches × specs.LabelBound self.old.labels label (length self.old.words) self.new.labels⟧ where self = { old = borrow-emit-then-is_signed-2.new; new = borrow-bind-then-is_signed.new; }, label = new_label-pos_l.result; }; }
+      ranges-returned-b-6 : { b-words-facts; b-fixups-facts; b-frame; }
+      -- no longer known: if-is_signed, borrow-extend_int, extend_int, ranges-returned-b, borrow-new_label, new_label-pos_l, ranges-returned-b-2, cmp_imm, borrow-emit-then-is_signed, emit-then-is_signed, ranges-returned-b-3, borrow-b_cond, b_cond, ranges-returned-b-4, matches!match-mode, if-matches, ranges-if-matches, neg_reg-then-is_signed, borrow-emit-then-is_signed-2, emit-then-is_signed-2, ranges-returned-b-5, borrow-bind-then-is_signed, bind-then-is_signed, ranges-returned-b-6
+      if-is_signed : { is : is_signed.result ≡ false; }
+      -- no longer known: in-Abs, is_signed, if-is_signed
+      in-LeadingZeros : { is : args.op ≡ UnaryOp-make-LeadingZeros; }
+      borrow-mask_int-in-LeadingZeros : { new : CodeBuf-Value; }
+      mask_int-in-LeadingZeros : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.mask_words rd rn ity)⟧ where b = { old = args.b.old; new = borrow-mask_int-in-LeadingZeros.new; }, rd = 0, rn = 0, ity = args.ity; }; }
+      ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+      if-bits-lt64 : { is : int_bits-bits.result < 64; }
+      wrapping_sub : { result : ℕ; ensures : ⟦value : $at usize_bits λ bits. result ≡ (self + 2 ^ bits - other) % 2 ^ bits; low_bits : (result + other) % 2 ^ $least ≡ self % 2 ^ $least; exact : other ≤ self → result ≡ self - other; wraps : self < other → self < result⟧ where self = 64, other = int_bits-bits.result, result = wrapping_sub.result; range : wrapping_sub.result < (2 ^ 32); }
+      lsl_imm : { result : ℕ; ensures : ⟦word : result ≡ words.w_lsl_imm rd rn k⟧ where rd = 0, rn = 0, k = wrapping_sub.result, result = lsl_imm.result; range : lsl_imm.result < (2 ^ 32); }
+      borrow-emit-then-bits-lt64 : { new : CodeBuf-Value; }
+      emit-then-bits-lt64 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-mask_int-in-LeadingZeros.new; new = borrow-emit-then-bits-lt64.new; }, insn = lsl_imm.result; }; }
+      ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
+      clz : { result : ℕ; ensures : ⟦word : result ≡ words.w_clz rd rn⟧ where rd = 0, rn = 0, result = clz.result; range : clz.result < (2 ^ 32); }
+      borrow-emit-then-bits-lt64-2 : { new : CodeBuf-Value; }
+      emit-then-bits-lt64-2 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-then-bits-lt64.new; new = borrow-emit-then-bits-lt64-2.new; }, insn = clz.result; }; }
+      ranges-returned-b-3 : { b-words-facts; b-fixups-facts; b-frame; }
+      cmp_imm-then-bits-lt64 : { result : ℕ; ensures : ⟦value : specs.DecodesSubsImm 31 rn imm result; word : result ≡ words.w_cmp_imm rn imm⟧ where rn = 0, imm = int_bits-bits.result, result = cmp_imm-then-bits-lt64.result; range : cmp_imm-then-bits-lt64.result < (2 ^ 32); }
+      borrow-emit-then-bits-lt64-3 : { new : CodeBuf-Value; }
+      emit-then-bits-lt64-3 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-then-bits-lt64-2.new; new = borrow-emit-then-bits-lt64-3.new; }, insn = cmp_imm-then-bits-lt64.result; }; }
+      ranges-returned-b-4 : { b-words-facts; b-fixups-facts; b-frame; }
+      borrow-new_label-then-bits-lt64 : { new : CodeBuf-Value; }
+      new_label-ok : { result : ℕ; ensures : { value : ⟦result ≡ length self.old.labels × self.new.labels ≡ self.old.labels ++ [ none ] × self.new.words ≡ self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-then-bits-lt64-3.new; new = borrow-new_label-then-bits-lt64.new; }, result = new_label-ok.result; }; range : new_label-ok.result < (address_space target); }
+      ranges-returned-b-5 : { b-words-facts; b-fixups-facts; b-frame; }
+      borrow-b_cond-then-bits-lt64 : { new : CodeBuf-Value; }
+      b_cond-then-bits-lt64 : { result : ⊤; ensures : { value : ⟦specs.EmittedBranch self.old self.new label (types.BranchKind.Cond cond)⟧ where self = { old = borrow-new_label-then-bits-lt64.new; new = borrow-b_cond-then-bits-lt64.new; }, cond = Cond-make-Ls, label = new_label-ok.result; }; }
+      ranges-returned-b-6 : { b-words-facts; b-fixups-facts; b-frame; }
+      -- no longer known: if-bits-lt64, wrapping_sub, lsl_imm, borrow-emit-then-bits-lt64, emit-then-bits-lt64, ranges-returned-b-2, clz, borrow-emit-then-bits-lt64-2, emit-then-bits-lt64-2, ranges-returned-b-3, cmp_imm-then-bits-lt64, borrow-emit-then-bits-lt64-3, emit-then-bits-lt64-3, ranges-returned-b-4, borrow-new_label-then-bits-lt64, new_label-ok, ranges-returned-b-5, borrow-b_cond-then-bits-lt64, b_cond-then-bits-lt64, ranges-returned-b-6
+      if-bits-lt64 : { is : 64 ≤ int_bits-bits.result; }
+      -- no longer known: in-LeadingZeros, borrow-mask_int-in-LeadingZeros, mask_int-in-LeadingZeros, ranges-returned-b, if-bits-lt64
+      in-TrailingZeros : { is : args.op ≡ UnaryOp-make-TrailingZeros; }
+      borrow-mask_int-in-TrailingZeros : { new : CodeBuf-Value; }
+      mask_int-in-TrailingZeros : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.mask_words rd rn ity)⟧ where b = { old = args.b.old; new = borrow-mask_int-in-TrailingZeros.new; }, rd = 0, rn = 0, ity = args.ity; }; }
+      ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+      if-bits-lt64-in-TrailingZeros : { is : int_bits-bits.result < 64; }
+      wrapping_shl : { result : ℕ; ensures : { value : ⟦$at usize_bits λ bits. result ≡ (self * 2 ^ (amount % bits)) % 2 ^ bits⟧ where self = 1, amount = int_bits-bits.result, result = wrapping_shl.result; }; range : wrapping_shl.result < (2 ^ 64); }
+      borrow-load_imm-then-bits-lt64 : { new : CodeBuf-Value; }
+      load_imm-then-bits-lt64 : { result : ⊤; ensures : ⟦value : specs.EmitsLoadImm self.old self.new rd val; words : self.new.words ≡ self.old.words ++ specs.imm_words rd val⟧ where self = { old = borrow-mask_int-in-TrailingZeros.new; new = borrow-load_imm-then-bits-lt64.new; }, rd = 9, val = wrapping_shl.result; }
+      ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
+      -- no longer known: if-bits-lt64-in-TrailingZeros, wrapping_shl, borrow-load_imm-then-bits-lt64, load_imm-then-bits-lt64, ranges-returned-b-2
+      if-bits-lt64-in-TrailingZeros : { b : CodeBuf-Value; branch :
+      | inl way
+        if-bits-lt64-in-TrailingZeros : { is : int_bits-bits.result < 64; }
+        wrapping_shl : { result : ℕ; ensures : { value : ⟦$at usize_bits λ bits. result ≡ (self * 2 ^ (amount % bits)) % 2 ^ bits⟧ where self = 1, amount = int_bits-bits.result, result = wrapping_shl.result; }; range : wrapping_shl.result < (2 ^ 64); }
+        borrow-load_imm-then-bits-lt64 : { new : CodeBuf-Value; }
+        load_imm-then-bits-lt64 : { result : ⊤; ensures : ⟦value : specs.EmitsLoadImm self.old self.new rd val; words : self.new.words ≡ self.old.words ++ specs.imm_words rd val⟧ where self = { old = borrow-mask_int-in-TrailingZeros.new; new = borrow-load_imm-then-bits-lt64.new; }, rd = 9, val = wrapping_shl.result; }
+        ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
+        orr_reg : { result : ℕ; ensures : ⟦word : result ≡ words.w_orr_reg rd rn rm⟧ where rd = 0, rn = 0, rm = 9, result = orr_reg.result; range : orr_reg.result < (2 ^ 32); }
+        borrow-emit-then-bits-lt64-5 : { new : CodeBuf-Value; }
+        emit-then-bits-lt64-5 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-load_imm-then-bits-lt64.new; new = borrow-emit-then-bits-lt64-5.new; }, insn = orr_reg.result; }; }
+        ranges-returned-b-3 : { b-words-facts; b-fixups-facts; b-frame; }
+        b-is : if-bits-lt64-in-TrailingZeros.b ≡ borrow-emit-then-bits-lt64-5.new
+      | inr way
+        if-bits-lt64-in-TrailingZeros : { is : 64 ≤ int_bits-bits.result; }
+        b-is : if-bits-lt64-in-TrailingZeros.b ≡ borrow-mask_int-in-TrailingZeros.new
+      }
+      ranges-if-bits-lt64-in-TrailingZeros : { b-words-facts; b-fixups-facts; b-frame; }
+      rbit : { result : ℕ; ensures : ⟦word : result ≡ words.w_rbit rd rn⟧ where rd = 0, rn = 0, result = rbit.result; range : rbit.result < (2 ^ 32); }
+      borrow-emit-in-TrailingZeros : { new : CodeBuf-Value; }
+      emit-in-TrailingZeros : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = if-bits-lt64-in-TrailingZeros.b; new = borrow-emit-in-TrailingZeros.new; }, insn = rbit.result; }; }
+      ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
+      -- no longer known: in-TrailingZeros, borrow-mask_int-in-TrailingZeros, mask_int-in-TrailingZeros, ranges-returned-b, if-bits-lt64-in-TrailingZeros, ranges-if-bits-lt64-in-TrailingZeros, rbit, borrow-emit-in-TrailingZeros, emit-in-TrailingZeros, ranges-returned-b-2
+      in-CountOnes : { is : args.op ≡ UnaryOp-make-CountOnes; }
+      borrow-mask_int-in-CountOnes : { new : CodeBuf-Value; }
+      mask_int-in-CountOnes : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.mask_words rd rn ity)⟧ where b = { old = args.b.old; new = borrow-mask_int-in-CountOnes.new; }, rd = 0, rn = 0, ity = args.ity; }; }
+      ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+      fmov_from_gpr : { result : ℕ; ensures : { value : ⟦specs.DecodesFmovFromGpr is_double fd rn result⟧ where is_double = true, fd = 0, rn = 0, result = fmov_from_gpr.result; }; range : fmov_from_gpr.result < (2 ^ 32); }
+      borrow-emit-in-CountOnes : { new : CodeBuf-Value; }
+      emit-in-CountOnes : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-mask_int-in-CountOnes.new; new = borrow-emit-in-CountOnes.new; }, insn = fmov_from_gpr.result; }; }
+      ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
+      cnt_8b : { result : ℕ; ensures : ⟦word : result ≡ words.w_cnt_8b vd vn⟧ where vd = 0, vn = 0, result = cnt_8b.result; range : cnt_8b.result < (2 ^ 32); }
+      borrow-emit-in-CountOnes-2 : { new : CodeBuf-Value; }
+      emit-in-CountOnes-2 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-in-CountOnes.new; new = borrow-emit-in-CountOnes-2.new; }, insn = cnt_8b.result; }; }
+      ranges-returned-b-3 : { b-words-facts; b-fixups-facts; b-frame; }
+      addv_8b : { result : ℕ; ensures : ⟦word : result ≡ words.w_addv_8b vd vn⟧ where vd = 0, vn = 0, result = addv_8b.result; range : addv_8b.result < (2 ^ 32); }
+      borrow-emit-in-CountOnes-3 : { new : CodeBuf-Value; }
+      emit-in-CountOnes-3 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-in-CountOnes-2.new; new = borrow-emit-in-CountOnes-3.new; }, insn = addv_8b.result; }; }
+      ranges-returned-b-4 : { b-words-facts; b-fixups-facts; b-frame; }
+      -- no longer known: in-CountOnes, borrow-mask_int-in-CountOnes, mask_int-in-CountOnes, ranges-returned-b, fmov_from_gpr, borrow-emit-in-CountOnes, emit-in-CountOnes, ranges-returned-b-2, cnt_8b, borrow-emit-in-CountOnes-2, emit-in-CountOnes-2, ranges-returned-b-3, addv_8b, borrow-emit-in-CountOnes-3, emit-in-CountOnes-3, ranges-returned-b-4
+      in-SwapBytes : { is : args.op ≡ UnaryOp-make-SwapBytes; }
+      in_8 : { is : int_bits-bits.result ≡ 8; }
+      -- no longer known: in_8
+      in_16 : { is : int_bits-bits.result ≡ 16; }
+      rev16 : { result : ℕ; ensures : ⟦word : result ≡ words.w_rev16 rd rn⟧ where rd = 0, rn = 0, result = rev16.result; range : rev16.result < (2 ^ 32); }
+      borrow-emit-in_16 : { new : CodeBuf-Value; }
+      emit-in_16 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = args.b.old; new = borrow-emit-in_16.new; }, insn = rev16.result; }; }
+      ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+      -- no longer known: in_16, rev16, borrow-emit-in_16, emit-in_16, ranges-returned-b
+      in_32 : { is : int_bits-bits.result ≡ 32; }
+      rev32 : { result : ℕ; ensures : ⟦word : result ≡ words.w_rev32 rd rn⟧ where rd = 0, rn = 0, result = rev32.result; range : rev32.result < (2 ^ 32); }
+      borrow-emit-in_32 : { new : CodeBuf-Value; }
+      emit-in_32 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = args.b.old; new = borrow-emit-in_32.new; }, insn = rev32.result; }; }
+      ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+      -- no longer known: in_32, rev32, borrow-emit-in_32, emit-in_32, ranges-returned-b
+      in_default : { is : IsNoneOf (int_sort u32) (8 ∷ (16 ∷ (32 ∷ []))) int_bits-bits.result; }
+      -- no longer known: in-SwapBytes, in_default
+      in-ReverseBits : { is : args.op ≡ UnaryOp-make-ReverseBits; }
+      borrow-mask_int-in-ReverseBits : { new : CodeBuf-Value; }
+      mask_int-in-ReverseBits : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.mask_words rd rn ity)⟧ where b = { old = args.b.old; new = borrow-mask_int-in-ReverseBits.new; }, rd = 0, rn = 0, ity = args.ity; }; }
+      ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+      rbit-in-ReverseBits : { result : ℕ; ensures : ⟦word : result ≡ words.w_rbit rd rn⟧ where rd = 0, rn = 0, result = rbit-in-ReverseBits.result; range : rbit-in-ReverseBits.result < (2 ^ 32); }
+      borrow-emit-in-ReverseBits : { new : CodeBuf-Value; }
+      emit-in-ReverseBits : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-mask_int-in-ReverseBits.new; new = borrow-emit-in-ReverseBits.new; }, insn = rbit-in-ReverseBits.result; }; }
+      ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
+      if-bits-lt64-in-ReverseBits : { is : int_bits-bits.result < 64; }
+      wrapping_sub-then-bits-lt64 : { result : ℕ; ensures : ⟦value : $at usize_bits λ bits. result ≡ (self + 2 ^ bits - other) % 2 ^ bits; low_bits : (result + other) % 2 ^ $least ≡ self % 2 ^ $least; exact : other ≤ self → result ≡ self - other; wraps : self < other → self < result⟧ where self = 64, other = int_bits-bits.result, result = wrapping_sub-then-bits-lt64.result; range : wrapping_sub-then-bits-lt64.result < (2 ^ 32); }
+      -- no longer known: in-ReverseBits, borrow-mask_int-in-ReverseBits, mask_int-in-ReverseBits, ranges-returned-b, rbit-in-ReverseBits, borrow-emit-in-ReverseBits, emit-in-ReverseBits, ranges-returned-b-2, if-bits-lt64-in-ReverseBits, wrapping_sub-then-bits-lt64
+      match-op : { branch :
+      | inl way
+        in-Neg : { is : args.op ≡ UnaryOp-make-Neg; }
+        neg_reg : { result : ℕ; ensures : ⟦word : result ≡ words.w_neg_reg rd rm⟧ where rd = 0, rm = 0, result = neg_reg.result; range : neg_reg.result < (2 ^ 32); }
+        borrow-emit : { new : CodeBuf-Value; }
+        emit : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = args.b.old; new = borrow-emit.new; }, insn = neg_reg.result; }; }
+        ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+        mask_int : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.mask_words rd rn ity)⟧ where b = { old = borrow-emit.new; new = args.b.new; }, rd = 0, rn = 0, ity = args.ity; }; }
+      | inr (inl way)
+        in-Not : { is : args.op ≡ UnaryOp-make-Not; }
+        mvn_reg : { result : ℕ; ensures : ⟦word : result ≡ words.w_mvn_reg rd rm⟧ where rd = 0, rm = 0, result = mvn_reg.result; range : mvn_reg.result < (2 ^ 32); }
+        borrow-emit-in-Not : { new : CodeBuf-Value; }
+        emit-in-Not : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = args.b.old; new = borrow-emit-in-Not.new; }, insn = mvn_reg.result; }; }
+        ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+        mask_int-in-Not : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.mask_words rd rn ity)⟧ where b = { old = borrow-emit-in-Not.new; new = args.b.new; }, rd = 0, rn = 0, ity = args.ity; }; }
+      | inr (inr (inl way))
+        in-Abs : { field-0 : Mode-Value; is : args.op ≡ UnaryOp-make-Abs in-Abs.field-0; }
+        is_signed : { result : Bool; ensures : { value : ⟦result ≡ is_signed (int_ty_of self)⟧ where self = args.ity, result = is_signed.result; }; }
+        if-is_signed : { branch :
+        | inl way
+          if-is_signed : { is : is_signed.result ≡ true; }
+          borrow-extend_int : { new : CodeBuf-Value; }
+          extend_int : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.extend_words rd rn ity)⟧ where b = { old = args.b.old; new = borrow-extend_int.new; }, rd = 0, rn = 0, ity = args.ity; }; }
+          ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+          borrow-new_label : { new : CodeBuf-Value; }
+          new_label-pos_l : { result : ℕ; ensures : { value : ⟦result ≡ length self.old.labels × self.new.labels ≡ self.old.labels ++ [ none ] × self.new.words ≡ self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-extend_int.new; new = borrow-new_label.new; }, result = new_label-pos_l.result; }; range : new_label-pos_l.result < (address_space target); }
+          ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
+          cmp_imm : { result : ℕ; ensures : ⟦value : specs.DecodesSubsImm 31 rn imm result; word : result ≡ words.w_cmp_imm rn imm⟧ where rn = 0, imm = 0, result = cmp_imm.result; range : cmp_imm.result < (2 ^ 32); }
+          borrow-emit-then-is_signed : { new : CodeBuf-Value; }
+          emit-then-is_signed : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-new_label.new; new = borrow-emit-then-is_signed.new; }, insn = cmp_imm.result; }; }
+          ranges-returned-b-3 : { b-words-facts; b-fixups-facts; b-frame; }
+          borrow-b_cond : { new : CodeBuf-Value; }
+          b_cond : { result : ⊤; ensures : { value : ⟦specs.EmittedBranch self.old self.new label (types.BranchKind.Cond cond)⟧ where self = { old = borrow-emit-then-is_signed.new; new = borrow-b_cond.new; }, cond = Cond-make-Ge, label = new_label-pos_l.result; }; }
+          ranges-returned-b-4 : { b-words-facts; b-fixups-facts; b-frame; }
+          matches!match-mode : { value : Bool; branch :
+          | inl way
+            matches!in-Saturating : { is : in-Abs.field-0 ≡ Mode-make-Saturating; }
+            value-is : matches!match-mode.value ≡ true
+          | inr way
+            matches!in_default : { is : { is : in-Abs.field-0 ≡ Mode-make-Strict; } ⊎ ({ is : in-Abs.field-0 ≡ Mode-make-Wrapping; } ⊎ { is : in-Abs.field-0 ≡ Mode-make-AnyNan; }); }
+            value-is : matches!match-mode.value ≡ false
+          }
+          if-matches : { b : CodeBuf-Value; branch :
+          | inl way
+            if-matches : { is : matches!match-mode.value ≡ true; }
+            signed_min : { result : ℕ; ensures : { value : ⟦result ≡ specs.signed_min_spec ity⟧ where ity = args.ity, result = signed_min.result; }; range : signed_min.result < (2 ^ 64); }
+            borrow-load_imm : { new : CodeBuf-Value; }
+            load_imm : { result : ⊤; ensures : ⟦value : specs.EmitsLoadImm self.old self.new rd val; words : self.new.words ≡ self.old.words ++ specs.imm_words rd val⟧ where self = { old = borrow-b_cond.new; new = borrow-load_imm.new; }, rd = 9, val = signed_min.result; }
+            ranges-returned-b-5 : { b-words-facts; b-fixups-facts; b-frame; }
+            borrow-new_label-then-matches : { new : CodeBuf-Value; }
+            new_label-not_min : { result : ℕ; ensures : { value : ⟦result ≡ length self.old.labels × self.new.labels ≡ self.old.labels ++ [ none ] × self.new.words ≡ self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-load_imm.new; new = borrow-new_label-then-matches.new; }, result = new_label-not_min.result; }; range : new_label-not_min.result < (address_space target); }
+            ranges-returned-b-6 : { b-words-facts; b-fixups-facts; b-frame; }
+            cmp_reg : { result : ℕ; ensures : ⟦value : specs.DecodesSubsReg 31 rn rm result; word : result ≡ words.w_cmp_reg rn rm⟧ where rn = 0, rm = 9, result = cmp_reg.result; range : cmp_reg.result < (2 ^ 32); }
+            borrow-emit-then-matches : { new : CodeBuf-Value; }
+            emit-then-matches : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-new_label-then-matches.new; new = borrow-emit-then-matches.new; }, insn = cmp_reg.result; }; }
+            ranges-returned-b-7 : { b-words-facts; b-fixups-facts; b-frame; }
+            borrow-b_cond-then-matches : { new : CodeBuf-Value; }
+            b_cond-then-matches : { result : ⊤; ensures : { value : ⟦specs.EmittedBranch self.old self.new label (types.BranchKind.Cond cond)⟧ where self = { old = borrow-emit-then-matches.new; new = borrow-b_cond-then-matches.new; }, cond = Cond-make-Ne, label = new_label-not_min.result; }; }
+            ranges-returned-b-8 : { b-words-facts; b-fixups-facts; b-frame; }
+            signed_max : { result : ℕ; ensures : { value : ⟦result ≡ specs.signed_max_spec ity⟧ where ity = args.ity, result = signed_max.result; }; range : signed_max.result < (2 ^ 64); }
+            borrow-load_imm-then-matches : { new : CodeBuf-Value; }
+            load_imm-then-matches : { result : ⊤; ensures : ⟦value : specs.EmitsLoadImm self.old self.new rd val; words : self.new.words ≡ self.old.words ++ specs.imm_words rd val⟧ where self = { old = borrow-b_cond-then-matches.new; new = borrow-load_imm-then-matches.new; }, rd = 0, val = signed_max.result; }
+            ranges-returned-b-9 : { b-words-facts; b-fixups-facts; b-frame; }
+            borrow-b : { new : CodeBuf-Value; }
+            b : { result : ⊤; ensures : { value : ⟦specs.EmittedBranch self.old self.new label types.BranchKind.B⟧ where self = { old = borrow-load_imm-then-matches.new; new = borrow-b.new; }, label = new_label-pos_l.result; }; }
+            ranges-returned-b-10 : { b-words-facts; b-fixups-facts; b-frame; }
+            borrow-bind : { new : CodeBuf-Value; }
+            bind : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words × self.new.after_label ≡ length self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches × specs.LabelBound self.old.labels label (length self.old.words) self.new.labels⟧ where self = { old = borrow-b.new; new = borrow-bind.new; }, label = new_label-not_min.result; }; }
+            ranges-returned-b-11 : { b-words-facts; b-fixups-facts; b-frame; }
+            b-is : if-matches.b ≡ borrow-bind.new
+          | inr way
+            if-matches : { is : matches!match-mode.value ≡ false; }
+            b-is : if-matches.b ≡ borrow-b_cond.new
+          }
+          ranges-if-matches : { b-words-facts; b-fixups-facts; b-frame; }
+          neg_reg-then-is_signed : { result : ℕ; ensures : ⟦word : result ≡ words.w_neg_reg rd rm⟧ where rd = 0, rm = 0, result = neg_reg-then-is_signed.result; range : neg_reg-then-is_signed.result < (2 ^ 32); }
+          borrow-emit-then-is_signed-2 : { new : CodeBuf-Value; }
+          emit-then-is_signed-2 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = if-matches.b; new = borrow-emit-then-is_signed-2.new; }, insn = neg_reg-then-is_signed.result; }; }
+          ranges-returned-b-5 : { b-words-facts; b-fixups-facts; b-frame; }
+          borrow-bind-then-is_signed : { new : CodeBuf-Value; }
+          bind-then-is_signed : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words × self.new.after_label ≡ length self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches × specs.LabelBound self.old.labels label (length self.old.words) self.new.labels⟧ where self = { old = borrow-emit-then-is_signed-2.new; new = borrow-bind-then-is_signed.new; }, label = new_label-pos_l.result; }; }
+          ranges-returned-b-6 : { b-words-facts; b-fixups-facts; b-frame; }
+          mask_int-then-is_signed : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.mask_words rd rn ity)⟧ where b = { old = borrow-bind-then-is_signed.new; new = args.b.new; }, rd = 0, rn = 0, ity = args.ity; }; }
+        | inr way
+          if-is_signed : { is : is_signed.result ≡ false; }
+          mask_int-else-is_signed : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.mask_words rd rn ity)⟧ where b = args.b, rd = 0, rn = 0, ity = args.ity; }; }
+        }
+      | inr (inr (inr (inl way)))
+        in-LeadingZeros : { is : args.op ≡ UnaryOp-make-LeadingZeros; }
+        borrow-mask_int-in-LeadingZeros : { new : CodeBuf-Value; }
+        mask_int-in-LeadingZeros : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.mask_words rd rn ity)⟧ where b = { old = args.b.old; new = borrow-mask_int-in-LeadingZeros.new; }, rd = 0, rn = 0, ity = args.ity; }; }
+        ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+        if-bits-lt64 : { branch :
+        | inl way
+          if-bits-lt64 : { is : int_bits-bits.result < 64; }
+          wrapping_sub : { result : ℕ; ensures : ⟦value : $at usize_bits λ bits. result ≡ (self + 2 ^ bits - other) % 2 ^ bits; low_bits : (result + other) % 2 ^ $least ≡ self % 2 ^ $least; exact : other ≤ self → result ≡ self - other; wraps : self < other → self < result⟧ where self = 64, other = int_bits-bits.result, result = wrapping_sub.result; range : wrapping_sub.result < (2 ^ 32); }
+          lsl_imm : { result : ℕ; ensures : ⟦word : result ≡ words.w_lsl_imm rd rn k⟧ where rd = 0, rn = 0, k = wrapping_sub.result, result = lsl_imm.result; range : lsl_imm.result < (2 ^ 32); }
+          borrow-emit-then-bits-lt64 : { new : CodeBuf-Value; }
+          emit-then-bits-lt64 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-mask_int-in-LeadingZeros.new; new = borrow-emit-then-bits-lt64.new; }, insn = lsl_imm.result; }; }
+          ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
+          clz : { result : ℕ; ensures : ⟦word : result ≡ words.w_clz rd rn⟧ where rd = 0, rn = 0, result = clz.result; range : clz.result < (2 ^ 32); }
+          borrow-emit-then-bits-lt64-2 : { new : CodeBuf-Value; }
+          emit-then-bits-lt64-2 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-then-bits-lt64.new; new = borrow-emit-then-bits-lt64-2.new; }, insn = clz.result; }; }
+          ranges-returned-b-3 : { b-words-facts; b-fixups-facts; b-frame; }
+          cmp_imm-then-bits-lt64 : { result : ℕ; ensures : ⟦value : specs.DecodesSubsImm 31 rn imm result; word : result ≡ words.w_cmp_imm rn imm⟧ where rn = 0, imm = int_bits-bits.result, result = cmp_imm-then-bits-lt64.result; range : cmp_imm-then-bits-lt64.result < (2 ^ 32); }
+          borrow-emit-then-bits-lt64-3 : { new : CodeBuf-Value; }
+          emit-then-bits-lt64-3 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-then-bits-lt64-2.new; new = borrow-emit-then-bits-lt64-3.new; }, insn = cmp_imm-then-bits-lt64.result; }; }
+          ranges-returned-b-4 : { b-words-facts; b-fixups-facts; b-frame; }
+          borrow-new_label-then-bits-lt64 : { new : CodeBuf-Value; }
+          new_label-ok : { result : ℕ; ensures : { value : ⟦result ≡ length self.old.labels × self.new.labels ≡ self.old.labels ++ [ none ] × self.new.words ≡ self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-then-bits-lt64-3.new; new = borrow-new_label-then-bits-lt64.new; }, result = new_label-ok.result; }; range : new_label-ok.result < (address_space target); }
+          ranges-returned-b-5 : { b-words-facts; b-fixups-facts; b-frame; }
+          borrow-b_cond-then-bits-lt64 : { new : CodeBuf-Value; }
+          b_cond-then-bits-lt64 : { result : ⊤; ensures : { value : ⟦specs.EmittedBranch self.old self.new label (types.BranchKind.Cond cond)⟧ where self = { old = borrow-new_label-then-bits-lt64.new; new = borrow-b_cond-then-bits-lt64.new; }, cond = Cond-make-Ls, label = new_label-ok.result; }; }
+          ranges-returned-b-6 : { b-words-facts; b-fixups-facts; b-frame; }
+          movz : { result : ℕ; ensures : ⟦value : specs.DecodesMovz rd imm16 hw result; word : result ≡ words.w_movz rd imm16 hw⟧ where rd = 0, imm16 = int_bits-bits.result, hw = 0, result = movz.result; range : movz.result < (2 ^ 32); }
+          borrow-emit-then-bits-lt64-4 : { new : CodeBuf-Value; }
+          emit-then-bits-lt64-4 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-b_cond-then-bits-lt64.new; new = borrow-emit-then-bits-lt64-4.new; }, insn = movz.result; }; }
+          ranges-returned-b-7 : { b-words-facts; b-fixups-facts; b-frame; }
+          bind-then-bits-lt64 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words × self.new.after_label ≡ length self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches × specs.LabelBound self.old.labels label (length self.old.words) self.new.labels⟧ where self = { old = borrow-emit-then-bits-lt64-4.new; new = args.b.new; }, label = new_label-ok.result; }; }
+        | inr way
+          if-bits-lt64 : { is : 64 ≤ int_bits-bits.result; }
+          clz-else-bits-lt64 : { result : ℕ; ensures : ⟦word : result ≡ words.w_clz rd rn⟧ where rd = 0, rn = 0, result = clz-else-bits-lt64.result; range : clz-else-bits-lt64.result < (2 ^ 32); }
+          emit-else-bits-lt64 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-mask_int-in-LeadingZeros.new; new = args.b.new; }, insn = clz-else-bits-lt64.result; }; }
+        }
+      | inr (inr (inr (inr (inl way))))
+        in-TrailingZeros : { is : args.op ≡ UnaryOp-make-TrailingZeros; }
+        borrow-mask_int-in-TrailingZeros : { new : CodeBuf-Value; }
+        mask_int-in-TrailingZeros : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.mask_words rd rn ity)⟧ where b = { old = args.b.old; new = borrow-mask_int-in-TrailingZeros.new; }, rd = 0, rn = 0, ity = args.ity; }; }
+        ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+        if-bits-lt64-in-TrailingZeros : { b : CodeBuf-Value; branch :
+        | inl way
+          if-bits-lt64-in-TrailingZeros : { is : int_bits-bits.result < 64; }
+          wrapping_shl : { result : ℕ; ensures : { value : ⟦$at usize_bits λ bits. result ≡ (self * 2 ^ (amount % bits)) % 2 ^ bits⟧ where self = 1, amount = int_bits-bits.result, result = wrapping_shl.result; }; range : wrapping_shl.result < (2 ^ 64); }
+          borrow-load_imm-then-bits-lt64 : { new : CodeBuf-Value; }
+          load_imm-then-bits-lt64 : { result : ⊤; ensures : ⟦value : specs.EmitsLoadImm self.old self.new rd val; words : self.new.words ≡ self.old.words ++ specs.imm_words rd val⟧ where self = { old = borrow-mask_int-in-TrailingZeros.new; new = borrow-load_imm-then-bits-lt64.new; }, rd = 9, val = wrapping_shl.result; }
+          ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
+          orr_reg : { result : ℕ; ensures : ⟦word : result ≡ words.w_orr_reg rd rn rm⟧ where rd = 0, rn = 0, rm = 9, result = orr_reg.result; range : orr_reg.result < (2 ^ 32); }
+          borrow-emit-then-bits-lt64-5 : { new : CodeBuf-Value; }
+          emit-then-bits-lt64-5 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-load_imm-then-bits-lt64.new; new = borrow-emit-then-bits-lt64-5.new; }, insn = orr_reg.result; }; }
+          ranges-returned-b-3 : { b-words-facts; b-fixups-facts; b-frame; }
+          b-is : if-bits-lt64-in-TrailingZeros.b ≡ borrow-emit-then-bits-lt64-5.new
+        | inr way
+          if-bits-lt64-in-TrailingZeros : { is : 64 ≤ int_bits-bits.result; }
+          b-is : if-bits-lt64-in-TrailingZeros.b ≡ borrow-mask_int-in-TrailingZeros.new
+        }
+        ranges-if-bits-lt64-in-TrailingZeros : { b-words-facts; b-fixups-facts; b-frame; }
+        rbit : { result : ℕ; ensures : ⟦word : result ≡ words.w_rbit rd rn⟧ where rd = 0, rn = 0, result = rbit.result; range : rbit.result < (2 ^ 32); }
+        borrow-emit-in-TrailingZeros : { new : CodeBuf-Value; }
+        emit-in-TrailingZeros : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = if-bits-lt64-in-TrailingZeros.b; new = borrow-emit-in-TrailingZeros.new; }, insn = rbit.result; }; }
+        ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
+        clz-in-TrailingZeros : { result : ℕ; ensures : ⟦word : result ≡ words.w_clz rd rn⟧ where rd = 0, rn = 0, result = clz-in-TrailingZeros.result; range : clz-in-TrailingZeros.result < (2 ^ 32); }
+        emit-in-TrailingZeros-2 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-in-TrailingZeros.new; new = args.b.new; }, insn = clz-in-TrailingZeros.result; }; }
+      | inr (inr (inr (inr (inr (inl way)))))
+        in-CountOnes : { is : args.op ≡ UnaryOp-make-CountOnes; }
+        borrow-mask_int-in-CountOnes : { new : CodeBuf-Value; }
+        mask_int-in-CountOnes : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.mask_words rd rn ity)⟧ where b = { old = args.b.old; new = borrow-mask_int-in-CountOnes.new; }, rd = 0, rn = 0, ity = args.ity; }; }
+        ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+        fmov_from_gpr : { result : ℕ; ensures : { value : ⟦specs.DecodesFmovFromGpr is_double fd rn result⟧ where is_double = true, fd = 0, rn = 0, result = fmov_from_gpr.result; }; range : fmov_from_gpr.result < (2 ^ 32); }
+        borrow-emit-in-CountOnes : { new : CodeBuf-Value; }
+        emit-in-CountOnes : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-mask_int-in-CountOnes.new; new = borrow-emit-in-CountOnes.new; }, insn = fmov_from_gpr.result; }; }
+        ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
+        cnt_8b : { result : ℕ; ensures : ⟦word : result ≡ words.w_cnt_8b vd vn⟧ where vd = 0, vn = 0, result = cnt_8b.result; range : cnt_8b.result < (2 ^ 32); }
+        borrow-emit-in-CountOnes-2 : { new : CodeBuf-Value; }
+        emit-in-CountOnes-2 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-in-CountOnes.new; new = borrow-emit-in-CountOnes-2.new; }, insn = cnt_8b.result; }; }
+        ranges-returned-b-3 : { b-words-facts; b-fixups-facts; b-frame; }
+        addv_8b : { result : ℕ; ensures : ⟦word : result ≡ words.w_addv_8b vd vn⟧ where vd = 0, vn = 0, result = addv_8b.result; range : addv_8b.result < (2 ^ 32); }
+        borrow-emit-in-CountOnes-3 : { new : CodeBuf-Value; }
+        emit-in-CountOnes-3 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-in-CountOnes-2.new; new = borrow-emit-in-CountOnes-3.new; }, insn = addv_8b.result; }; }
+        ranges-returned-b-4 : { b-words-facts; b-fixups-facts; b-frame; }
+        umov_b0 : { result : ℕ; ensures : ⟦word : result ≡ words.w_umov_b0 rd vn⟧ where rd = 0, vn = 0, result = umov_b0.result; range : umov_b0.result < (2 ^ 32); }
+        emit-in-CountOnes-4 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-in-CountOnes-3.new; new = args.b.new; }, insn = umov_b0.result; }; }
+      | inr (inr (inr (inr (inr (inr (inl way))))))
+        in-SwapBytes : { is : args.op ≡ UnaryOp-make-SwapBytes; }
+        match-bits : { branch :
+        | inl way
+          in_8 : { is : int_bits-bits.result ≡ 8; }
+          uxt : { result : ℕ; ensures : ⟦value : specs.DecodesUxt w rd rn result; word : result ≡ words.w_uxt w rd rn⟧ where w = Width-make-B8, rd = 0, rn = 0, result = uxt.result; range : uxt.result < (2 ^ 32); }
+          emit-in_8 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = args.b, insn = uxt.result; }; }
+        | inr (inl way)
+          in_16 : { is : int_bits-bits.result ≡ 16; }
+          rev16 : { result : ℕ; ensures : ⟦word : result ≡ words.w_rev16 rd rn⟧ where rd = 0, rn = 0, result = rev16.result; range : rev16.result < (2 ^ 32); }
+          borrow-emit-in_16 : { new : CodeBuf-Value; }
+          emit-in_16 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = args.b.old; new = borrow-emit-in_16.new; }, insn = rev16.result; }; }
+          ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+          uxt-in_16 : { result : ℕ; ensures : ⟦value : specs.DecodesUxt w rd rn result; word : result ≡ words.w_uxt w rd rn⟧ where w = Width-make-B16, rd = 0, rn = 0, result = uxt-in_16.result; range : uxt-in_16.result < (2 ^ 32); }
+          emit-in_16-2 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-in_16.new; new = args.b.new; }, insn = uxt-in_16.result; }; }
+        | inr (inr (inl way))
+          in_32 : { is : int_bits-bits.result ≡ 32; }
+          rev32 : { result : ℕ; ensures : ⟦word : result ≡ words.w_rev32 rd rn⟧ where rd = 0, rn = 0, result = rev32.result; range : rev32.result < (2 ^ 32); }
+          borrow-emit-in_32 : { new : CodeBuf-Value; }
+          emit-in_32 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = args.b.old; new = borrow-emit-in_32.new; }, insn = rev32.result; }; }
+          ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+          uxt-in_32 : { result : ℕ; ensures : ⟦value : specs.DecodesUxt w rd rn result; word : result ≡ words.w_uxt w rd rn⟧ where w = Width-make-B32, rd = 0, rn = 0, result = uxt-in_32.result; range : uxt-in_32.result < (2 ^ 32); }
+          emit-in_32-2 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-in_32.new; new = args.b.new; }, insn = uxt-in_32.result; }; }
+        | inr (inr (inr way))
+          in_default : { is : IsNoneOf (int_sort u32) (8 ∷ (16 ∷ (32 ∷ []))) int_bits-bits.result; }
+          rev64 : { result : ℕ; ensures : ⟦word : result ≡ words.w_rev64 rd rn⟧ where rd = 0, rn = 0, result = rev64.result; range : rev64.result < (2 ^ 32); }
+          emit-in_default : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = args.b, insn = rev64.result; }; }
+        }
+      | inr (inr (inr (inr (inr (inr (inr (inl way)))))))
+        in-ReverseBits : { is : args.op ≡ UnaryOp-make-ReverseBits; }
+        borrow-mask_int-in-ReverseBits : { new : CodeBuf-Value; }
+        mask_int-in-ReverseBits : { result : ⊤; ensures : { value : ⟦specs.EmitsWords b.old b.new (specs.mask_words rd rn ity)⟧ where b = { old = args.b.old; new = borrow-mask_int-in-ReverseBits.new; }, rd = 0, rn = 0, ity = args.ity; }; }
+        ranges-returned-b : { b-words-facts; b-fixups-facts; b-frame; }
+        rbit-in-ReverseBits : { result : ℕ; ensures : ⟦word : result ≡ words.w_rbit rd rn⟧ where rd = 0, rn = 0, result = rbit-in-ReverseBits.result; range : rbit-in-ReverseBits.result < (2 ^ 32); }
+        borrow-emit-in-ReverseBits : { new : CodeBuf-Value; }
+        emit-in-ReverseBits : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-mask_int-in-ReverseBits.new; new = borrow-emit-in-ReverseBits.new; }, insn = rbit-in-ReverseBits.result; }; }
+        ranges-returned-b-2 : { b-words-facts; b-fixups-facts; b-frame; }
+        if-bits-lt64-in-ReverseBits : { branch :
+        | inl way
+          if-bits-lt64-in-ReverseBits : { is : int_bits-bits.result < 64; }
+          wrapping_sub-then-bits-lt64 : { result : ℕ; ensures : ⟦value : $at usize_bits λ bits. result ≡ (self + 2 ^ bits - other) % 2 ^ bits; low_bits : (result + other) % 2 ^ $least ≡ self % 2 ^ $least; exact : other ≤ self → result ≡ self - other; wraps : self < other → self < result⟧ where self = 64, other = int_bits-bits.result, result = wrapping_sub-then-bits-lt64.result; range : wrapping_sub-then-bits-lt64.result < (2 ^ 32); }
+          lsr_imm : { result : ℕ; ensures : ⟦word : result ≡ words.w_lsr_imm rd rn k⟧ where rd = 0, rn = 0, k = wrapping_sub-then-bits-lt64.result, result = lsr_imm.result; range : lsr_imm.result < (2 ^ 32); }
+          emit-then-bits-lt64-6 : { result : ⊤; ensures : { value : ⟦self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches⟧ where self = { old = borrow-emit-in-ReverseBits.new; new = args.b.new; }, insn = lsr_imm.result; }; }
+        | inr way
+          if-bits-lt64-in-ReverseBits : { is : 64 ≤ int_bits-bits.result; }
+          end-b : args.b.new ≡ borrow-emit-in-ReverseBits.new
+        }
+      | inr (inr (inr (inr (inr (inr (inr (inr way)))))))
+        in_default-op : { is : { is : args.op ≡ UnaryOp-make-IsNan; } ⊎ ({ is : args.op ≡ UnaryOp-make-Canonical; } ⊎ ({ field-0 : Mode-Value; is : args.op ≡ UnaryOp-make-Sqrt field-0; } ⊎ { field-0 : Mode-Value; field-1 : Rounding-Value; is : args.op ≡ UnaryOp-make-ToWhole field-0 field-1; })); }
+        end-b : args.b.new ≡ args.b.old
+      }
