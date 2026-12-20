@@ -809,141 +809,17 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 let ts = self.scalar_ty_of(tc);
                 let f128 = matches!(fs, Ty::Int(IntTy::U128 | IntTy::I128));
                 let t128 = matches!(ts, Ty::Int(IntTy::U128 | IntTy::I128));
-                if f128 && t128 {
-                    self.load_128(*a, X0, X1);
-                    if sat && fs != ts {
-                        let ok = self.b.new_label();
-                        self.b.emit(cmp_imm(X1, 0));
-                        self.b.b_cond(Cond::Ge, ok);
-                        if matches!(ts, Ty::Int(IntTy::I128)) {
-                            // u128 -> i128 saturating: top bit set -> clamp to i128::MAX
-                            self.b.load_imm(X0, u64::MAX);
-                            self.b.load_imm(X1, 0x7FFF_FFFF_FFFF_FFFF);
-                        } else {
-                            // i128 -> u128 saturating: negative -> clamp to 0
-                            self.b.emit(movz(X0, 0, 0));
-                            self.b.emit(movz(X1, 0, 0));
-                        }
-                        self.b.bind(ok);
+                if f128 || t128 {
+                    if f128 {
+                        self.load_128(*a, X0, X1);
+                    } else {
+                        self.load_word(*a, X0);
                     }
-                    self.store_128(to, X0, X1);
-                } else if f128 && !t128 {
-                    self.load_128(*a, X0, X1);
-                    match ts {
-                        Ty::Float(fmt) | Ty::MaybeNan(fmt) => {
-                            let d = matches!(fmt, Format::Binary64);
-                            let signed = matches!(fs, Ty::Int(IntTy::I128));
-                            // Convert 128-bit int to float: hi * 2^64 + lo
-                            if signed {
-                                self.b.emit(scvtf(true, d, 0, X1));
-                            } else {
-                                self.b.emit(ucvtf(true, d, 0, X1));
-                            }
-                            self.b.emit(ucvtf(true, d, 1, X0));
-                            if d {
-                                self.b.load_imm(X9, 0x43F0_0000_0000_0000); // 2^64 as f64
-                            } else {
-                                self.b.load_imm(X9, 0x5F80_0000); // 2^64 as f32
-                            }
-                            self.b.emit(fmov_from_gpr(d, 2, X9));
-                            self.b.emit(fmul(d, 0, 0, 2));
-                            self.b.emit(fadd(d, 0, 0, 1));
-                            self.b.emit(fmov_to_gpr(d, X0, 0));
-                            self.store_word(to, X0);
-                        }
-                        _ => {
-                            if sat {
-                                let from_signed = matches!(fs, Ty::Int(IntTy::I128));
-                                let done = self.b.new_label();
-                                if from_signed {
-                                    let fits64 = self.b.new_label();
-                                    self.b.emit(asr_imm(X9, X0, 63));
-                                    self.b.emit(cmp_reg(X1, X9));
-                                    self.b.b_cond(Cond::Eq, fits64);
-                                    // Doesn't fit in i64: saturate to min (if X1 < 0) or max (if X1 >= 0)
-                                    let ti = match ts {
-                                        Ty::Int(i) => i,
-                                        Ty::Isize => IntTy::I64,
-                                        _ => IntTy::U64,
-                                    };
-                                    let (tmin, tmax) = match ti {
-                                        IntTy::I8 => (0x80u64, 0x7Fu64),
-                                        IntTy::I16 => (0x8000u64, 0x7FFFu64),
-                                        IntTy::I32 => (0x8000_0000u64, 0x7FFF_FFFFu64),
-                                        IntTy::I64 => (0x8000_0000_0000_0000u64, 0x7FFF_FFFF_FFFF_FFFFu64),
-                                        IntTy::U8 => (0u64, 0xFFu64),
-                                        IntTy::U16 => (0u64, 0xFFFFu64),
-                                        IntTy::U32 => (0u64, 0xFFFF_FFFFu64),
-                                        _ => (0u64, u64::MAX),
-                                    };
-                                    self.b.emit(cmp_imm(X1, 0));
-                                    self.b.load_imm(X9, tmin);
-                                    self.b.load_imm(X10, tmax);
-                                    self.b.emit(csel(X0, X9, X10, Cond::Lt));
-                                    self.b.b(done);
-                                    self.b.bind(fits64);
-                                    emit_cast_scalar(&mut self.b, Ty::Int(IntTy::I64), ts, true);
-                                    self.b.bind(done);
-                                } else {
-                                    let fits64 = self.b.new_label();
-                                    self.b.cbz(X1, fits64);
-                                    let ti = match ts {
-                                        Ty::Int(i) => i,
-                                        Ty::Isize => IntTy::I64,
-                                        _ => IntTy::U64,
-                                    };
-                                    let tmax = match ti {
-                                        IntTy::I8 => 0x7Fu64,
-                                        IntTy::I16 => 0x7FFFu64,
-                                        IntTy::I32 => 0x7FFF_FFFFu64,
-                                        IntTy::I64 => 0x7FFF_FFFF_FFFF_FFFFu64,
-                                        IntTy::U8 => 0xFFu64,
-                                        IntTy::U16 => 0xFFFFu64,
-                                        IntTy::U32 => 0xFFFF_FFFFu64,
-                                        _ => u64::MAX,
-                                    };
-                                    self.b.load_imm(X0, tmax);
-                                    self.b.b(done);
-                                    self.b.bind(fits64);
-                                    emit_cast_scalar(&mut self.b, Ty::Int(IntTy::U64), ts, true);
-                                    self.b.bind(done);
-                                }
-                            } else {
-                                emit_cast_scalar(&mut self.b, Ty::Int(IntTy::U64), ts, false);
-                            }
-                            self.store_word(to, X0);
-                        }
-                    }
-                } else if !f128 && t128 {
-                    self.load_word(*a, X0);
-                    match fs {
-                        Ty::Float(fmt) | Ty::MaybeNan(fmt) => {
-                            let d = matches!(fmt, Format::Binary64);
-                            self.b.emit(fmov_from_gpr(d, 0, X0));
-                            if matches!(ts, Ty::Int(IntTy::I128)) {
-                                self.b.emit(fcvtzs(true, d, X0, 0));
-                                self.b.emit(asr_imm(X1, X0, 63));
-                            } else {
-                                self.b.emit(fcvtzu(true, d, X0, 0));
-                                self.b.emit(movz(X1, 0, 0));
-                            }
-                            self.store_128(to, X0, X1);
-                        }
-                        _ => {
-                            let fi = match fs {
-                                Ty::Int(i) => i,
-                                Ty::Usize | Ty::RawPointer | Ty::NonNull => IntTy::U64,
-                                Ty::Isize => IntTy::I64,
-                                _ => IntTy::U8,
-                            };
-                            extend_int(&mut self.b, X0, X0, fi);
-                            if fi.is_signed() {
-                                self.b.emit(asr_imm(X1, X0, 63));
-                            } else {
-                                self.b.emit(movz(X1, 0, 0));
-                            }
-                            self.store_128(to, X0, X1);
-                        }
+                    emit_cast_128(&mut self.b, fs, ts, sat);
+                    if t128 {
+                        self.store_128(to, X0, X1);
+                    } else {
+                        self.store_word(to, X0);
                     }
                 } else {
                     self.load_word(*a, X0);

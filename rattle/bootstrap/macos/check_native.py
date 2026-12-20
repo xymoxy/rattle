@@ -65,6 +65,24 @@ def check_remainder(compiler, folder, args):
     print(f'remainder {args[0]} OK', flush=True)
 
 
+def check_casts(compiler, folder, args):
+    """Casts to and from 128 bits, in both dialects, with the real library."""
+    lib = TESTS.parents[2] / 'library'
+    crates = {'core': '', 'os': ',core', 'global': ',core', 'access': ',core,os',
+              'alloc': ',core,global', 'heap': ',core,os,access,alloc',
+              'std': ',core,os,access,heap,global,alloc'}
+    for source in ('main.rt', 'rust.rs'):
+        binary = folder / 'casts'
+        sp.run([compiler, 'build', '--unproved', '--target', 'arm64-macos', *args,
+                '--crate-name', 'app', '--output', binary, '--library-crates', ','.join(crates),
+                *(f'{name}={lib}/{name}/src/lib.rt{uses}' for name, uses in crates.items()),
+                f'app={TESTS}/casts/src/{source},core,os,std'], cwd=folder, check=True, timeout=90)
+        run = sp.run([binary], cwd=folder, capture_output=True, timeout=30)
+        if run.returncode != 55:
+            raise SystemExit(f'casts {source} {args}: section {run.returncode - 1} differs from rustc, {run.stderr!r}')
+        print(f'casts {source} {args[0]} OK', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('compiler', type=Path)
@@ -75,6 +93,7 @@ def main():
             check(compiler, Path(temp), 'features', args, 0, b'ALL 7 SUITES PASSED OK!\n')
             check(compiler, Path(temp), 'registers', args, 0, b'')
             check_remainder(compiler, Path(temp), args)
+            check_casts(compiler, Path(temp), args)
 
 
 if __name__ == '__main__':

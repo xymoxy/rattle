@@ -1587,6 +1587,206 @@ pub fn emit_cast_scalar(b: &mut CodeBuf, from: Ty, to: Ty, saturating: bool) {
     }
 }
 
+// ---- Casts to and from 128-bit integers
+//
+// Input in X0 (and X1 for a 128-bit source), result in X0 (and X1 for a 128-bit result). They use X0..X7 and
+// X9..X14, touch no memory and take no branch. A float to an integer clamps and gives 0 for a NaN, which is also
+// right where the language leaves such a cast undefined.
+
+fn int_ty_of(ty: Ty) -> IntTy {
+    match ty {
+        Ty::Int(i) => i,
+        Ty::Isize => IntTy::I64,
+        Ty::Bool => IntTy::U8,
+        _ => IntTy::U64,
+    }
+}
+
+fn is_128(ty: Ty) -> bool {
+    matches!(ty, Ty::Int(IntTy::U128 | IntTy::I128))
+}
+
+pub fn emit_cast_128(b: &mut CodeBuf, from: Ty, to: Ty, saturating: bool) {
+    let from_f = match from {
+        Ty::Float(f) | Ty::MaybeNan(f) => Some(f),
+        _ => None,
+    };
+    let to_f = match to {
+        Ty::Float(f) | Ty::MaybeNan(f) => Some(f),
+        _ => None,
+    };
+    if is_128(from) && is_128(to) {
+        // The same bits, unless the sign decides what the number is.
+        if saturating && from != to {
+            b.emit(cmp_imm(X1, 0));
+            if matches!(to, Ty::Int(IntTy::I128)) {
+                b.load_imm(X9, u64::MAX);
+                b.load_imm(X10, 0x7FFF_FFFF_FFFF_FFFF);
+                b.emit(csel(X0, X9, X0, Cond::Lt));
+                b.emit(csel(X1, X10, X1, Cond::Lt));
+            } else {
+                b.emit(csel(X0, XZR, X0, Cond::Lt));
+                b.emit(csel(X1, XZR, X1, Cond::Lt));
+            }
+        }
+    } else if is_128(from) {
+        let signed = matches!(from, Ty::Int(IntTy::I128));
+        match to_f {
+            Some(tf) => emit_128_to_float(b, signed, matches!(tf, Format::Binary64)),
+            None => {
+                let ti = int_ty_of(to);
+                if saturating {
+                    // First to the range of 64 bits, with the sign of the target, then to the target.
+                    if !signed {
+                        b.emit(cmp_imm(X1, 0));
+                        b.load_imm(X9, u64::MAX);
+                        b.emit(csel(X0, X9, X0, Cond::Ne));
+                        emit_cast_scalar(b, Ty::Int(IntTy::U64), to, true);
+                    } else if ti.is_signed() {
+                        b.emit(asr_imm(X9, X0, 63));
+                        b.emit(cmp_reg(X1, X9));
+                        b.emit(asr_imm(X10, X1, 63));
+                        b.load_imm(X11, 0x7FFF_FFFF_FFFF_FFFF);
+                        b.emit(eor_reg(X10, X10, X11));
+                        b.emit(csel(X0, X0, X10, Cond::Eq));
+                        emit_cast_scalar(b, Ty::Int(IntTy::I64), to, true);
+                    } else {
+                        b.emit(cmp_imm(X1, 0));
+                        b.load_imm(X9, u64::MAX);
+                        b.emit(csel(X0, X9, X0, Cond::Gt));
+                        b.emit(csel(X0, XZR, X0, Cond::Lt));
+                        emit_cast_scalar(b, Ty::Int(IntTy::U64), to, true);
+                    }
+                } else {
+                    mask_int(b, X0, X0, ti);
+                }
+            }
+        }
+    } else {
+        match from_f {
+            Some(ff) => emit_float_to_128(b, matches!(ff, Format::Binary64), matches!(to, Ty::Int(IntTy::I128))),
+            None => {
+                let fi = int_ty_of(from);
+                extend_int(b, X0, X0, fi);
+                if !fi.is_signed() {
+                    b.emit(movz(X1, 0, 0));
+                } else if saturating && matches!(to, Ty::Int(IntTy::U128)) {
+                    b.emit(cmp_imm(X0, 0));
+                    b.emit(csel(X0, XZR, X0, Cond::Lt));
+                    b.emit(movz(X1, 0, 0));
+                } else {
+                    b.emit(asr_imm(X1, X0, 63));
+                }
+            }
+        }
+    }
+}
+
+/// A float to 128 bits, from its bits in X0, with integers only. With `u` the exponent less its bias, a finite
+/// number of at least 1 is `x * 2 ^ (u - 63)` for the 64 bits `x` whose top one is the leading one of the
+/// number. Its whole part is those 64 bits followed by 64 zeros, shifted right by `127 - u`.
+fn emit_float_to_128(b: &mut CodeBuf, double: bool, signed: bool) {
+    if double {
+        b.emit(ubfm64(X2, X0, 52, 62)); // the exponent
+        b.emit(sub_imm(X2, X2, 1023));
+        b.emit(ubfm64(X3, X0, 53, 51)); // the fraction, at the top
+        b.emit(mov_reg(X11, X0)); // the sign
+    } else {
+        b.emit(ubfm64(X2, X0, 23, 30));
+        b.emit(sub_imm(X2, X2, 127));
+        b.emit(ubfm64(X3, X0, 24, 22));
+        b.emit(lsl_imm(X11, X0, 32));
+    }
+    b.emit(movz(X4, 0x8000, 3));
+    b.emit(orr_reg(X3, X3, X4)); // the leading one
+    b.emit(mvn_reg(X5, X2));
+    b.emit(lsrv(X5, X3, X5)); // `x >> (127 - u)`, for the low half if u < 64
+    b.emit(lsl_imm(X6, X3, 1));
+    b.emit(lslv(X6, X6, X2)); // `x << (u - 63)`, for the low half otherwise
+    b.emit(cmp_imm(X2, 64));
+    b.emit(csel(X7, X6, X5, Cond::Ge));
+    b.emit(csel(X6, X5, XZR, Cond::Ge));
+    // Below 1 it is 0.
+    b.emit(cmp_imm(X2, 0));
+    b.emit(csel(X7, XZR, X7, Cond::Lt));
+    b.emit(csel(X6, XZR, X6, Cond::Lt));
+    if signed {
+        b.emit(subs_reg(X9, XZR, X7));
+        b.emit(sbc_reg(X10, XZR, X6));
+        b.emit(cmp_imm(X11, 0));
+        b.emit(csel(X7, X9, X7, Cond::Lt));
+        b.emit(csel(X6, X10, X6, Cond::Lt));
+        // From 2 ^ 127 on, and for an infinity, it is the end of the range that has the sign.
+        b.emit(asr_imm(X12, X11, 63));
+        b.emit(mvn_reg(X13, X12));
+        b.load_imm(X14, 0x7FFF_FFFF_FFFF_FFFF);
+        b.emit(eor_reg(X14, X14, X12));
+        b.emit(cmp_imm(X2, 127));
+        b.emit(csel(X7, X13, X7, Cond::Ge));
+        b.emit(csel(X6, X14, X6, Cond::Ge));
+    } else {
+        b.load_imm(X9, u64::MAX);
+        b.emit(cmp_imm(X2, 128));
+        b.emit(csel(X7, X9, X7, Cond::Ge));
+        b.emit(csel(X6, X9, X6, Cond::Ge));
+        b.emit(cmp_imm(X11, 0));
+        b.emit(csel(X7, XZR, X7, Cond::Lt));
+        b.emit(csel(X6, XZR, X6, Cond::Lt));
+    }
+    // A NaN is above the infinity, with the sign gone.
+    if double {
+        b.emit(lsl_imm(X9, X0, 1));
+        b.emit(movz(X10, 0xFFE0, 3));
+    } else {
+        b.emit(lsl_imm(X9, X0, 33));
+        b.emit(movz(X10, 0xFF00, 3));
+    }
+    b.emit(cmp_reg(X9, X10));
+    b.emit(csel(X0, XZR, X7, Cond::Hi));
+    b.emit(csel(X1, XZR, X6, Cond::Hi));
+}
+
+/// 128 bits to the nearest float, rounded once. The number is shifted up until its top one is at the top, the
+/// top 64 bits get a one at the bottom if the rest is not 0, and one `ucvtf` rounds them, to even, as the
+/// number would be. A multiplication by a power of two, which is exact, puts the point back.
+fn emit_128_to_float(b: &mut CodeBuf, signed: bool, double: bool) {
+    if signed {
+        b.emit(lsr_imm(X7, X1, 63));
+        b.emit(subs_reg(X2, XZR, X0));
+        b.emit(sbc_reg(X3, XZR, X1));
+        b.emit(cmp_imm(X1, 0));
+        b.emit(csel(X0, X2, X0, Cond::Lt));
+        b.emit(csel(X1, X3, X1, Cond::Lt));
+    }
+    b.emit(cmp_imm(X1, 0));
+    b.emit(csel(X2, X0, X1, Cond::Eq)); // the high half, or the low half if that is 0
+    b.emit(csel(X3, XZR, X0, Cond::Eq)); // the rest
+    b.emit(movz(X4, 64, 0));
+    b.emit(csel(X4, X4, XZR, Cond::Eq)); // how far it was moved
+    b.emit(clz(X5, X2));
+    b.emit(lslv(X2, X2, X5));
+    b.emit(lsr_imm(X6, X3, 1));
+    b.emit(mvn_reg(X9, X5));
+    b.emit(lsrv(X6, X6, X9));
+    b.emit(orr_reg(X2, X2, X6));
+    b.emit(lslv(X3, X3, X5));
+    b.emit(cmp_imm(X3, 0));
+    b.emit(cset(X3, Cond::Ne));
+    b.emit(orr_reg(X2, X2, X3));
+    b.emit(ucvtf(true, double, 0, X2));
+    b.emit(add_reg(X4, X4, X5));
+    b.load_imm(X9, if double { 1087 } else { 191 });
+    b.emit(sub_reg(X9, X9, X4));
+    b.emit(lsl_imm(X9, X9, if double { 52 } else { 23 }));
+    b.emit(fmov_from_gpr(double, 1, X9));
+    b.emit(fmul(double, 0, 0, 1));
+    b.emit(fmov_to_gpr(double, X0, 0));
+    if signed {
+        b.emit(lsl_imm(X7, X7, if double { 63 } else { 31 }));
+        b.emit(orr_reg(X0, X0, X7));
+    }
+}
+
 // ---- Atomics (ARMv8.1 LSE or ARMv8.0-A LL/SC; addr in X1, value in X2, expected in X0 for CAS; result in X0)
 
 pub fn emit_atomic_load(b: &mut CodeBuf, w: Width) {
