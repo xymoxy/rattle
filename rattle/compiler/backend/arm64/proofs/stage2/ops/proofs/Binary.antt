@@ -8,21 +8,24 @@
 from Prim.Native.Nat use suc, zero
 from Rattle.arm64_ops.crate.proofs use
     binary_done, bits_agree, bits_ge8, emits_none, emits_seq, load_imm_emits, mode_cases, signed_agree, wsub_eq
-from Rattle.arm64_buf.specs use PatchesInBounds, imm_words, patch_word
+from Rattle.arm64_buf.specs use EmitsBranchTo, PatchesInBounds, imm_words, patch_word
 from Rattle.arm64_buf.types use BranchKind
+from Rattle.arm64_ops.specs.DivRemProof use is_sat_mode_dr, mk_div, mk_rem
 from Rattle.arm64_ops.specs use
-    EmitsBinaryInt, binary_int_words, bits_spec, handled_binary, is_signed_spec, mask_words, extend_words,
-    rol_small_words, ror_small_words, sat_add_i64_words, sat_mul_i64_words, sat_sub_i64_words,
+    EmitsBinaryInt, EmitsBinaryIntOrDivRem, binary_int_words, binary_to_any, bits_spec, handled_binary, handled_binary_any, is_signed_spec, mask_words, extend_words,
+    rol_small_words, ror_small_words, sat_add_i64_words, sat_mul_i64_words, sat_sdiv_words, sat_sub_i64_words,
     signed_max_spec, signed_min_spec, small_int, unsigned_max_spec
 from Rattle.arm64_ops.specs.BinaryBridge use binary_int_correct
+from Rattle.arm64_ops.specs.DivRem use EmitsDivRem, handled_div_rem, small_int_dr
 from Rattle.arm64_ops.specs.Window use EmitsWindow, EmitsWords, buf_app_of_words, buf_app_patches_in_bounds, emits_one_branch, emits_win_prepend, emits_window
 from Rattle.arm64_ops.types use BinaryOp, IntTy, Mode
 from Rattle.arm64_encoders.types use Cond, Width
 from RattleIntegers.Integer use pos
 from std.Option use some
-from Rattle.arm64_encoders.specs.Words use w_add_reg, w_adds_reg, w_and_reg, w_asr_imm, w_asrv, w_cmp_imm, w_cmp_reg, w_csel, w_cset, w_eor_reg, w_lslv, w_lsrv, w_mov_reg, w_movz, w_mul, w_mvn_reg, w_orr_reg, w_rorv, w_rorv32, w_smulh, w_sub_reg, w_subs_reg, w_umulh, w_uxt
+from Rattle.arm64_encoders.specs.Words use w_add_reg, w_adds_reg, w_and_reg, w_asr_imm, w_asrv, w_cmp_imm, w_cmp_reg, w_csel, w_cset, w_eor_reg, w_lslv, w_lsrv, w_mov_reg, w_movz, w_msub, w_mul, w_mvn_reg, w_orr_reg, w_rorv, w_rorv32, w_sdiv, w_smulh, w_sub_reg, w_subs_reg, w_udiv, w_umulh, w_uxt
 from RattleGenerated.Prelude use ThisTarget, [], eqb, inl, inr, length, ltb, refl, true, ◌+◌, ◌++◌, ◌-◌, ◌∷◌, ◌≡◌
 from std.Bool use cond, false, false≢true
+from std.Logic use ◌⊎◌
 from std.Path use ap, subst, sym, ◌∙◌
 
 mod Binary ⦃this_target : ThisTarget⦄ where
@@ -36,23 +39,20 @@ mod _ where
   emit_binary_int-returns known =
       let (hhandled, hpib) = known.requires in
       let fin_w = λ (op : BinaryOp) (e : EmitsWindow known.args.b.old known.args.b.new (binary_int_words op known.args.ity))
-          (same : known.args.op ≡ op).
-        subst (λ o. EmitsBinaryInt known.args.b.old known.args.b.new o known.args.ity) (sym same)
-          (binary_int_words op known.args.ity, e,
-           binary_int_correct op known.args.ity
-             (subst (λ o. handled_binary o known.args.ity ≡ true) same hhandled)) in
+          (same : known.args.op ≡ op) (h : handled_binary op known.args.ity ≡ true).
+        subst (λ o. EmitsBinaryIntOrDivRem known.args.b.old known.args.b.new o known.args.ity) (sym same)
+          (binary_to_any known.args.b.old known.args.b.new op known.args.ity h (binary_int_words op known.args.ity, e, binary_int_correct op known.args.ity h)) in
       let fin = λ (op : BinaryOp) (e : EmitsWords known.args.b.old known.args.b.new (binary_int_words op known.args.ity))
-          (same : known.args.op ≡ op).
-        subst (λ o. EmitsBinaryInt known.args.b.old known.args.b.new o known.args.ity) (sym same)
-          (binary_done known.args.b.old known.args.b.new op known.args.ity
-            (subst (λ o. handled_binary o known.args.ity ≡ true) same hhandled) hpib e) in
+          (same : known.args.op ≡ op) (h : handled_binary op known.args.ity ≡ true).
+        subst (λ o. EmitsBinaryIntOrDivRem known.args.b.old known.args.b.new o known.args.ity) (sym same)
+          (binary_to_any known.args.b.old known.args.b.new op known.args.ity h (binary_done known.args.b.old known.args.b.new op known.args.ity h hpib e)) in
       elim known.after-match-op.branch [
 
         | inl way ↦
           let hb = (known.int_bits-bits.ensures.value ∙ bits_agree known.args.ity) in
           let hs = (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) in
           let hsm : small_int known.args.ity ≡ true =
-            subst (λ o. handled_binary o known.args.ity ≡ true) (way.in-Add.is ∙ ap BinaryOp.Add way.in-Saturating.is) hhandled in
+            subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Add.is ∙ ap BinaryOp.Add way.in-Saturating.is) hhandled in
           let ew : EmitsWindow known.args.b.old known.args.b.new (binary_int_words (BinaryOp.Add Mode.Saturating) known.args.ity) = elim way.if-signed.branch [
             | inl sw ↦
                 let hsig : is_signed_spec known.args.ity ≡ true = sym hs ∙ sw.if-signed.is in
@@ -101,19 +101,19 @@ mod _ where
                 let eu = emits_window known.args.b.old known.args.b.new (((((mask_words 0 0 known.args.ity ++ mask_words 1 1 known.args.ity) ++ [ w_adds_reg 2 0 1 ]) ++ imm_words 9 (unsigned_max_spec known.args.ity)) ++ cond (eqb (bits_spec known.args.ity) 64) ([ w_csel 0 9 2 Cond.Hs ]) (([ w_cmp_reg 2 9 ] ++ [ w_csel 0 9 2 Cond.Hi ])))) hpib ((emits_seq known.args.b.old uw.borrow-load_imm-else-signed.new known.args.b.new (emits_seq known.args.b.old uw.borrow-emit-else-signed.new uw.borrow-load_imm-else-signed.new (emits_seq known.args.b.old uw.borrow-mask_int-else-signed-2.new uw.borrow-emit-else-signed.new (emits_seq known.args.b.old uw.borrow-mask_int-else-signed.new uw.borrow-mask_int-else-signed-2.new uw.mask_int-else-signed.ensures.value uw.mask_int-else-signed-2.ensures.value) (subst (λ r. EmitsWords uw.borrow-mask_int-else-signed-2.new uw.borrow-emit-else-signed.new [ r ]) uw.adds_reg-else-signed.ensures.word uw.emit-else-signed.ensures.value)) (subst (λ v. EmitsWords uw.borrow-emit-else-signed.new uw.borrow-load_imm-else-signed.new (imm_words 9 v)) uw.unsigned_max.ensures.value (load_imm_emits uw.borrow-emit-else-signed.new uw.borrow-load_imm-else-signed.new 9 uw.unsigned_max.result uw.load_imm-else-signed.ensures.value uw.load_imm-else-signed.ensures.words))) (elim uw.if-bits-eq64.branch [ inl w1 ↦ subst (λ c. EmitsWords uw.borrow-load_imm-else-signed.new known.args.b.new (cond c ([ w_csel 0 9 2 Cond.Hs ]) (([ w_cmp_reg 2 9 ] ++ [ w_csel 0 9 2 Cond.Hi ])))) (sym (let hc : eqb (bits_spec known.args.ity) 64 ≡ true = grind_qf only (w1.if-bits-eq64.is, (known.int_bits-bits.ensures.value ∙ bits_agree known.args.ity)) in hc)) ((subst (λ r. EmitsWords uw.borrow-load_imm-else-signed.new known.args.b.new [ r ]) w1.csel-then-bits-eq64.ensures.word w1.emit-then-bits-eq64.ensures.value)) | inr w2 ↦ subst (λ c. EmitsWords uw.borrow-load_imm-else-signed.new known.args.b.new (cond c ([ w_csel 0 9 2 Cond.Hs ]) (([ w_cmp_reg 2 9 ] ++ [ w_csel 0 9 2 Cond.Hi ])))) (sym (let hc : eqb (bits_spec known.args.ity) 64 ≡ false = grind_qf only (w2.if-bits-eq64.is, (known.int_bits-bits.ensures.value ∙ bits_agree known.args.ity)) in hc)) ((emits_seq uw.borrow-load_imm-else-signed.new w2.borrow-emit-else-bits-eq64.new known.args.b.new (subst (λ r. EmitsWords uw.borrow-load_imm-else-signed.new w2.borrow-emit-else-bits-eq64.new [ r ]) w2.cmp_reg-else-bits-eq64.ensures.word w2.emit-else-bits-eq64.ensures.value) (subst (λ r. EmitsWords w2.borrow-emit-else-bits-eq64.new known.args.b.new [ r ]) w2.csel-else-bits-eq64.ensures.word w2.emit-else-bits-eq64-2.ensures.value))) ]))) in
                 subst (λ s. EmitsWindow known.args.b.old known.args.b.new (cond s ((extend_words 0 0 known.args.ity ++ extend_words 1 1 known.args.ity) ++ cond (ltb (bits_spec known.args.ity) 64) (((((((([ w_add_reg 0 0 1 ] ++ imm_words 9 (signed_max_spec known.args.ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Gt ]) ++ imm_words 9 (signed_min_spec known.args.ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Lt ]) ++ mask_words 0 0 known.args.ity)) (sat_add_i64_words)) (((((mask_words 0 0 known.args.ity ++ mask_words 1 1 known.args.ity) ++ [ w_adds_reg 2 0 1 ]) ++ imm_words 9 (unsigned_max_spec known.args.ity)) ++ cond (eqb (bits_spec known.args.ity) 64) ([ w_csel 0 9 2 Cond.Hs ]) (([ w_cmp_reg 2 9 ] ++ [ w_csel 0 9 2 Cond.Hi ])))))) (sym huns) eu
           ] in
-          fin_w (BinaryOp.Add Mode.Saturating) ew (way.in-Add.is ∙ ap BinaryOp.Add way.in-Saturating.is)
+          fin_w (BinaryOp.Add Mode.Saturating) ew (way.in-Add.is ∙ ap BinaryOp.Add way.in-Saturating.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Add.is ∙ ap BinaryOp.Add way.in-Saturating.is) hhandled)
         | inr (inl way) ↦
           let e : EmitsWords known.args.b.old known.args.b.new (([ w_add_reg 0 0 1 ] ++ mask_words 0 0 known.args.ity)) = (emits_seq known.args.b.old way.borrow-emit-else-op.new known.args.b.new (subst (λ r. EmitsWords known.args.b.old way.borrow-emit-else-op.new [ r ]) way.add_reg-else-op.ensures.word way.emit-else-op.ensures.value) way.mask_int-else-op.ensures.value) in
           elim way.in_default.is [
-          | inl a ↦ fin (BinaryOp.Add Mode.Strict) e (way.in-Add.is ∙ ap BinaryOp.Add a.is)
-          | inr (inl a) ↦ fin (BinaryOp.Add Mode.Wrapping) e (way.in-Add.is ∙ ap BinaryOp.Add a.is)
-          | inr (inr a) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (way.in-Add.is ∙ ap BinaryOp.Add a.is) hhandled))
+          | inl a ↦ fin (BinaryOp.Add Mode.Strict) e (way.in-Add.is ∙ ap BinaryOp.Add a.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Add.is ∙ ap BinaryOp.Add a.is) hhandled)
+          | inr (inl a) ↦ fin (BinaryOp.Add Mode.Wrapping) e (way.in-Add.is ∙ ap BinaryOp.Add a.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Add.is ∙ ap BinaryOp.Add a.is) hhandled)
+          | inr (inr a) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Add.is ∙ ap BinaryOp.Add a.is) hhandled))
           ]
         | inr (inr (inl way)) ↦
           let hb = (known.int_bits-bits.ensures.value ∙ bits_agree known.args.ity) in
           let hs = (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) in
           let hsm : small_int known.args.ity ≡ true =
-            subst (λ o. handled_binary o known.args.ity ≡ true) (way.in-Sub.is ∙ ap BinaryOp.Sub way.in-Saturating-op.is) hhandled in
+            subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Sub.is ∙ ap BinaryOp.Sub way.in-Saturating-op.is) hhandled in
           let ew : EmitsWindow known.args.b.old known.args.b.new (binary_int_words (BinaryOp.Sub Mode.Saturating) known.args.ity) = elim way.if-signed-in-Saturating.branch [
             | inl sw ↦
                 let hsig : is_signed_spec known.args.ity ≡ true = sym hs ∙ sw.if-signed-in-Saturating.is in
@@ -162,19 +162,19 @@ mod _ where
                 let eu = emits_window known.args.b.old known.args.b.new (((((mask_words 0 0 known.args.ity ++ mask_words 1 1 known.args.ity) ++ [ w_subs_reg 2 0 1 ]) ++ [ w_movz 9 0 0 ]) ++ [ w_csel 0 2 9 Cond.Hs ])) hpib ((emits_seq known.args.b.old uw.borrow-emit-else-signed-3.new known.args.b.new (emits_seq known.args.b.old uw.borrow-emit-else-signed-2.new uw.borrow-emit-else-signed-3.new (emits_seq known.args.b.old uw.borrow-mask_int-else-signed-4.new uw.borrow-emit-else-signed-2.new (emits_seq known.args.b.old uw.borrow-mask_int-else-signed-3.new uw.borrow-mask_int-else-signed-4.new uw.mask_int-else-signed-3.ensures.value uw.mask_int-else-signed-4.ensures.value) (subst (λ r. EmitsWords uw.borrow-mask_int-else-signed-4.new uw.borrow-emit-else-signed-2.new [ r ]) uw.subs_reg-else-signed.ensures.word uw.emit-else-signed-2.ensures.value)) (subst (λ r. EmitsWords uw.borrow-emit-else-signed-2.new uw.borrow-emit-else-signed-3.new [ r ]) uw.movz.ensures.word uw.emit-else-signed-3.ensures.value)) (subst (λ r. EmitsWords uw.borrow-emit-else-signed-3.new known.args.b.new [ r ]) uw.csel-else-signed.ensures.word uw.emit-else-signed-4.ensures.value))) in
                 subst (λ s. EmitsWindow known.args.b.old known.args.b.new (cond s ((extend_words 0 0 known.args.ity ++ extend_words 1 1 known.args.ity) ++ cond (ltb (bits_spec known.args.ity) 64) (((((((([ w_sub_reg 0 0 1 ] ++ imm_words 9 (signed_max_spec known.args.ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Gt ]) ++ imm_words 9 (signed_min_spec known.args.ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Lt ]) ++ mask_words 0 0 known.args.ity)) (sat_sub_i64_words)) (((((mask_words 0 0 known.args.ity ++ mask_words 1 1 known.args.ity) ++ [ w_subs_reg 2 0 1 ]) ++ [ w_movz 9 0 0 ]) ++ [ w_csel 0 2 9 Cond.Hs ])))) (sym huns) eu
           ] in
-          fin_w (BinaryOp.Sub Mode.Saturating) ew (way.in-Sub.is ∙ ap BinaryOp.Sub way.in-Saturating-op.is)
+          fin_w (BinaryOp.Sub Mode.Saturating) ew (way.in-Sub.is ∙ ap BinaryOp.Sub way.in-Saturating-op.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Sub.is ∙ ap BinaryOp.Sub way.in-Saturating-op.is) hhandled)
         | inr (inr (inr (inl way))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new (([ w_sub_reg 0 0 1 ] ++ mask_words 0 0 known.args.ity)) = (emits_seq known.args.b.old way.borrow-emit-else-op-2.new known.args.b.new (subst (λ r. EmitsWords known.args.b.old way.borrow-emit-else-op-2.new [ r ]) way.sub_reg-else-op.ensures.word way.emit-else-op-2.ensures.value) way.mask_int-else-op-2.ensures.value) in
           elim way.in_default-op.is [
-          | inl a ↦ fin (BinaryOp.Sub Mode.Strict) e (way.in-Sub.is ∙ ap BinaryOp.Sub a.is)
-          | inr (inl a) ↦ fin (BinaryOp.Sub Mode.Wrapping) e (way.in-Sub.is ∙ ap BinaryOp.Sub a.is)
-          | inr (inr a) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (way.in-Sub.is ∙ ap BinaryOp.Sub a.is) hhandled))
+          | inl a ↦ fin (BinaryOp.Sub Mode.Strict) e (way.in-Sub.is ∙ ap BinaryOp.Sub a.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Sub.is ∙ ap BinaryOp.Sub a.is) hhandled)
+          | inr (inl a) ↦ fin (BinaryOp.Sub Mode.Wrapping) e (way.in-Sub.is ∙ ap BinaryOp.Sub a.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Sub.is ∙ ap BinaryOp.Sub a.is) hhandled)
+          | inr (inr a) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Sub.is ∙ ap BinaryOp.Sub a.is) hhandled))
           ]
         | inr (inr (inr (inr (inl way)))) ↦
           let hb = (known.int_bits-bits.ensures.value ∙ bits_agree known.args.ity) in
           let hs = (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) in
           let hsm : small_int known.args.ity ≡ true =
-            subst (λ o. handled_binary o known.args.ity ≡ true) (way.in-Mul.is ∙ ap BinaryOp.Mul way.in-Saturating-op-2.is) hhandled in
+            subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Mul.is ∙ ap BinaryOp.Mul way.in-Saturating-op-2.is) hhandled in
           let ew : EmitsWindow known.args.b.old known.args.b.new (binary_int_words (BinaryOp.Mul Mode.Saturating) known.args.ity) = elim way.if-signed-in-Saturating-2.branch [
             | inl sw ↦
                 let hsig : is_signed_spec known.args.ity ≡ true = sym hs ∙ sw.if-signed-in-Saturating-2.is in
@@ -223,45 +223,177 @@ mod _ where
                 let eu = emits_window known.args.b.old known.args.b.new (((((mask_words 0 0 known.args.ity ++ mask_words 1 1 known.args.ity) ++ [ w_mul 2 0 1 ]) ++ imm_words 9 (unsigned_max_spec known.args.ity)) ++ cond (eqb (bits_spec known.args.ity) 64) ((([ w_umulh 3 0 1 ] ++ [ w_cmp_imm 3 0 ]) ++ [ w_csel 0 2 9 Cond.Eq ])) (([ w_cmp_reg 2 9 ] ++ [ w_csel 0 9 2 Cond.Hi ])))) hpib ((emits_seq known.args.b.old uw.borrow-load_imm-else-signed-2.new known.args.b.new (emits_seq known.args.b.old uw.borrow-emit-else-signed-5.new uw.borrow-load_imm-else-signed-2.new (emits_seq known.args.b.old uw.borrow-mask_int-else-signed-6.new uw.borrow-emit-else-signed-5.new (emits_seq known.args.b.old uw.borrow-mask_int-else-signed-5.new uw.borrow-mask_int-else-signed-6.new uw.mask_int-else-signed-5.ensures.value uw.mask_int-else-signed-6.ensures.value) (subst (λ r. EmitsWords uw.borrow-mask_int-else-signed-6.new uw.borrow-emit-else-signed-5.new [ r ]) uw.mul-else-signed.ensures.word uw.emit-else-signed-5.ensures.value)) (subst (λ v. EmitsWords uw.borrow-emit-else-signed-5.new uw.borrow-load_imm-else-signed-2.new (imm_words 9 v)) uw.unsigned_max-else-signed.ensures.value (load_imm_emits uw.borrow-emit-else-signed-5.new uw.borrow-load_imm-else-signed-2.new 9 uw.unsigned_max-else-signed.result uw.load_imm-else-signed-2.ensures.value uw.load_imm-else-signed-2.ensures.words))) (elim uw.if-bits-eq64-else-signed.branch [ inl w1 ↦ subst (λ c. EmitsWords uw.borrow-load_imm-else-signed-2.new known.args.b.new (cond c ((([ w_umulh 3 0 1 ] ++ [ w_cmp_imm 3 0 ]) ++ [ w_csel 0 2 9 Cond.Eq ])) (([ w_cmp_reg 2 9 ] ++ [ w_csel 0 9 2 Cond.Hi ])))) (sym (let hc : eqb (bits_spec known.args.ity) 64 ≡ true = grind_qf only (w1.if-bits-eq64-else-signed.is, (known.int_bits-bits.ensures.value ∙ bits_agree known.args.ity)) in hc)) ((emits_seq uw.borrow-load_imm-else-signed-2.new w1.borrow-emit-then-bits-eq64-3.new known.args.b.new (emits_seq uw.borrow-load_imm-else-signed-2.new w1.borrow-emit-then-bits-eq64-2.new w1.borrow-emit-then-bits-eq64-3.new (subst (λ r. EmitsWords uw.borrow-load_imm-else-signed-2.new w1.borrow-emit-then-bits-eq64-2.new [ r ]) w1.umulh.ensures.word w1.emit-then-bits-eq64-2.ensures.value) (subst (λ r. EmitsWords w1.borrow-emit-then-bits-eq64-2.new w1.borrow-emit-then-bits-eq64-3.new [ r ]) w1.cmp_imm-then-bits-eq64.ensures.word w1.emit-then-bits-eq64-3.ensures.value)) (subst (λ r. EmitsWords w1.borrow-emit-then-bits-eq64-3.new known.args.b.new [ r ]) w1.csel-then-bits-eq64-2.ensures.word w1.emit-then-bits-eq64-4.ensures.value))) | inr w2 ↦ subst (λ c. EmitsWords uw.borrow-load_imm-else-signed-2.new known.args.b.new (cond c ((([ w_umulh 3 0 1 ] ++ [ w_cmp_imm 3 0 ]) ++ [ w_csel 0 2 9 Cond.Eq ])) (([ w_cmp_reg 2 9 ] ++ [ w_csel 0 9 2 Cond.Hi ])))) (sym (let hc : eqb (bits_spec known.args.ity) 64 ≡ false = grind_qf only (w2.if-bits-eq64-else-signed.is, (known.int_bits-bits.ensures.value ∙ bits_agree known.args.ity)) in hc)) ((emits_seq uw.borrow-load_imm-else-signed-2.new w2.borrow-emit-else-bits-eq64-3.new known.args.b.new (subst (λ r. EmitsWords uw.borrow-load_imm-else-signed-2.new w2.borrow-emit-else-bits-eq64-3.new [ r ]) w2.cmp_reg-else-bits-eq64-2.ensures.word w2.emit-else-bits-eq64-3.ensures.value) (subst (λ r. EmitsWords w2.borrow-emit-else-bits-eq64-3.new known.args.b.new [ r ]) w2.csel-else-bits-eq64-2.ensures.word w2.emit-else-bits-eq64-4.ensures.value))) ]))) in
                 subst (λ s. EmitsWindow known.args.b.old known.args.b.new (cond s ((extend_words 0 0 known.args.ity ++ extend_words 1 1 known.args.ity) ++ cond (ltb (bits_spec known.args.ity) 64) (((((((([ w_mul 0 0 1 ] ++ imm_words 9 (signed_max_spec known.args.ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Gt ]) ++ imm_words 9 (signed_min_spec known.args.ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Lt ]) ++ mask_words 0 0 known.args.ity)) (sat_mul_i64_words)) (((((mask_words 0 0 known.args.ity ++ mask_words 1 1 known.args.ity) ++ [ w_mul 2 0 1 ]) ++ imm_words 9 (unsigned_max_spec known.args.ity)) ++ cond (eqb (bits_spec known.args.ity) 64) ((([ w_umulh 3 0 1 ] ++ [ w_cmp_imm 3 0 ]) ++ [ w_csel 0 2 9 Cond.Eq ])) (([ w_cmp_reg 2 9 ] ++ [ w_csel 0 9 2 Cond.Hi ])))))) (sym huns) eu
           ] in
-          fin_w (BinaryOp.Mul Mode.Saturating) ew (way.in-Mul.is ∙ ap BinaryOp.Mul way.in-Saturating-op-2.is)
+          fin_w (BinaryOp.Mul Mode.Saturating) ew (way.in-Mul.is ∙ ap BinaryOp.Mul way.in-Saturating-op-2.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Mul.is ∙ ap BinaryOp.Mul way.in-Saturating-op-2.is) hhandled)
         | inr (inr (inr (inr (inr (inl way))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new (([ w_mul 0 0 1 ] ++ mask_words 0 0 known.args.ity)) = (emits_seq known.args.b.old way.borrow-emit-else-op-3.new known.args.b.new (subst (λ r. EmitsWords known.args.b.old way.borrow-emit-else-op-3.new [ r ]) way.mul-else-op.ensures.word way.emit-else-op-3.ensures.value) way.mask_int-else-op-3.ensures.value) in
           elim way.in_default-op-2.is [
-          | inl a ↦ fin (BinaryOp.Mul Mode.Strict) e (way.in-Mul.is ∙ ap BinaryOp.Mul a.is)
-          | inr (inl a) ↦ fin (BinaryOp.Mul Mode.Wrapping) e (way.in-Mul.is ∙ ap BinaryOp.Mul a.is)
-          | inr (inr a) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (way.in-Mul.is ∙ ap BinaryOp.Mul a.is) hhandled))
+          | inl a ↦ fin (BinaryOp.Mul Mode.Strict) e (way.in-Mul.is ∙ ap BinaryOp.Mul a.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Mul.is ∙ ap BinaryOp.Mul a.is) hhandled)
+          | inr (inl a) ↦ fin (BinaryOp.Mul Mode.Wrapping) e (way.in-Mul.is ∙ ap BinaryOp.Mul a.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Mul.is ∙ ap BinaryOp.Mul a.is) hhandled)
+          | inr (inr a) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Mul.is ∙ ap BinaryOp.Mul a.is) hhandled))
           ]
         | inr (inr (inr (inr (inr (inr (inl way)))))) ↦
-          absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (way.in-Div.is) hhandled))
+          let hmode_all : (way.in-Div.field-0 ≡ Mode.Strict) ⊎ (way.in-Div.field-0 ≡ Mode.Wrapping) ⊎ (way.in-Div.field-0 ≡ Mode.Saturating) ⊎ (way.in-Div.field-0 ≡ Mode.AnyNan) = mode_cases way.in-Div.field-0 in
+          let hh_div : handled_div_rem (BinaryOp.Div way.in-Div.field-0) known.args.ity ≡ true = subst (λ o. handled_binary_any o known.args.ity ≡ true) way.in-Div.is hhandled in
+          elim hmode_all [
+            | inr (inr (inr man)) ↦ absurd (false≢true (subst (λ mo. handled_div_rem (BinaryOp.Div mo) known.args.ity ≡ true) man hh_div))
+            | inl m ↦
+                let hmode : (way.in-Div.field-0 ≡ Mode.Strict) ⊎ (way.in-Div.field-0 ≡ Mode.Wrapping) ⊎ (way.in-Div.field-0 ≡ Mode.Saturating) = inl m in
+                let hsm : small_int_dr known.args.ity ≡ true = subst (λ mo. handled_div_rem (BinaryOp.Div mo) known.args.ity ≡ true) m hh_div in
+                let hs = known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity in
+                let (nl, n_l, n_w, n_p, n_f, n_a, n_x, n_s) = way.new_label-nz.ensures.value in
+                let (c4w, c4p, c4l, c4f, _, c4x, c4s) = way.cbnz.ensures.value in
+                let hjm = subst (λ t. EmitsBranchTo way.borrow-cbnz.new way.borrow-jump_item.new t false) way.rt_key.ensures.value way.jump_item.ensures.value in
+                let (c6w, _, c6p, c6f, c6x, c6s, c6lb) = way.bind-in-Div.ensures.value in
+                let epost : EmitsWords way.borrow-bind-in-Div.new way.after-if-signed-in-Div.b (cond (is_signed_spec known.args.ity) (cond (is_sat_mode_dr way.in-Div.field-0) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ]) =
+                  elim way.after-if-signed-in-Div.branch [
+                    | inl satw ↦
+                        let hm_sat : way.in-Div.field-0 ≡ Mode.Saturating = elim satw.matches!after-match-op.branch [ | inl mw ↦ mw.matches!in-Saturating.is | inr mw ↦ absurd (false≢true (sym mw.value-is ∙ satw.matches!if.is)) ] in
+                        absurd (false≢true (grind_qf only (m, hm_sat)))
+                    | inr nsw ↦
+                        let ep : EmitsWords way.borrow-bind-in-Div.new nsw.if-signed-else-signed.b (cond (is_signed_spec known.args.ity) (cond (is_sat_mode_dr way.in-Div.field-0) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ]) = elim nsw.if-signed-else-signed.branch [
+                          | inl sw ↦
+                              let hsig : is_signed_spec known.args.ity ≡ true = sym hs ∙ sw.if-signed-else-signed.is in
+                              let e1 = subst (λ r. EmitsWords way.borrow-bind-in-Div.new sw.borrow-emit-then-signed.new [ r ]) sw.sdiv.ensures.word sw.emit-then-signed.ensures.value in
+                              subst (λ bb. EmitsWords way.borrow-bind-in-Div.new bb _) (sym sw.b-is) (subst (λ sg. EmitsWords way.borrow-bind-in-Div.new sw.borrow-emit-then-signed.new (cond sg (cond (is_sat_mode_dr way.in-Div.field-0) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ])) (sym hsig) (subst (λ mo. EmitsWords way.borrow-bind-in-Div.new sw.borrow-emit-then-signed.new (cond (is_sat_mode_dr mo) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ])) (sym m) e1))
+                          | inr uw ↦
+                              let huns : is_signed_spec known.args.ity ≡ false = sym hs ∙ uw.if-signed-else-signed.is in
+                              let e1 = subst (λ r. EmitsWords way.borrow-bind-in-Div.new uw.borrow-emit-else-signed-6.new [ r ]) uw.udiv.ensures.word uw.emit-else-signed-6.ensures.value in
+                              subst (λ bb. EmitsWords way.borrow-bind-in-Div.new bb _) (sym uw.b-is) (subst (λ sg. EmitsWords way.borrow-bind-in-Div.new uw.borrow-emit-else-signed-6.new (cond sg (cond (is_sat_mode_dr way.in-Div.field-0) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ])) (sym huns) e1)
+                        ] in
+                        subst (λ bb. EmitsWords way.borrow-bind-in-Div.new bb _) (sym nsw.b-is) ep
+                  ] in
+                subst (λ o. EmitsBinaryIntOrDivRem known.args.b.old known.args.b.new o known.args.ity) (sym way.in-Div.is)
+                  (mk_div way.in-Div.field-0 known.args.ity known.args.b.old way.borrow-extend_int-in-Div.new way.borrow-extend_int-in-Div-2.new way.borrow-new_label-in-Div.new way.borrow-cbnz.new way.borrow-jump_item.new way.borrow-bind-in-Div.new way.after-if-signed-in-Div.b known.args.b.new way.new_label-nz.result hmode hsm hpib way.extend_int-in-Div.ensures.value way.extend_int-in-Div-2.ensures.value nl n_l n_w n_p n_f n_x n_s c4w c4p c4l c4f c4x c4s hjm c6lb c6w c6p c6f c6x c6s epost way.mask_int-in-Div.ensures.value)
+            | inr (inl m) ↦
+                let hmode : (way.in-Div.field-0 ≡ Mode.Strict) ⊎ (way.in-Div.field-0 ≡ Mode.Wrapping) ⊎ (way.in-Div.field-0 ≡ Mode.Saturating) = inr (inl m) in
+                let hsm : small_int_dr known.args.ity ≡ true = subst (λ mo. handled_div_rem (BinaryOp.Div mo) known.args.ity ≡ true) m hh_div in
+                let hs = known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity in
+                let (nl, n_l, n_w, n_p, n_f, n_a, n_x, n_s) = way.new_label-nz.ensures.value in
+                let (c4w, c4p, c4l, c4f, _, c4x, c4s) = way.cbnz.ensures.value in
+                let hjm = subst (λ t. EmitsBranchTo way.borrow-cbnz.new way.borrow-jump_item.new t false) way.rt_key.ensures.value way.jump_item.ensures.value in
+                let (c6w, _, c6p, c6f, c6x, c6s, c6lb) = way.bind-in-Div.ensures.value in
+                let epost : EmitsWords way.borrow-bind-in-Div.new way.after-if-signed-in-Div.b (cond (is_signed_spec known.args.ity) (cond (is_sat_mode_dr way.in-Div.field-0) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ]) =
+                  elim way.after-if-signed-in-Div.branch [
+                    | inl satw ↦
+                        let hm_sat : way.in-Div.field-0 ≡ Mode.Saturating = elim satw.matches!after-match-op.branch [ | inl mw ↦ mw.matches!in-Saturating.is | inr mw ↦ absurd (false≢true (sym mw.value-is ∙ satw.matches!if.is)) ] in
+                        absurd (false≢true (grind_qf only (m, hm_sat)))
+                    | inr nsw ↦
+                        let ep : EmitsWords way.borrow-bind-in-Div.new nsw.if-signed-else-signed.b (cond (is_signed_spec known.args.ity) (cond (is_sat_mode_dr way.in-Div.field-0) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ]) = elim nsw.if-signed-else-signed.branch [
+                          | inl sw ↦
+                              let hsig : is_signed_spec known.args.ity ≡ true = sym hs ∙ sw.if-signed-else-signed.is in
+                              let e1 = subst (λ r. EmitsWords way.borrow-bind-in-Div.new sw.borrow-emit-then-signed.new [ r ]) sw.sdiv.ensures.word sw.emit-then-signed.ensures.value in
+                              subst (λ bb. EmitsWords way.borrow-bind-in-Div.new bb _) (sym sw.b-is) (subst (λ sg. EmitsWords way.borrow-bind-in-Div.new sw.borrow-emit-then-signed.new (cond sg (cond (is_sat_mode_dr way.in-Div.field-0) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ])) (sym hsig) (subst (λ mo. EmitsWords way.borrow-bind-in-Div.new sw.borrow-emit-then-signed.new (cond (is_sat_mode_dr mo) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ])) (sym m) e1))
+                          | inr uw ↦
+                              let huns : is_signed_spec known.args.ity ≡ false = sym hs ∙ uw.if-signed-else-signed.is in
+                              let e1 = subst (λ r. EmitsWords way.borrow-bind-in-Div.new uw.borrow-emit-else-signed-6.new [ r ]) uw.udiv.ensures.word uw.emit-else-signed-6.ensures.value in
+                              subst (λ bb. EmitsWords way.borrow-bind-in-Div.new bb _) (sym uw.b-is) (subst (λ sg. EmitsWords way.borrow-bind-in-Div.new uw.borrow-emit-else-signed-6.new (cond sg (cond (is_sat_mode_dr way.in-Div.field-0) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ])) (sym huns) e1)
+                        ] in
+                        subst (λ bb. EmitsWords way.borrow-bind-in-Div.new bb _) (sym nsw.b-is) ep
+                  ] in
+                subst (λ o. EmitsBinaryIntOrDivRem known.args.b.old known.args.b.new o known.args.ity) (sym way.in-Div.is)
+                  (mk_div way.in-Div.field-0 known.args.ity known.args.b.old way.borrow-extend_int-in-Div.new way.borrow-extend_int-in-Div-2.new way.borrow-new_label-in-Div.new way.borrow-cbnz.new way.borrow-jump_item.new way.borrow-bind-in-Div.new way.after-if-signed-in-Div.b known.args.b.new way.new_label-nz.result hmode hsm hpib way.extend_int-in-Div.ensures.value way.extend_int-in-Div-2.ensures.value nl n_l n_w n_p n_f n_x n_s c4w c4p c4l c4f c4x c4s hjm c6lb c6w c6p c6f c6x c6s epost way.mask_int-in-Div.ensures.value)
+            | inr (inr (inl m)) ↦
+                let hmode : (way.in-Div.field-0 ≡ Mode.Strict) ⊎ (way.in-Div.field-0 ≡ Mode.Wrapping) ⊎ (way.in-Div.field-0 ≡ Mode.Saturating) = inr (inr m) in
+                let hsm : small_int_dr known.args.ity ≡ true = subst (λ mo. handled_div_rem (BinaryOp.Div mo) known.args.ity ≡ true) m hh_div in
+                let hs = known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity in
+                let (nl, n_l, n_w, n_p, n_f, n_a, n_x, n_s) = way.new_label-nz.ensures.value in
+                let (c4w, c4p, c4l, c4f, _, c4x, c4s) = way.cbnz.ensures.value in
+                let hjm = subst (λ t. EmitsBranchTo way.borrow-cbnz.new way.borrow-jump_item.new t false) way.rt_key.ensures.value way.jump_item.ensures.value in
+                let (c6w, _, c6p, c6f, c6x, c6s, c6lb) = way.bind-in-Div.ensures.value in
+                let epost : EmitsWords way.borrow-bind-in-Div.new way.after-if-signed-in-Div.b (cond (is_signed_spec known.args.ity) (cond (is_sat_mode_dr way.in-Div.field-0) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ]) =
+                  elim way.after-if-signed-in-Div.branch [
+                    | inl satw ↦
+                        let hsig : is_signed_spec known.args.ity ≡ true = sym hs ∙ satw.if-signed-in-Div.is in
+                        let e1 = satw.emit_saturating_sdiv.ensures.value in
+                        subst (λ bb. EmitsWords way.borrow-bind-in-Div.new bb _) (sym satw.b-is) (subst (λ sg. EmitsWords way.borrow-bind-in-Div.new satw.borrow-emit_saturating_sdiv.new (cond sg (cond (is_sat_mode_dr way.in-Div.field-0) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ])) (sym hsig) (subst (λ mo. EmitsWords way.borrow-bind-in-Div.new satw.borrow-emit_saturating_sdiv.new (cond (is_sat_mode_dr mo) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ])) (sym m) e1))
+                    | inr nsw ↦
+                        let ep : EmitsWords way.borrow-bind-in-Div.new nsw.if-signed-else-signed.b (cond (is_signed_spec known.args.ity) (cond (is_sat_mode_dr way.in-Div.field-0) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ]) = elim nsw.if-signed-else-signed.branch [
+                          | inl sw ↦
+                              let hnosat : way.in-Div.field-0 ≡ Mode.Saturating → ⊥ = λ hs0.
+                                elim nsw.not-then-signed.branch [
+                                  | inl wf ↦ absurd (false≢true (sym wf.if-signed-in-Div.is ∙ sw.if-signed-else-signed.is))
+                                  | inr wt ↦ elim wt.matches!after-match-op.branch [
+                                      | inl mw ↦ absurd (false≢true (sym wt.matches!if.is ∙ mw.value-is))
+                                      | inr mw ↦ elim mw.matches!not-in-Div.branch [
+                                          | inl wd ↦ absurd (grind_qf only (wd.matches!in_default.is, way.in-Div.is))
+                                          | inr wd ↦ absurd (grind_qf only (wd.matches!in_default-op.is, hs0))
+                                        ]
+                                    ]
+                                ] in
+                              absurd (hnosat m)
+                          | inr uw ↦
+                              let huns : is_signed_spec known.args.ity ≡ false = sym hs ∙ uw.if-signed-else-signed.is in
+                              let e1 = subst (λ r. EmitsWords way.borrow-bind-in-Div.new uw.borrow-emit-else-signed-6.new [ r ]) uw.udiv.ensures.word uw.emit-else-signed-6.ensures.value in
+                              subst (λ bb. EmitsWords way.borrow-bind-in-Div.new bb _) (sym uw.b-is) (subst (λ sg. EmitsWords way.borrow-bind-in-Div.new uw.borrow-emit-else-signed-6.new (cond sg (cond (is_sat_mode_dr way.in-Div.field-0) (sat_sdiv_words known.args.ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ])) (sym huns) e1)
+                        ] in
+                        subst (λ bb. EmitsWords way.borrow-bind-in-Div.new bb _) (sym nsw.b-is) ep
+                  ] in
+                subst (λ o. EmitsBinaryIntOrDivRem known.args.b.old known.args.b.new o known.args.ity) (sym way.in-Div.is)
+                  (mk_div way.in-Div.field-0 known.args.ity known.args.b.old way.borrow-extend_int-in-Div.new way.borrow-extend_int-in-Div-2.new way.borrow-new_label-in-Div.new way.borrow-cbnz.new way.borrow-jump_item.new way.borrow-bind-in-Div.new way.after-if-signed-in-Div.b known.args.b.new way.new_label-nz.result hmode hsm hpib way.extend_int-in-Div.ensures.value way.extend_int-in-Div-2.ensures.value nl n_l n_w n_p n_f n_x n_s c4w c4p c4l c4f c4x c4s hjm c6lb c6w c6p c6f c6x c6s epost way.mask_int-in-Div.ensures.value)
+          ]
         | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦
-          absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (way.in-Rem.is) hhandled))
+          let hmode_all : (way.in-Rem.field-0 ≡ Mode.Strict) ⊎ (way.in-Rem.field-0 ≡ Mode.Wrapping) ⊎ (way.in-Rem.field-0 ≡ Mode.Saturating) ⊎ (way.in-Rem.field-0 ≡ Mode.AnyNan) = mode_cases way.in-Rem.field-0 in
+          let hh_rem : handled_div_rem (BinaryOp.Rem way.in-Rem.field-0) known.args.ity ≡ true = subst (λ o. handled_binary_any o known.args.ity ≡ true) way.in-Rem.is hhandled in
+          let hs = known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity in
+          let (nl, n_l, n_w, n_p, n_f, n_a, n_x, n_s) = way.new_label-nz-in-Rem.ensures.value in
+          let (c4w, c4p, c4l, c4f, _, c4x, c4s) = way.cbnz-in-Rem.ensures.value in
+          let hjm = subst (λ t. EmitsBranchTo way.borrow-cbnz-in-Rem.new way.borrow-jump_item-in-Rem.new t false) way.rt_key-in-Rem.ensures.value way.jump_item-in-Rem.ensures.value in
+          let (c6w, _, c6p, c6f, c6x, c6s, c6lb) = way.bind-in-Rem.ensures.value in
+          let ediv : EmitsWords way.borrow-bind-in-Rem.new way.if-signed-in-Rem.b (cond (is_signed_spec known.args.ity) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ]) =
+            elim way.if-signed-in-Rem.branch [
+              | inl sw ↦
+                  let hsig : is_signed_spec known.args.ity ≡ true = sym hs ∙ sw.if-signed-in-Rem.is in
+                  let e1 = subst (λ r. EmitsWords way.borrow-bind-in-Rem.new sw.borrow-emit-then-signed-2.new [ r ]) sw.sdiv-then-signed.ensures.word sw.emit-then-signed-2.ensures.value in
+                  subst (λ bb. EmitsWords way.borrow-bind-in-Rem.new bb _) (sym sw.b-is) (subst (λ sg. EmitsWords way.borrow-bind-in-Rem.new sw.borrow-emit-then-signed-2.new (cond sg [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ])) (sym hsig) e1)
+              | inr uw ↦
+                  let huns : is_signed_spec known.args.ity ≡ false = sym hs ∙ uw.if-signed-in-Rem.is in
+                  let e1 = subst (λ r. EmitsWords way.borrow-bind-in-Rem.new uw.borrow-emit-else-signed-7.new [ r ]) uw.udiv-else-signed.ensures.word uw.emit-else-signed-7.ensures.value in
+                  subst (λ bb. EmitsWords way.borrow-bind-in-Rem.new bb _) (sym uw.b-is) (subst (λ sg. EmitsWords way.borrow-bind-in-Rem.new uw.borrow-emit-else-signed-7.new (cond sg [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ])) (sym huns) e1)
+            ] in
+          let emsub = subst (λ r. EmitsWords way.if-signed-in-Rem.b way.borrow-emit-in-Rem.new [ r ]) way.msub.ensures.word way.emit-in-Rem.ensures.value in
+          let epost = emits_seq way.borrow-bind-in-Rem.new way.if-signed-in-Rem.b way.borrow-emit-in-Rem.new ediv emsub in
+          elim hmode_all [
+            | inl m ↦
+                let hsm : small_int_dr known.args.ity ≡ true = subst (λ mo. handled_div_rem (BinaryOp.Rem mo) known.args.ity ≡ true) m hh_rem in
+                subst (λ o. EmitsBinaryIntOrDivRem known.args.b.old known.args.b.new o known.args.ity) (sym way.in-Rem.is)
+                  (mk_rem way.in-Rem.field-0 known.args.ity known.args.b.old way.borrow-extend_int-in-Rem.new way.borrow-extend_int-in-Rem-2.new way.borrow-new_label-in-Rem.new way.borrow-cbnz-in-Rem.new way.borrow-jump_item-in-Rem.new way.borrow-bind-in-Rem.new way.borrow-emit-in-Rem.new known.args.b.new way.new_label-nz-in-Rem.result (inl m) hsm hpib way.extend_int-in-Rem.ensures.value way.extend_int-in-Rem-2.ensures.value nl n_l n_w n_p n_f n_x n_s c4w c4p c4l c4f c4x c4s hjm c6lb c6w c6p c6f c6x c6s epost way.mask_int-in-Rem.ensures.value)
+            | inr (inl m) ↦
+                let hsm : small_int_dr known.args.ity ≡ true = subst (λ mo. handled_div_rem (BinaryOp.Rem mo) known.args.ity ≡ true) m hh_rem in
+                subst (λ o. EmitsBinaryIntOrDivRem known.args.b.old known.args.b.new o known.args.ity) (sym way.in-Rem.is)
+                  (mk_rem way.in-Rem.field-0 known.args.ity known.args.b.old way.borrow-extend_int-in-Rem.new way.borrow-extend_int-in-Rem-2.new way.borrow-new_label-in-Rem.new way.borrow-cbnz-in-Rem.new way.borrow-jump_item-in-Rem.new way.borrow-bind-in-Rem.new way.borrow-emit-in-Rem.new known.args.b.new way.new_label-nz-in-Rem.result (inr (inl m)) hsm hpib way.extend_int-in-Rem.ensures.value way.extend_int-in-Rem-2.ensures.value nl n_l n_w n_p n_f n_x n_s c4w c4p c4l c4f c4x c4s hjm c6lb c6w c6p c6f c6x c6s epost way.mask_int-in-Rem.ensures.value)
+            | inr (inr (inl m)) ↦
+                let hsm : small_int_dr known.args.ity ≡ true = subst (λ mo. handled_div_rem (BinaryOp.Rem mo) known.args.ity ≡ true) m hh_rem in
+                subst (λ o. EmitsBinaryIntOrDivRem known.args.b.old known.args.b.new o known.args.ity) (sym way.in-Rem.is)
+                  (mk_rem way.in-Rem.field-0 known.args.ity known.args.b.old way.borrow-extend_int-in-Rem.new way.borrow-extend_int-in-Rem-2.new way.borrow-new_label-in-Rem.new way.borrow-cbnz-in-Rem.new way.borrow-jump_item-in-Rem.new way.borrow-bind-in-Rem.new way.borrow-emit-in-Rem.new known.args.b.new way.new_label-nz-in-Rem.result (inr (inr m)) hsm hpib way.extend_int-in-Rem.ensures.value way.extend_int-in-Rem-2.ensures.value nl n_l n_w n_p n_f n_x n_s c4w c4p c4l c4f c4x c4s hjm c6lb c6w c6p c6f c6x c6s epost way.mask_int-in-Rem.ensures.value)
+            | inr (inr (inr man)) ↦ absurd (false≢true (subst (λ mo. handled_div_rem (BinaryOp.Rem mo) known.args.ity ≡ true) man hh_rem))
+          ]
         | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new (([ w_and_reg 0 0 1 ] ++ mask_words 0 0 known.args.ity)) = (emits_seq known.args.b.old way.borrow-emit-in-BitAnd.new known.args.b.new (subst (λ r. EmitsWords known.args.b.old way.borrow-emit-in-BitAnd.new [ r ]) way.and_reg.ensures.word way.emit-in-BitAnd.ensures.value) way.mask_int-in-BitAnd.ensures.value) in
-          fin BinaryOp.BitAnd e (way.in-BitAnd.is)
+          fin BinaryOp.BitAnd e (way.in-BitAnd.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-BitAnd.is) hhandled)
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new (([ w_orr_reg 0 0 1 ] ++ mask_words 0 0 known.args.ity)) = (emits_seq known.args.b.old way.borrow-emit-in-BitOr.new known.args.b.new (subst (λ r. EmitsWords known.args.b.old way.borrow-emit-in-BitOr.new [ r ]) way.orr_reg.ensures.word way.emit-in-BitOr.ensures.value) way.mask_int-in-BitOr.ensures.value) in
-          fin BinaryOp.BitOr e (way.in-BitOr.is)
+          fin BinaryOp.BitOr e (way.in-BitOr.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-BitOr.is) hhandled)
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new (([ w_eor_reg 0 0 1 ] ++ mask_words 0 0 known.args.ity)) = (emits_seq known.args.b.old way.borrow-emit-in-BitXor.new known.args.b.new (subst (λ r. EmitsWords known.args.b.old way.borrow-emit-in-BitXor.new [ r ]) way.eor_reg-in-BitXor.ensures.word way.emit-in-BitXor.ensures.value) way.mask_int-in-BitXor.ensures.value) in
-          fin BinaryOp.BitXor e (way.in-BitXor.is)
+          fin BinaryOp.BitXor e (way.in-BitXor.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-BitXor.is) hhandled)
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new ((([ w_and_reg 0 0 1 ] ++ [ w_mvn_reg 0 0 ]) ++ mask_words 0 0 known.args.ity)) = (emits_seq known.args.b.old way.borrow-emit-in-BitNand-2.new known.args.b.new (emits_seq known.args.b.old way.borrow-emit-in-BitNand.new way.borrow-emit-in-BitNand-2.new (subst (λ r. EmitsWords known.args.b.old way.borrow-emit-in-BitNand.new [ r ]) way.and_reg-in-BitNand.ensures.word way.emit-in-BitNand.ensures.value) (subst (λ r. EmitsWords way.borrow-emit-in-BitNand.new way.borrow-emit-in-BitNand-2.new [ r ]) way.mvn_reg.ensures.word way.emit-in-BitNand-2.ensures.value)) way.mask_int-in-BitNand.ensures.value) in
-          fin BinaryOp.BitNand e (way.in-BitNand.is)
+          fin BinaryOp.BitNand e (way.in-BitNand.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-BitNand.is) hhandled)
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new (((((mask_words 0 0 known.args.ity ++ imm_words 9 ((bits_spec known.args.ity) - 1)) ++ [ w_and_reg 1 1 9 ]) ++ [ w_lslv 0 0 1 ]) ++ mask_words 0 0 known.args.ity)) = (emits_seq known.args.b.old way.borrow-emit-in-Shl-2.new known.args.b.new (emits_seq known.args.b.old way.borrow-emit-in-Shl.new way.borrow-emit-in-Shl-2.new (emits_seq known.args.b.old way.borrow-load_imm-in-Shl.new way.borrow-emit-in-Shl.new (emits_seq known.args.b.old way.borrow-mask_int-in-Shl.new way.borrow-load_imm-in-Shl.new way.mask_int-in-Shl.ensures.value (subst (λ v. EmitsWords way.borrow-mask_int-in-Shl.new way.borrow-load_imm-in-Shl.new (imm_words 9 v)) (wsub_eq way.wrapping_sub.result known.int_bits-bits.result (bits_spec known.args.ity) 1 way.wrapping_sub.ensures.exact (known.int_bits-bits.ensures.value ∙ bits_agree known.args.ity) (bits_ge8 known.args.ity) omega) (load_imm_emits way.borrow-mask_int-in-Shl.new way.borrow-load_imm-in-Shl.new 9 way.wrapping_sub.result way.load_imm-in-Shl.ensures.value way.load_imm-in-Shl.ensures.words))) (subst (λ r. EmitsWords way.borrow-load_imm-in-Shl.new way.borrow-emit-in-Shl.new [ r ]) way.and_reg-in-Shl.ensures.word way.emit-in-Shl.ensures.value)) (subst (λ r. EmitsWords way.borrow-emit-in-Shl.new way.borrow-emit-in-Shl-2.new [ r ]) way.lslv.ensures.word way.emit-in-Shl-2.ensures.value)) way.mask_int-in-Shl-2.ensures.value) in
           elim (mode_cases way.in-Shl.field-0) [
-          | inl m0 ↦ fin (BinaryOp.Shl Mode.Strict) e (way.in-Shl.is ∙ ap BinaryOp.Shl m0)
-          | inr (inl m1) ↦ fin (BinaryOp.Shl Mode.Wrapping) e (way.in-Shl.is ∙ ap BinaryOp.Shl m1)
-          | inr (inr (inl m2)) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (way.in-Shl.is ∙ ap BinaryOp.Shl m2) hhandled))
-          | inr (inr (inr m3)) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (way.in-Shl.is ∙ ap BinaryOp.Shl m3) hhandled))
+          | inl m0 ↦ fin (BinaryOp.Shl Mode.Strict) e (way.in-Shl.is ∙ ap BinaryOp.Shl m0) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Shl.is ∙ ap BinaryOp.Shl m0) hhandled)
+          | inr (inl m1) ↦ fin (BinaryOp.Shl Mode.Wrapping) e (way.in-Shl.is ∙ ap BinaryOp.Shl m1) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Shl.is ∙ ap BinaryOp.Shl m1) hhandled)
+          | inr (inr (inl m2)) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Shl.is ∙ ap BinaryOp.Shl m2) hhandled))
+          | inr (inr (inr m3)) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Shl.is ∙ ap BinaryOp.Shl m3) hhandled))
           ]
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new (((((extend_words 0 0 known.args.ity ++ imm_words 9 ((bits_spec known.args.ity) - 1)) ++ [ w_and_reg 1 1 9 ]) ++ cond (is_signed_spec known.args.ity) ([ w_asrv 0 0 1 ]) ([ w_lsrv 0 0 1 ])) ++ mask_words 0 0 known.args.ity)) = (emits_seq known.args.b.old way.if-signed-in-Shr.b known.args.b.new (emits_seq known.args.b.old way.borrow-emit-in-Shr.new way.if-signed-in-Shr.b (emits_seq known.args.b.old way.borrow-load_imm-in-Shr.new way.borrow-emit-in-Shr.new (emits_seq known.args.b.old way.borrow-extend_int-in-Shr.new way.borrow-load_imm-in-Shr.new way.extend_int-in-Shr.ensures.value (subst (λ v. EmitsWords way.borrow-extend_int-in-Shr.new way.borrow-load_imm-in-Shr.new (imm_words 9 v)) (wsub_eq way.wrapping_sub-in-Shr.result known.int_bits-bits.result (bits_spec known.args.ity) 1 way.wrapping_sub-in-Shr.ensures.exact (known.int_bits-bits.ensures.value ∙ bits_agree known.args.ity) (bits_ge8 known.args.ity) omega) (load_imm_emits way.borrow-extend_int-in-Shr.new way.borrow-load_imm-in-Shr.new 9 way.wrapping_sub-in-Shr.result way.load_imm-in-Shr.ensures.value way.load_imm-in-Shr.ensures.words))) (subst (λ r. EmitsWords way.borrow-load_imm-in-Shr.new way.borrow-emit-in-Shr.new [ r ]) way.and_reg-in-Shr.ensures.word way.emit-in-Shr.ensures.value)) (elim way.if-signed-in-Shr.branch [ inl w1 ↦ subst (λ c. EmitsWords way.borrow-emit-in-Shr.new way.if-signed-in-Shr.b (cond c ([ w_asrv 0 0 1 ]) ([ w_lsrv 0 0 1 ]))) (sym (sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ w1.if-signed-in-Shr.is)) ((subst (λ bb. EmitsWords way.borrow-emit-in-Shr.new bb ([ w_asrv 0 0 1 ])) (sym w1.b-is) (subst (λ r. EmitsWords way.borrow-emit-in-Shr.new w1.borrow-emit-then-signed-3.new [ r ]) w1.asrv.ensures.word w1.emit-then-signed-3.ensures.value))) | inr w2 ↦ subst (λ c. EmitsWords way.borrow-emit-in-Shr.new way.if-signed-in-Shr.b (cond c ([ w_asrv 0 0 1 ]) ([ w_lsrv 0 0 1 ]))) (sym (sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ w2.if-signed-in-Shr.is)) ((subst (λ bb. EmitsWords way.borrow-emit-in-Shr.new bb ([ w_lsrv 0 0 1 ])) (sym w2.b-is) (subst (λ r. EmitsWords way.borrow-emit-in-Shr.new w2.borrow-emit-else-signed-8.new [ r ]) w2.lsrv.ensures.word w2.emit-else-signed-8.ensures.value))) ])) way.mask_int-in-Shr.ensures.value) in
           elim (mode_cases way.in-Shr.field-0) [
-          | inl m0 ↦ fin (BinaryOp.Shr Mode.Strict) e (way.in-Shr.is ∙ ap BinaryOp.Shr m0)
-          | inr (inl m1) ↦ fin (BinaryOp.Shr Mode.Wrapping) e (way.in-Shr.is ∙ ap BinaryOp.Shr m1)
-          | inr (inr (inl m2)) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (way.in-Shr.is ∙ ap BinaryOp.Shr m2) hhandled))
-          | inr (inr (inr m3)) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (way.in-Shr.is ∙ ap BinaryOp.Shr m3) hhandled))
+          | inl m0 ↦ fin (BinaryOp.Shr Mode.Strict) e (way.in-Shr.is ∙ ap BinaryOp.Shr m0) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Shr.is ∙ ap BinaryOp.Shr m0) hhandled)
+          | inr (inl m1) ↦ fin (BinaryOp.Shr Mode.Wrapping) e (way.in-Shr.is ∙ ap BinaryOp.Shr m1) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Shr.is ∙ ap BinaryOp.Shr m1) hhandled)
+          | inr (inr (inl m2)) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Shr.is ∙ ap BinaryOp.Shr m2) hhandled))
+          | inr (inr (inr m3)) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Shr.is ∙ ap BinaryOp.Shr m3) hhandled))
           ]
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))) ↦
           let hb = (known.int_bits-bits.ensures.value ∙ bits_agree known.args.ity) in
@@ -321,7 +453,7 @@ mod _ where
                 subst (λ c. EmitsWindow known.args.b.old known.args.b.new (pre_ws ++ cond c [ w_rorv 0 0 2 ] (cond (eqb (bits_spec known.args.ity) 32) [ w_rorv32 0 0 2 ] (rol_small_words known.args.ity))))
                   (sym hc64) e32
           ] in
-          fin_w BinaryOp.RotateLeft ew way.in-RotateLeft.is
+          fin_w BinaryOp.RotateLeft ew way.in-RotateLeft.is (subst (λ o. handled_binary_any o known.args.ity ≡ true) way.in-RotateLeft.is hhandled)
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))) ↦
           let hb = (known.int_bits-bits.ensures.value ∙ bits_agree known.args.ity) in
           let em0 = way.mask_int-in-RotateRight.ensures.value in
@@ -374,55 +506,55 @@ mod _ where
                 subst (λ c. EmitsWindow known.args.b.old known.args.b.new (pre_ws ++ cond c [ w_rorv 0 0 1 ] (cond (eqb (bits_spec known.args.ity) 32) [ w_rorv32 0 0 1 ] (ror_small_words known.args.ity))))
                   (sym hc64) e32
           ] in
-          fin_w BinaryOp.RotateRight ew way.in-RotateRight.is
+          fin_w BinaryOp.RotateRight ew way.in-RotateRight.is (subst (λ o. handled_binary_any o known.args.ity ≡ true) way.in-RotateRight.is hhandled)
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new (((((extend_words 0 0 known.args.ity ++ extend_words 1 1 known.args.ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_csel 0 0 1 (cond (is_signed_spec known.args.ity) Cond.Lt Cond.Lo) ]) ++ mask_words 0 0 known.args.ity)) = (emits_seq known.args.b.old way.borrow-emit-in-Min-2.new known.args.b.new (emits_seq known.args.b.old way.borrow-emit-in-Min.new way.borrow-emit-in-Min-2.new (emits_seq known.args.b.old way.borrow-extend_int-in-Min-2.new way.borrow-emit-in-Min.new (emits_seq known.args.b.old way.borrow-extend_int-in-Min.new way.borrow-extend_int-in-Min-2.new way.extend_int-in-Min.ensures.value way.extend_int-in-Min-2.ensures.value) (subst (λ r. EmitsWords way.borrow-extend_int-in-Min-2.new way.borrow-emit-in-Min.new [ r ]) way.cmp_reg-in-Min.ensures.word way.emit-in-Min.ensures.value)) (subst (λ v. EmitsWords way.borrow-emit-in-Min.new way.borrow-emit-in-Min-2.new [ w_csel 0 0 1 v ]) (elim way.if-signed-in-Min.branch [ inl a ↦ a.c-is ∙ ap (λ s. cond s Cond.Lt Cond.Lo) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ a.if-signed-in-Min.is))) | inr b ↦ b.c-is ∙ ap (λ s. cond s Cond.Lt Cond.Lo) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ b.if-signed-in-Min.is))) ]) (subst (λ r. EmitsWords way.borrow-emit-in-Min.new way.borrow-emit-in-Min-2.new [ r ]) way.csel-in-Min.ensures.word way.emit-in-Min-2.ensures.value))) way.mask_int-in-Min.ensures.value) in
           elim way.in-Min.is [
           | inl a ↦ elim (mode_cases a.field-0) [
-          | inl a0 ↦ fin (BinaryOp.Min Mode.Strict) e (a.is ∙ ap BinaryOp.Min a0)
-          | inr (inl a1) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (a.is ∙ ap BinaryOp.Min a1) hhandled))
-          | inr (inr (inl a2)) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (a.is ∙ ap BinaryOp.Min a2) hhandled))
-          | inr (inr (inr a3)) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (a.is ∙ ap BinaryOp.Min a3) hhandled))
+          | inl a0 ↦ fin (BinaryOp.Min Mode.Strict) e (a.is ∙ ap BinaryOp.Min a0) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (a.is ∙ ap BinaryOp.Min a0) hhandled)
+          | inr (inl a1) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (a.is ∙ ap BinaryOp.Min a1) hhandled))
+          | inr (inr (inl a2)) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (a.is ∙ ap BinaryOp.Min a2) hhandled))
+          | inr (inr (inr a3)) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (a.is ∙ ap BinaryOp.Min a3) hhandled))
           ]
-          | inr b ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (b.is) hhandled))
+          | inr b ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (b.is) hhandled))
           ]
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new (((((extend_words 0 0 known.args.ity ++ extend_words 1 1 known.args.ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_csel 0 0 1 (cond (is_signed_spec known.args.ity) Cond.Gt Cond.Hi) ]) ++ mask_words 0 0 known.args.ity)) = (emits_seq known.args.b.old way.borrow-emit-in-Max-2.new known.args.b.new (emits_seq known.args.b.old way.borrow-emit-in-Max.new way.borrow-emit-in-Max-2.new (emits_seq known.args.b.old way.borrow-extend_int-in-Max-2.new way.borrow-emit-in-Max.new (emits_seq known.args.b.old way.borrow-extend_int-in-Max.new way.borrow-extend_int-in-Max-2.new way.extend_int-in-Max.ensures.value way.extend_int-in-Max-2.ensures.value) (subst (λ r. EmitsWords way.borrow-extend_int-in-Max-2.new way.borrow-emit-in-Max.new [ r ]) way.cmp_reg-in-Max.ensures.word way.emit-in-Max.ensures.value)) (subst (λ v. EmitsWords way.borrow-emit-in-Max.new way.borrow-emit-in-Max-2.new [ w_csel 0 0 1 v ]) (elim way.if-signed-in-Max.branch [ inl a ↦ a.c-is ∙ ap (λ s. cond s Cond.Gt Cond.Hi) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ a.if-signed-in-Max.is))) | inr b ↦ b.c-is ∙ ap (λ s. cond s Cond.Gt Cond.Hi) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ b.if-signed-in-Max.is))) ]) (subst (λ r. EmitsWords way.borrow-emit-in-Max.new way.borrow-emit-in-Max-2.new [ r ]) way.csel-in-Max.ensures.word way.emit-in-Max-2.ensures.value))) way.mask_int-in-Max.ensures.value) in
           elim way.in-Max.is [
           | inl a ↦ elim (mode_cases a.field-0) [
-          | inl a0 ↦ fin (BinaryOp.Max Mode.Strict) e (a.is ∙ ap BinaryOp.Max a0)
-          | inr (inl a1) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (a.is ∙ ap BinaryOp.Max a1) hhandled))
-          | inr (inr (inl a2)) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (a.is ∙ ap BinaryOp.Max a2) hhandled))
-          | inr (inr (inr a3)) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (a.is ∙ ap BinaryOp.Max a3) hhandled))
+          | inl a0 ↦ fin (BinaryOp.Max Mode.Strict) e (a.is ∙ ap BinaryOp.Max a0) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (a.is ∙ ap BinaryOp.Max a0) hhandled)
+          | inr (inl a1) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (a.is ∙ ap BinaryOp.Max a1) hhandled))
+          | inr (inr (inl a2)) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (a.is ∙ ap BinaryOp.Max a2) hhandled))
+          | inr (inr (inr a3)) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (a.is ∙ ap BinaryOp.Max a3) hhandled))
           ]
-          | inr b ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) (b.is) hhandled))
+          | inr b ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) (b.is) hhandled))
           ]
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new ((((mask_words 0 0 known.args.ity ++ mask_words 1 1 known.args.ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 0 Cond.Eq ])) = (emits_seq known.args.b.old way.borrow-emit-in-Eq.new known.args.b.new (emits_seq known.args.b.old way.borrow-mask_int-in-Eq-2.new way.borrow-emit-in-Eq.new (emits_seq known.args.b.old way.borrow-mask_int-in-Eq.new way.borrow-mask_int-in-Eq-2.new way.mask_int-in-Eq.ensures.value way.mask_int-in-Eq-2.ensures.value) (subst (λ r. EmitsWords way.borrow-mask_int-in-Eq-2.new way.borrow-emit-in-Eq.new [ r ]) way.cmp_reg-in-Eq.ensures.word way.emit-in-Eq.ensures.value)) (subst (λ r. EmitsWords way.borrow-emit-in-Eq.new known.args.b.new [ r ]) way.cset.ensures.word way.emit-in-Eq-2.ensures.value)) in
-          fin BinaryOp.Eq e (way.in-Eq.is)
+          fin BinaryOp.Eq e (way.in-Eq.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Eq.is) hhandled)
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new ((((mask_words 0 0 known.args.ity ++ mask_words 1 1 known.args.ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 0 Cond.Ne ])) = (emits_seq known.args.b.old way.borrow-emit-in-Ne.new known.args.b.new (emits_seq known.args.b.old way.borrow-mask_int-in-Ne-2.new way.borrow-emit-in-Ne.new (emits_seq known.args.b.old way.borrow-mask_int-in-Ne.new way.borrow-mask_int-in-Ne-2.new way.mask_int-in-Ne.ensures.value way.mask_int-in-Ne-2.ensures.value) (subst (λ r. EmitsWords way.borrow-mask_int-in-Ne-2.new way.borrow-emit-in-Ne.new [ r ]) way.cmp_reg-in-Ne.ensures.word way.emit-in-Ne.ensures.value)) (subst (λ r. EmitsWords way.borrow-emit-in-Ne.new known.args.b.new [ r ]) way.cset-in-Ne.ensures.word way.emit-in-Ne-2.ensures.value)) in
-          fin BinaryOp.Ne e (way.in-Ne.is)
+          fin BinaryOp.Ne e (way.in-Ne.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Ne.is) hhandled)
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new ((((extend_words 0 0 known.args.ity ++ extend_words 1 1 known.args.ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 0 (cond (is_signed_spec known.args.ity) Cond.Lt Cond.Lo) ])) = (emits_seq known.args.b.old way.borrow-emit-in-Lt.new known.args.b.new (emits_seq known.args.b.old way.borrow-extend_int-in-Lt-2.new way.borrow-emit-in-Lt.new (emits_seq known.args.b.old way.borrow-extend_int-in-Lt.new way.borrow-extend_int-in-Lt-2.new way.extend_int-in-Lt.ensures.value way.extend_int-in-Lt-2.ensures.value) (subst (λ r. EmitsWords way.borrow-extend_int-in-Lt-2.new way.borrow-emit-in-Lt.new [ r ]) way.cmp_reg-in-Lt.ensures.word way.emit-in-Lt.ensures.value)) (subst (λ v. EmitsWords way.borrow-emit-in-Lt.new known.args.b.new [ w_cset 0 v ]) (elim way.if-signed-in-Lt.branch [ inl a ↦ a.value-is ∙ ap (λ s. cond s Cond.Lt Cond.Lo) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ a.if-signed-in-Lt.is))) | inr b ↦ b.value-is ∙ ap (λ s. cond s Cond.Lt Cond.Lo) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ b.if-signed-in-Lt.is))) ]) (subst (λ r. EmitsWords way.borrow-emit-in-Lt.new known.args.b.new [ r ]) way.cset-in-Lt.ensures.word way.emit-in-Lt-2.ensures.value))) in
-          fin BinaryOp.Lt e (way.in-Lt.is)
+          fin BinaryOp.Lt e (way.in-Lt.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Lt.is) hhandled)
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new ((((extend_words 0 0 known.args.ity ++ extend_words 1 1 known.args.ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 0 (cond (is_signed_spec known.args.ity) Cond.Le Cond.Ls) ])) = (emits_seq known.args.b.old way.borrow-emit-in-Le.new known.args.b.new (emits_seq known.args.b.old way.borrow-extend_int-in-Le-2.new way.borrow-emit-in-Le.new (emits_seq known.args.b.old way.borrow-extend_int-in-Le.new way.borrow-extend_int-in-Le-2.new way.extend_int-in-Le.ensures.value way.extend_int-in-Le-2.ensures.value) (subst (λ r. EmitsWords way.borrow-extend_int-in-Le-2.new way.borrow-emit-in-Le.new [ r ]) way.cmp_reg-in-Le.ensures.word way.emit-in-Le.ensures.value)) (subst (λ v. EmitsWords way.borrow-emit-in-Le.new known.args.b.new [ w_cset 0 v ]) (elim way.if-signed-in-Le.branch [ inl a ↦ a.value-is ∙ ap (λ s. cond s Cond.Le Cond.Ls) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ a.if-signed-in-Le.is))) | inr b ↦ b.value-is ∙ ap (λ s. cond s Cond.Le Cond.Ls) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ b.if-signed-in-Le.is))) ]) (subst (λ r. EmitsWords way.borrow-emit-in-Le.new known.args.b.new [ r ]) way.cset-in-Le.ensures.word way.emit-in-Le-2.ensures.value))) in
-          fin BinaryOp.Le e (way.in-Le.is)
+          fin BinaryOp.Le e (way.in-Le.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Le.is) hhandled)
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new ((((extend_words 0 0 known.args.ity ++ extend_words 1 1 known.args.ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 0 (cond (is_signed_spec known.args.ity) Cond.Gt Cond.Hi) ])) = (emits_seq known.args.b.old way.borrow-emit-in-Gt.new known.args.b.new (emits_seq known.args.b.old way.borrow-extend_int-in-Gt-2.new way.borrow-emit-in-Gt.new (emits_seq known.args.b.old way.borrow-extend_int-in-Gt.new way.borrow-extend_int-in-Gt-2.new way.extend_int-in-Gt.ensures.value way.extend_int-in-Gt-2.ensures.value) (subst (λ r. EmitsWords way.borrow-extend_int-in-Gt-2.new way.borrow-emit-in-Gt.new [ r ]) way.cmp_reg-in-Gt.ensures.word way.emit-in-Gt.ensures.value)) (subst (λ v. EmitsWords way.borrow-emit-in-Gt.new known.args.b.new [ w_cset 0 v ]) (elim way.if-signed-in-Gt.branch [ inl a ↦ a.value-is ∙ ap (λ s. cond s Cond.Gt Cond.Hi) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ a.if-signed-in-Gt.is))) | inr b ↦ b.value-is ∙ ap (λ s. cond s Cond.Gt Cond.Hi) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ b.if-signed-in-Gt.is))) ]) (subst (λ r. EmitsWords way.borrow-emit-in-Gt.new known.args.b.new [ r ]) way.cset-in-Gt.ensures.word way.emit-in-Gt-2.ensures.value))) in
-          fin BinaryOp.Gt e (way.in-Gt.is)
+          fin BinaryOp.Gt e (way.in-Gt.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Gt.is) hhandled)
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))))))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new ((((extend_words 0 0 known.args.ity ++ extend_words 1 1 known.args.ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 0 (cond (is_signed_spec known.args.ity) Cond.Ge Cond.Hs) ])) = (emits_seq known.args.b.old way.borrow-emit-in-Ge.new known.args.b.new (emits_seq known.args.b.old way.borrow-extend_int-in-Ge-2.new way.borrow-emit-in-Ge.new (emits_seq known.args.b.old way.borrow-extend_int-in-Ge.new way.borrow-extend_int-in-Ge-2.new way.extend_int-in-Ge.ensures.value way.extend_int-in-Ge-2.ensures.value) (subst (λ r. EmitsWords way.borrow-extend_int-in-Ge-2.new way.borrow-emit-in-Ge.new [ r ]) way.cmp_reg-in-Ge.ensures.word way.emit-in-Ge.ensures.value)) (subst (λ v. EmitsWords way.borrow-emit-in-Ge.new known.args.b.new [ w_cset 0 v ]) (elim way.if-signed-in-Ge.branch [ inl a ↦ a.value-is ∙ ap (λ s. cond s Cond.Ge Cond.Hs) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ a.if-signed-in-Ge.is))) | inr b ↦ b.value-is ∙ ap (λ s. cond s Cond.Ge Cond.Hs) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ b.if-signed-in-Ge.is))) ]) (subst (λ r. EmitsWords way.borrow-emit-in-Ge.new known.args.b.new [ r ]) way.cset-in-Ge.ensures.word way.emit-in-Ge-2.ensures.value))) in
-          fin BinaryOp.Ge e (way.in-Ge.is)
+          fin BinaryOp.Ge e (way.in-Ge.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-Ge.is) hhandled)
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))))))))))) ↦
           let e : EmitsWords known.args.b.old known.args.b.new (((((((extend_words 0 0 known.args.ity ++ extend_words 1 1 known.args.ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 2 (cond (is_signed_spec known.args.ity) Cond.Gt Cond.Hi) ]) ++ [ w_cset 3 (cond (is_signed_spec known.args.ity) Cond.Lt Cond.Lo) ]) ++ [ w_sub_reg 0 2 3 ]) ++ [ w_uxt Width.B8 0 0 ])) = (emits_seq known.args.b.old way.borrow-emit-in-ThreeWay-4.new known.args.b.new (emits_seq known.args.b.old way.borrow-emit-in-ThreeWay-3.new way.borrow-emit-in-ThreeWay-4.new (emits_seq known.args.b.old way.borrow-emit-in-ThreeWay-2.new way.borrow-emit-in-ThreeWay-3.new (emits_seq known.args.b.old way.borrow-emit-in-ThreeWay.new way.borrow-emit-in-ThreeWay-2.new (emits_seq known.args.b.old way.borrow-extend_int-in-ThreeWay-2.new way.borrow-emit-in-ThreeWay.new (emits_seq known.args.b.old way.borrow-extend_int-in-ThreeWay.new way.borrow-extend_int-in-ThreeWay-2.new way.extend_int-in-ThreeWay.ensures.value way.extend_int-in-ThreeWay-2.ensures.value) (subst (λ r. EmitsWords way.borrow-extend_int-in-ThreeWay-2.new way.borrow-emit-in-ThreeWay.new [ r ]) way.cmp_reg-in-ThreeWay.ensures.word way.emit-in-ThreeWay.ensures.value)) (subst (λ v. EmitsWords way.borrow-emit-in-ThreeWay.new way.borrow-emit-in-ThreeWay-2.new [ w_cset 2 v ]) (elim way.if-signed-in-ThreeWay.branch [ inl a ↦ a.value-is ∙ ap (λ s. cond s Cond.Gt Cond.Hi) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ a.if-signed-in-ThreeWay.is))) | inr b ↦ b.value-is ∙ ap (λ s. cond s Cond.Gt Cond.Hi) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ b.if-signed-in-ThreeWay.is))) ]) (subst (λ r. EmitsWords way.borrow-emit-in-ThreeWay.new way.borrow-emit-in-ThreeWay-2.new [ r ]) way.cset-in-ThreeWay.ensures.word way.emit-in-ThreeWay-2.ensures.value))) (subst (λ v. EmitsWords way.borrow-emit-in-ThreeWay-2.new way.borrow-emit-in-ThreeWay-3.new [ w_cset 3 v ]) (elim way.if-signed-in-ThreeWay-2.branch [ inl a ↦ a.value-is ∙ ap (λ s. cond s Cond.Lt Cond.Lo) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ a.if-signed-in-ThreeWay-2.is))) | inr b ↦ b.value-is ∙ ap (λ s. cond s Cond.Lt Cond.Lo) (sym ((sym (known.is_int_signed-signed.ensures.value ∙ signed_agree known.args.ity) ∙ b.if-signed-in-ThreeWay-2.is))) ]) (subst (λ r. EmitsWords way.borrow-emit-in-ThreeWay-2.new way.borrow-emit-in-ThreeWay-3.new [ r ]) way.cset-in-ThreeWay-2.ensures.word way.emit-in-ThreeWay-3.ensures.value))) (subst (λ r. EmitsWords way.borrow-emit-in-ThreeWay-3.new way.borrow-emit-in-ThreeWay-4.new [ r ]) way.sub_reg-in-ThreeWay.ensures.word way.emit-in-ThreeWay-4.ensures.value)) (subst (λ r. EmitsWords way.borrow-emit-in-ThreeWay-4.new known.args.b.new [ r ]) way.uxt.ensures.word way.emit-in-ThreeWay-5.ensures.value)) in
-          fin BinaryOp.ThreeWay e (way.in-ThreeWay.is)
+          fin BinaryOp.ThreeWay e (way.in-ThreeWay.is) (subst (λ o. handled_binary_any o known.args.ity ≡ true) (way.in-ThreeWay.is) hhandled)
         | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way)))))))))))))))))))))))) ↦
           elim way.in_default-op-3.is [
-          | inl a ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) a.is hhandled))
-          | inr (inl a) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) a.is hhandled))
-          | inr (inr (inl a)) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) a.is hhandled))
-          | inr (inr (inr a)) ↦ absurd (false≢true (subst (λ o. handled_binary o known.args.ity ≡ true) a.is hhandled))
+          | inl a ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) a.is hhandled))
+          | inr (inl a) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) a.is hhandled))
+          | inr (inr (inl a)) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) a.is hhandled))
+          | inr (inr (inr a)) ↦ absurd (false≢true (subst (λ o. handled_binary_any o known.args.ity ≡ true) a.is hhandled))
           ]
       ]

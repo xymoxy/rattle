@@ -92,7 +92,7 @@ CONTRACTS = {
     "unsigned_max": "    ensures { result ≡ specs.unsigned_max_spec ity }",
     "mask_int": "    requires { rd < 32 × rn < 32 }\n    ensures { specs.EmitsWords b.old b.new (specs.mask_words rd rn ity) }",
     "extend_int": "    requires { rd < 32 × rn < 32 }\n    ensures { specs.EmitsWords b.old b.new (specs.extend_words rd rn ity) }",
-    "emit_binary_int": "    requires { specs.handled_binary op ity ≡ true × bufs.PatchesInBounds b.old }\n    ensures { specs.EmitsBinaryInt b.old b.new op ity }",
+    "emit_binary_int": "    requires { specs.handled_binary_any op ity ≡ true × bufs.PatchesInBounds b.old }\n    ensures { specs.EmitsBinaryIntOrDivRem b.old b.new op ity }",
     "emit_unary_int": "    requires { specs.handled_unary op ity ≡ true × bufs.PatchesInBounds b.old }\n    ensures { specs.EmitsUnaryInt b.old b.new op ity }",
     "emit_saturating_sdiv": "    requires { specs.is_signed_spec ity ≡ true × specs.small_int ity ≡ true }\n    ensures { specs.EmitsWords b.old b.new (specs.sat_sdiv_words ity) }",
     "emit_float_remainder": "    requires { bufs.PatchesInBounds b.old }\n    ensures { specs.EmitsWindow b.old b.new (specs.float_rem_words d) }",

@@ -1,0 +1,836 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Proofs of the `Div` and `Rem` arms of `emit_binary_int`:
+-- handles both `short_branches = false` (4-word `jump_item` stub, `cbnz x1, +5`) and
+-- `short_branches = true` (1-word `jump_item` stub, `cbnz x1, +2`), records the exact fixup to
+-- `rt_key(RT_PANIC)`, and executes the resolved window using Stage 1's `Arm64Ops.Wide`,
+-- `Arm64Ops.Quotients`, `Arm64Ops.Order`, `Arm64Ops.Facts`, and `Arm64Ops.Values` lemmas.
+
+from Arm64Ops.Facts use
+    fold_8, fold_16, fold_32, fold_64,
+    low_word_8, low_word_16, low_word_32, low_word_64,
+    wide_i8, wide_i16, wide_i32, wide_u8, wide_u16, wide_u32
+from Arm64Ops.Instructions use
+    does_8a01000a, does_8a09014a, does_93401c00, does_93401c21, does_93403c00, does_93403c21,
+    does_93407c00, does_93407c21, does_9a80c120, does_9ac10800, does_9ac10802, does_9ac10c00,
+    does_9ac10c02, does_9ac10c09, does_9b018040, does_b50000a1, does_cb0a0120, does_d2800fe9,
+    does_d28fffe9, does_d29fffe9, does_d3401c00, does_d3401c21, does_d3403c00, does_d3403c21,
+    does_d3407c00, does_d3407c21, does_d37ffd4a, does_eb09001f, does_f2afffe9
+from Arm64Ops.Order use
+    extended_i8, extended_i16, extended_i32, extended_i64,
+    extended_u8, extended_u16, extended_u32, extended_u64, reduced, word_of, word_of-lt
+from Arm64Ops.Quotients use
+    quotient_fits_u8, quotient_fits_u16, quotient_fits_u32, quotient_fits_u64,
+    saturated_quotient_i8, saturated_quotient_i16, saturated_quotient_i32, saturated_quotient_i64
+from Arm64Ops.Run use jump, put, run_word, set_flags, skip, x
+from Arm64Ops.Spec use Holds, Leaves, Reaches, arrived, encoded, is_scratch, step
+use Arm64Ops.Spec as S1
+from Arm64Ops.Values use encoded-strict, encoded-wrapping, encoded_some
+from Arm64Ops.Wide use
+    clamp_fits, divisor, msub_word, nonzero_i64, nonzero_u64, quotient_result, rem_result,
+    remainder, sdiv_word, udiv_word
+use Arm64Stage2.Exec as E
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_buf.specs use
+    BufAppended, EmitsBranchTo, LabelBound, PatchesInBounds, ResolvedWindow, imm_words, patch_word
+from Rattle.arm64_buf.types use BranchKind, BranchPatch, CodeBuf, Fixup, FixupKind, ItemKey
+from Rattle.arm64_encoders.specs.Words use w_msub, w_sdiv, w_udiv
+from Rattle.arm64_encoders.types use Cond
+from Rattle.arm64_ops.specs use
+    bits_spec, extend_words, is_signed_spec, mask_words, sat_sdiv_words, signed_max_spec
+from Rattle.arm64_ops.specs.Caller use loaded_s1, reaches_exec
+from Rattle.arm64_ops.specs.DivRem use BufAppendedDivRem, EmitsDivRem, small_int_dr
+from Rattle.arm64_ops.specs.Meaning use binary_op_of, int_ty_of, mode_of
+from Rattle.arm64_ops.specs.Window use
+    BufWP, EmitsWords, buf_app_of_branch, buf_app_of_words, buf_app_patches_in_bounds, buf_app_trans,
+    get_app_left, get_app_right, get_none_of_ge, get_some_of_lt, len_app,
+    win_patch_word_at, win_sub_unpatched, wp_of_app, wp_of_bind, wp_ref, wp_step
+from Rattle.arm64_ops.types use BinaryOp, IntTy, Mode
+from RattleArm64.Step use Registers, fetch_word
+from RattleArm64.Decode use decode
+from RattleArm64.Syntax use add_sub_shift, br, branch_reg, mov_wide, movk, movz
+from RattleArm64.Words use gt, lsl, msub_op, sdiv_op, sign_extend, sub_with_borrow, trunc, ubfm_op, udiv_op, cond_holds
+from RattleFunction.Processor use Cpu, Image, Rights
+from RattleGenerated.Prelude use ThisTarget, [], inl, inr, refl, true, ◌++◌, ◌∷◌, ◌≡◌
+from RattleIntegers.Integer use difference, eqb_ℤ, pos, ℤ, ◌%ℤ◌, ◌/ℤ◌
+from RattleLanguage.Operators use clamp, int_binary
+from RattleLanguage.Syntax use
+    BinaryOp as LangOp, IntTy as LangTy, Mode as LangMode,
+    i8, i16, i32, i64, saturating, strict, u8, u16, u32, u64, wrapping
+use RattleLanguage.Syntax as S
+from RattleLanguage.Value use Value, fits, to_bits, width
+from native.Bits use bit_and-le_left
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, false≢true, not
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Option use none, some, some_inj
+from std.Path use ap, ap₂, subst, sym, ◌∙◌
+
+-- Short branch `cbnz x1, +2` (1-word `jump_item` stub).
+does_b5000041 : (r : Rights) (cpu : Cpu Registers)
+    → run_word r 0xb5000041 cpu ≡ some (jump (not (eqb (x cpu 1 % 2 ^ 64) 0)) 2 cpu)
+does_b5000041 r cpu = grind_qf
+
+-- Connect `S1.word_at` to `get_elem?`, then fetch any word from `S1.Loaded` by `get_elem?`.
+s1_word_at_eq_get : (xs : List ℕ) (i : ℕ) → S1.word_at xs i ≡ get_elem? xs i
+s1_word_at_eq_get [] zero = refl
+s1_word_at_eq_get [] (suc _) = refl
+s1_word_at_eq_get (_ ∷ _) zero = refl
+s1_word_at_eq_get (_ ∷ xs) (suc i) = s1_word_at_eq_get xs i
+
+fetch_get : {image : Image} {base pc : ℕ} {words : List ℕ}
+    → S1.Loaded image base words
+    → (i word : ℕ)
+    → get_elem? words i ≡ some word
+    → pc ≡ trunc 64 (base + 4 * i)
+    → fetch_word image pc ≡ some word
+fetch_get {words = words} loaded i word found same =
+    S1.fetch_at loaded i word (s1_word_at_eq_get words i ∙ found) same
+
+-- Check `get_elem?` on a concrete list via `list_assoc`.
+app_assoc_nat : (xs ys zs : List ℕ) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+app_assoc_nat [] _ _ = refl
+app_assoc_nat (x ∷ xs) ys zs = ap (λ t. x ∷ t) (app_assoc_nat xs ys zs)
+
+-- Frame preserved across `extend` and `cbnz`.
+record Preserves (before after : Cpu Registers) : Type 0 where
+  untouched : (i : ℕ) → is_scratch i ≡ false → x after i ≡ x before i
+  same_memory : after.bytes ≡ before.bytes
+  same_sp : after.registers.sp ≡ before.registers.sp
+  same_v : after.registers.v ≡ before.registers.v
+  same_fpcr : after.registers.fpcr ≡ before.registers.fpcr
+  same_fpsr : after.registers.fpsr ≡ before.registers.fpsr
+  same_tpidrro : after.registers.tpidrro ≡ before.registers.tpidrro
+  same_exclusive : after.registers.exclusive ≡ before.registers.exclusive
+
+-- Short helper: finish a `Div`/`Rem` proof by running `extend`, `cbnz`, and a caller-supplied post.
+exec_ext_and_cbnz : (ity : IntTy) (sb : Bool) (resolved : List ℕ)
+    (image : Image) (rights : Rights) (cpu : Cpu Registers) (a b : ℤ)
+    → small_int_dr ity ≡ true
+    → cpu.registers.pc < 2 ^ 64
+    → S1.Loaded image cpu.registers.pc resolved
+    → fits (int_ty_of ity) a ≡ true → fits (int_ty_of ity) b ≡ true
+    → Holds (int_ty_of ity) (x cpu 0) a → Holds (int_ty_of ity) (x cpu 1) b
+    → eqb_ℤ b (pos 0) ≡ false
+    → ((k w : ℕ) → get_elem? (extend_words 0 0 ity ++ extend_words 1 1 ity) k ≡ some w → get_elem? resolved k ≡ some w)
+    → get_elem? resolved (length (extend_words 0 0 ity ++ extend_words 1 1 ity)) ≡ some (cond sb 0xb5000041 0xb50000a1)
+    → (P : Cpu Registers → Type 0)
+    → ((c_nz : Cpu Registers)
+        → c_nz.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * (length (extend_words 0 0 ity ++ extend_words 1 1 ity) + 1 + cond sb 1 4))
+        → x c_nz 0 % 2 ^ 64 ≡ word_of a
+        → x c_nz 1 % 2 ^ 64 ≡ word_of b
+        → Preserves cpu c_nz
+        → Reaches image rights P c_nz)
+    → Reaches image rights P cpu
+exec_ext_and_cbnz ity sb resolved image rights cpu a b hsm start code fit_a fit_b held_a held_b nonzero hpre hcbnz P cont =
+    let base = cpu.registers.pc in
+    let step_cbnz = λ (t : IntTy) (c2 : Cpu Registers) (off : ℕ)
+        (p2 : c2.registers.pc ≡ trunc 64 (base + 4 * off))
+        (hm : x c2 0 % 2 ^ 64 ≡ word_of a) (hn : x c2 1 % 2 ^ 64 ≡ word_of b)
+        (nz64 : not (eqb (word_of b) 0) ≡ true)
+        (hext_len : length (extend_words 0 0 t ++ extend_words 1 1 t) ≡ off)
+        (pr : Preserves cpu c2)
+        (hcbnz_t : get_elem? resolved (length (extend_words 0 0 t ++ extend_words 1 1 t)) ≡ some (cond sb 0xb5000041 0xb50000a1))
+        (cont_t : (c_nz : Cpu Registers) → c_nz.registers.pc ≡ trunc 64 (base + 4 * (length (extend_words 0 0 t ++ extend_words 1 1 t) + 1 + cond sb 1 4)) → x c_nz 0 % 2 ^ 64 ≡ word_of a → x c_nz 1 % 2 ^ 64 ≡ word_of b → Preserves cpu c_nz → Reaches image rights P c_nz).
+      let hcbnz' : get_elem? resolved off ≡ some (cond sb 0xb5000041 0xb50000a1) =
+        ap (get_elem? resolved) (sym hext_len) ∙ hcbnz_t in
+      elim sb as (λ s. get_elem? resolved off ≡ some (cond s 0xb5000041 0xb50000a1) → ((c_nz : Cpu Registers) → c_nz.registers.pc ≡ trunc 64 (base + 4 * (off + 1 + cond s 1 4)) → x c_nz 0 % 2 ^ 64 ≡ word_of a → x c_nz 1 % 2 ^ 64 ≡ word_of b → Preserves cpu c_nz → Reaches image rights P c_nz) → Reaches image rights P c2) [
+        | true ↦ λ hw k.
+            let c_nz = jump true 2 c2 in
+            let p_nz : c_nz.registers.pc ≡ trunc 64 (base + 4 * (off + 1 + 1)) = omega only p2 in
+            let pr_nz : Preserves cpu c_nz = record { untouched = pr.untouched; same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive } in
+            step 0xb5000041 c_nz (fetch_get code off 0xb5000041 hw p2) refl
+              (does_b5000041 rights c2 ∙ ap (λ f. some (jump f 2 c2)) (ap (λ n. not (eqb n 0)) hn ∙ nz64))
+              (k c_nz p_nz hm hn pr_nz)
+        | false ↦ λ hw k.
+            let c_nz = jump true 5 c2 in
+            let p_nz : c_nz.registers.pc ≡ trunc 64 (base + 4 * (off + 1 + 4)) = omega only p2 in
+            let pr_nz : Preserves cpu c_nz = record { untouched = pr.untouched; same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive } in
+            step 0xb50000a1 c_nz (fetch_get code off 0xb50000a1 hw p2) refl
+              (does_b50000a1 rights c2 ∙ ap (λ f. some (jump f 5 c2)) (ap (λ n. not (eqb n 0)) hn ∙ nz64))
+              (k c_nz p_nz hm hn pr_nz)
+      ] hcbnz' (λ c_nz p_nz hm' hn' pr'. cont_t c_nz (p_nz ∙ ap (λ l. trunc 64 (base + 4 * (l + 1 + cond sb 1 4))) (sym hext_len)) hm' hn' pr') in
+    let p0 : cpu.registers.pc ≡ trunc 64 (base + 4 * 0) = omega only start in
+    elim ity as (λ t. small_int_dr t ≡ true → fits (int_ty_of t) a ≡ true → fits (int_ty_of t) b ≡ true → Holds (int_ty_of t) (x cpu 0) a → Holds (int_ty_of t) (x cpu 1) b → ((k w : ℕ) → get_elem? (extend_words 0 0 t ++ extend_words 1 1 t) k ≡ some w → get_elem? resolved k ≡ some w) → get_elem? resolved (length (extend_words 0 0 t ++ extend_words 1 1 t)) ≡ some (cond sb 0xb5000041 0xb50000a1) → ((c_nz : Cpu Registers) → c_nz.registers.pc ≡ trunc 64 (base + 4 * (length (extend_words 0 0 t ++ extend_words 1 1 t) + 1 + cond sb 1 4)) → x c_nz 0 % 2 ^ 64 ≡ word_of a → x c_nz 1 % 2 ^ 64 ≡ word_of b → Preserves cpu c_nz → Reaches image rights P c_nz) → Reaches image rights P cpu) [
+      | IntTy.U8 ↦ λ _ fa fb ha hb hp hcb kc.
+          let c1 = put 0 (x cpu 0 % 2 ^ 8) cpu in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * 1) = omega only p0 in
+          let c2 = put 1 (x c1 1 % 2 ^ 8) c1 in let p2 : c2.registers.pc ≡ trunc 64 (base + 4 * 2) = omega only p1 in
+          step 0xd3401c00 c1 (fetch_get code 0 0xd3401c00 (hp 0 0xd3401c00 refl) p0) refl (does_d3401c00 rights cpu) (
+          step 0xd3401c21 c2 (fetch_get code 1 0xd3401c21 (hp 1 0xd3401c21 refl) p1) refl (does_d3401c21 rights c1) (
+          step_cbnz IntTy.U8 c2 2 p2 (reduced (extended_u8 (x cpu 0) a fa ha)) (reduced (extended_u8 (x cpu 1) b fb hb))
+            (nonzero_u64 b (wide_u8 b fb) nonzero) refl (record { untouched = λ i o. grind_qf only o; same_memory = refl; same_sp = refl; same_v = refl; same_fpcr = refl; same_fpsr = refl; same_tpidrro = refl; same_exclusive = refl }) hcb kc))
+      | IntTy.U16 ↦ λ _ fa fb ha hb hp hcb kc.
+          let c1 = put 0 (x cpu 0 % 2 ^ 16) cpu in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * 1) = omega only p0 in
+          let c2 = put 1 (x c1 1 % 2 ^ 16) c1 in let p2 : c2.registers.pc ≡ trunc 64 (base + 4 * 2) = omega only p1 in
+          step 0xd3403c00 c1 (fetch_get code 0 0xd3403c00 (hp 0 0xd3403c00 refl) p0) refl (does_d3403c00 rights cpu) (
+          step 0xd3403c21 c2 (fetch_get code 1 0xd3403c21 (hp 1 0xd3403c21 refl) p1) refl (does_d3403c21 rights c1) (
+          step_cbnz IntTy.U16 c2 2 p2 (reduced (extended_u16 (x cpu 0) a fa ha)) (reduced (extended_u16 (x cpu 1) b fb hb))
+            (nonzero_u64 b (wide_u16 b fb) nonzero) refl (record { untouched = λ i o. grind_qf only o; same_memory = refl; same_sp = refl; same_v = refl; same_fpcr = refl; same_fpsr = refl; same_tpidrro = refl; same_exclusive = refl }) hcb kc))
+      | IntTy.U32 ↦ λ _ fa fb ha hb hp hcb kc.
+          let c1 = put 0 (x cpu 0 % 2 ^ 32) cpu in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * 1) = omega only p0 in
+          let c2 = put 1 (x c1 1 % 2 ^ 32) c1 in let p2 : c2.registers.pc ≡ trunc 64 (base + 4 * 2) = omega only p1 in
+          step 0xd3407c00 c1 (fetch_get code 0 0xd3407c00 (hp 0 0xd3407c00 refl) p0) refl (does_d3407c00 rights cpu) (
+          step 0xd3407c21 c2 (fetch_get code 1 0xd3407c21 (hp 1 0xd3407c21 refl) p1) refl (does_d3407c21 rights c1) (
+          step_cbnz IntTy.U32 c2 2 p2 (reduced (extended_u32 (x cpu 0) a fa ha)) (reduced (extended_u32 (x cpu 1) b fb hb))
+            (nonzero_u64 b (wide_u32 b fb) nonzero) refl (record { untouched = λ i o. grind_qf only o; same_memory = refl; same_sp = refl; same_v = refl; same_fpcr = refl; same_fpsr = refl; same_tpidrro = refl; same_exclusive = refl }) hcb kc))
+      | IntTy.U64 ↦ λ _ fa fb ha hb _ hcb kc.
+          step_cbnz IntTy.U64 cpu 0 p0 (extended_u64 (x cpu 0) a fa ha) (extended_u64 (x cpu 1) b fb hb)
+            (nonzero_u64 b fb nonzero) refl (record { untouched = λ _ _. refl; same_memory = refl; same_sp = refl; same_v = refl; same_fpcr = refl; same_fpsr = refl; same_tpidrro = refl; same_exclusive = refl }) hcb kc
+      | IntTy.I8 ↦ λ _ fa fb ha hb hp hcb kc.
+          let c1 = put 0 (sign_extend 8 64 (x cpu 0)) cpu in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * 1) = omega only p0 in
+          let c2 = put 1 (sign_extend 8 64 (x c1 1)) c1 in let p2 : c2.registers.pc ≡ trunc 64 (base + 4 * 2) = omega only p1 in
+          step 0x93401c00 c1 (fetch_get code 0 0x93401c00 (hp 0 0x93401c00 refl) p0) refl (does_93401c00 rights cpu) (
+          step 0x93401c21 c2 (fetch_get code 1 0x93401c21 (hp 1 0x93401c21 refl) p1) refl (does_93401c21 rights c1) (
+          step_cbnz IntTy.I8 c2 2 p2 (reduced (extended_i8 (x cpu 0) a fa ha)) (reduced (extended_i8 (x cpu 1) b fb hb))
+            (nonzero_i64 b (wide_i8 b fb) nonzero) refl (record { untouched = λ i o. grind_qf only o; same_memory = refl; same_sp = refl; same_v = refl; same_fpcr = refl; same_fpsr = refl; same_tpidrro = refl; same_exclusive = refl }) hcb kc))
+      | IntTy.I16 ↦ λ _ fa fb ha hb hp hcb kc.
+          let c1 = put 0 (sign_extend 16 64 (x cpu 0)) cpu in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * 1) = omega only p0 in
+          let c2 = put 1 (sign_extend 16 64 (x c1 1)) c1 in let p2 : c2.registers.pc ≡ trunc 64 (base + 4 * 2) = omega only p1 in
+          step 0x93403c00 c1 (fetch_get code 0 0x93403c00 (hp 0 0x93403c00 refl) p0) refl (does_93403c00 rights cpu) (
+          step 0x93403c21 c2 (fetch_get code 1 0x93403c21 (hp 1 0x93403c21 refl) p1) refl (does_93403c21 rights c1) (
+          step_cbnz IntTy.I16 c2 2 p2 (reduced (extended_i16 (x cpu 0) a fa ha)) (reduced (extended_i16 (x cpu 1) b fb hb))
+            (nonzero_i64 b (wide_i16 b fb) nonzero) refl (record { untouched = λ i o. grind_qf only o; same_memory = refl; same_sp = refl; same_v = refl; same_fpcr = refl; same_fpsr = refl; same_tpidrro = refl; same_exclusive = refl }) hcb kc))
+      | IntTy.I32 ↦ λ _ fa fb ha hb hp hcb kc.
+          let c1 = put 0 (sign_extend 32 64 (x cpu 0)) cpu in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * 1) = omega only p0 in
+          let c2 = put 1 (sign_extend 32 64 (x c1 1)) c1 in let p2 : c2.registers.pc ≡ trunc 64 (base + 4 * 2) = omega only p1 in
+          step 0x93407c00 c1 (fetch_get code 0 0x93407c00 (hp 0 0x93407c00 refl) p0) refl (does_93407c00 rights cpu) (
+          step 0x93407c21 c2 (fetch_get code 1 0x93407c21 (hp 1 0x93407c21 refl) p1) refl (does_93407c21 rights c1) (
+          step_cbnz IntTy.I32 c2 2 p2 (reduced (extended_i32 (x cpu 0) a fa ha)) (reduced (extended_i32 (x cpu 1) b fb hb))
+            (nonzero_i64 b (wide_i32 b fb) nonzero) refl (record { untouched = λ i o. grind_qf only o; same_memory = refl; same_sp = refl; same_v = refl; same_fpcr = refl; same_fpsr = refl; same_tpidrro = refl; same_exclusive = refl }) hcb kc))
+      | IntTy.I64 ↦ λ _ fa fb ha hb _ hcb kc.
+          step_cbnz IntTy.I64 cpu 0 p0 (extended_i64 (x cpu 0) a fa ha) (extended_i64 (x cpu 1) b fb hb)
+            (nonzero_i64 b fb nonzero) refl (record { untouched = λ _ _. refl; same_memory = refl; same_sp = refl; same_v = refl; same_fpcr = refl; same_fpsr = refl; same_tpidrro = refl; same_exclusive = refl }) hcb kc
+      | IntTy.U128 ↦ λ h _ _ _ _ _ _ _. absurd (false≢true h)
+      | IntTy.I128 ↦ λ h _ _ _ _ _ _ _. absurd (false≢true h)
+    ] hsm fit_a fit_b held_a held_b hpre hcbnz cont
+
+abbrev pub is_sat_mode_dr : Mode → Bool
+is_sat_mode_dr Mode.Saturating = true
+is_sat_mode_dr _ = false
+
+-- Encode `a /ℤ b` for `Strict`, `Wrapping`, and `Saturating` modes.
+div_enc : (m : LangMode) (ty : LangTy) (a b : ℤ) (v : Value)
+    → (m ≡ strict) ⊎ (m ≡ wrapping) ⊎ (m ≡ saturating)
+    → int_binary (S.div m) ty a b ≡ some v
+    → (m ≡ saturating → to_bits ty (clamp ty (a /ℤ b)) ≡ to_bits ty (a /ℤ b))
+    → to_bits ty (a /ℤ b) ≡ encoded v
+div_enc _ ty a b v (inl hs) gives _ =
+    sym (encoded-strict ty (a /ℤ b) v (quotient_result strict ty a b v (subst (λ mo. int_binary (S.div mo) ty a b ≡ some v) hs gives)))
+div_enc _ ty a b v (inr (inl hw)) gives _ =
+    sym (encoded-wrapping ty (a /ℤ b) v (quotient_result wrapping ty a b v (subst (λ mo. int_binary (S.div mo) ty a b ≡ some v) hw gives)))
+div_enc _ ty a b v (inr (inr hsat)) gives hcl =
+    sym (hcl hsat) ∙ ap encoded_some (quotient_result saturating ty a b v (subst (λ mo. int_binary (S.div mo) ty a b ≡ some v) hsat gives))
+
+-- Mask `x c 0` by `width ity` and finish with `Leaves` (`Div` and `Rem` share this epilogue).
+mask_finish : (ity : IntTy) (resolved : List ℕ) (image : Image) (rights : Rights)
+    (cpu c : Cpu Registers) (off target_val : ℕ)
+    → small_int_dr ity ≡ true
+    → S1.Loaded image cpu.registers.pc resolved
+    → length resolved ≡ off + length (mask_words 0 0 ity)
+    → ((k w : ℕ) → get_elem? (mask_words 0 0 ity) k ≡ some w → get_elem? resolved (off + k) ≡ some w)
+    → c.registers.pc ≡ trunc 64 (cpu.registers.pc + 4 * off)
+    → Preserves cpu c
+    → x c 0 % 2 ^ width (int_ty_of ity) % 2 ^ 64 ≡ target_val
+    → (width (int_ty_of ity) ≡ 64 → x c 0 < 2 ^ 64)
+    → Reaches image rights (λ after. Leaves (length resolved) cpu after target_val) c
+mask_finish ity resolved image rights cpu c off target_val hsm code hlen hget pc pr hval hlt64 =
+    let base = cpu.registers.pc in
+    let fin = λ (after : Cpu Registers) (p_end : after.registers.pc ≡ trunc 64 (base + 4 * length resolved))
+        (hx0 : x after 0 ≡ target_val) (pa : Preserves cpu after).
+      let r : Leaves (length resolved) cpu after target_val = record {
+        in_x0 = hx0;
+        untouched = pa.untouched;
+        next = p_end;
+        same_memory = pa.same_memory;
+        same_sp = pa.same_sp;
+        same_v = pa.same_v;
+        same_fpcr = pa.same_fpcr;
+        same_fpsr = pa.same_fpsr;
+        same_tpidrro = pa.same_tpidrro;
+        same_exclusive = pa.same_exclusive;
+      } in
+      let out : Reaches image rights (λ af. Leaves (length resolved) cpu af target_val) after = arrived r in
+      out in
+    elim ity as (λ t. small_int_dr t ≡ true → length resolved ≡ off + length (mask_words 0 0 t) → ((k w : ℕ) → get_elem? (mask_words 0 0 t) k ≡ some w → get_elem? resolved (off + k) ≡ some w) → x c 0 % 2 ^ width (int_ty_of t) % 2 ^ 64 ≡ target_val → (width (int_ty_of t) ≡ 64 → x c 0 < 2 ^ 64) → Reaches image rights (λ after. Leaves (length resolved) cpu after target_val) c) [
+      | IntTy.U8 ↦ λ _ hl hg hv _.
+          let c1 = put 0 (x c 0 % 2 ^ 8) c in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * length resolved) = omega only (pc, hl) in
+          step 0xd3401c00 c1 (fetch_get code off 0xd3401c00 (ap (get_elem? resolved) omega ∙ hg 0 0xd3401c00 refl) pc) refl (does_d3401c00 rights c)
+            (fin c1 p1 hv (record { untouched = λ i o. grind_qf only (o, pr.untouched i o); same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive }))
+      | IntTy.I8 ↦ λ _ hl hg hv _.
+          let c1 = put 0 (x c 0 % 2 ^ 8) c in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * length resolved) = omega only (pc, hl) in
+          step 0xd3401c00 c1 (fetch_get code off 0xd3401c00 (ap (get_elem? resolved) omega ∙ hg 0 0xd3401c00 refl) pc) refl (does_d3401c00 rights c)
+            (fin c1 p1 hv (record { untouched = λ i o. grind_qf only (o, pr.untouched i o); same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive }))
+      | IntTy.U16 ↦ λ _ hl hg hv _.
+          let c1 = put 0 (x c 0 % 2 ^ 16) c in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * length resolved) = omega only (pc, hl) in
+          step 0xd3403c00 c1 (fetch_get code off 0xd3403c00 (ap (get_elem? resolved) omega ∙ hg 0 0xd3403c00 refl) pc) refl (does_d3403c00 rights c)
+            (fin c1 p1 hv (record { untouched = λ i o. grind_qf only (o, pr.untouched i o); same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive }))
+      | IntTy.I16 ↦ λ _ hl hg hv _.
+          let c1 = put 0 (x c 0 % 2 ^ 16) c in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * length resolved) = omega only (pc, hl) in
+          step 0xd3403c00 c1 (fetch_get code off 0xd3403c00 (ap (get_elem? resolved) omega ∙ hg 0 0xd3403c00 refl) pc) refl (does_d3403c00 rights c)
+            (fin c1 p1 hv (record { untouched = λ i o. grind_qf only (o, pr.untouched i o); same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive }))
+      | IntTy.U32 ↦ λ _ hl hg hv _.
+          let c1 = put 0 (x c 0 % 2 ^ 32) c in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * length resolved) = omega only (pc, hl) in
+          step 0xd3407c00 c1 (fetch_get code off 0xd3407c00 (ap (get_elem? resolved) omega ∙ hg 0 0xd3407c00 refl) pc) refl (does_d3407c00 rights c)
+            (fin c1 p1 hv (record { untouched = λ i o. grind_qf only (o, pr.untouched i o); same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive }))
+      | IntTy.I32 ↦ λ _ hl hg hv _.
+          let c1 = put 0 (x c 0 % 2 ^ 32) c in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * length resolved) = omega only (pc, hl) in
+          step 0xd3407c00 c1 (fetch_get code off 0xd3407c00 (ap (get_elem? resolved) omega ∙ hg 0 0xd3407c00 refl) pc) refl (does_d3407c00 rights c)
+            (fin c1 p1 hv (record { untouched = λ i o. grind_qf only (o, pr.untouched i o); same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive }))
+      | IntTy.U64 ↦ λ _ hl _ hv h64. fin c (omega only (pc, hl)) (omega only (hv, h64 refl)) pr
+      | IntTy.I64 ↦ λ _ hl _ hv h64. fin c (omega only (pc, hl)) (omega only (hv, h64 refl)) pr
+      | IntTy.U128 ↦ λ h _ _ _ _. absurd (false≢true h)
+      | IntTy.I128 ↦ λ h _ _ _ _. absurd (false≢true h)
+    ] hsm hlen hget hval hlt64
+
+-- Helper to match a single word at offset `off + k` inside `resolved` from a `htail` lookup.
+tail_w : {resolved tail : List ℕ} {off : ℕ}
+    → ((k w : ℕ) → get_elem? tail k ≡ some w → get_elem? resolved (off + k) ≡ some w)
+    → (k w : ℕ) → get_elem? tail k ≡ some w → get_elem? resolved (off + k) ≡ some w
+tail_w h = h
+
+-- Common proof that `Rem` post-stub (`sdiv`/`udiv` x2, x0, x1; `msub` x0, x2, x1, x0; `mask`) works.
+rem_exec : (m : Mode) (ity : IntTy) (sb : Bool) (resolved : List ℕ)
+    (image : Image) (rights : Rights) (cpu : Cpu Registers) (a b : ℤ) (v : Value)
+    → (m ≡ Mode.Strict) ⊎ (m ≡ Mode.Wrapping) ⊎ (m ≡ Mode.Saturating)
+    → small_int_dr ity ≡ true
+    → cpu.registers.pc < 2 ^ 64
+    → S1.Loaded image cpu.registers.pc resolved
+    → fits (int_ty_of ity) a ≡ true → fits (int_ty_of ity) b ≡ true
+    → Holds (int_ty_of ity) (x cpu 0) a → Holds (int_ty_of ity) (x cpu 1) b
+    → int_binary (binary_op_of (BinaryOp.Rem m)) (int_ty_of ity) a b ≡ some v
+    → (let pre = extend_words 0 0 ity ++ extend_words 1 1 ity in
+       let stub_len = cond sb 1 4 in
+       let tail = (cond (is_signed_spec ity) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 ity in
+       length resolved ≡ length pre + 1 + stub_len + length tail
+       → ((k w : ℕ) → get_elem? pre k ≡ some w → get_elem? resolved k ≡ some w)
+       → get_elem? resolved (length pre) ≡ some (cond sb 0xb5000041 0xb50000a1)
+       → ((k w : ℕ) → get_elem? tail k ≡ some w → get_elem? resolved (length pre + 1 + stub_len + k) ≡ some w)
+       → Reaches image rights (λ after. Leaves (length resolved) cpu after (encoded v)) cpu)
+rem_exec m ity sb resolved image rights cpu a b v hmode hsm start code fa fb ha hb gives hlen hpre hcbnz htail =
+    let base = cpu.registers.pc in
+    let off = length (extend_words 0 0 ity ++ extend_words 1 1 ity) + 1 + cond sb 1 4 in
+    let hm_res : (eqb_ℤ b (pos 0) ≡ false) × (encoded v ≡ to_bits (int_ty_of ity) (a %ℤ b)) = elim hmode [
+      | inl hs ↦ rem_result strict (int_ty_of ity) a b v (subst (λ mo. int_binary (binary_op_of (BinaryOp.Rem mo)) (int_ty_of ity) a b ≡ some v) hs gives)
+      | inr (inl hw) ↦ rem_result wrapping (int_ty_of ity) a b v (subst (λ mo. int_binary (binary_op_of (BinaryOp.Rem mo)) (int_ty_of ity) a b ≡ some v) hw gives)
+      | inr (inr hsat) ↦ rem_result saturating (int_ty_of ity) a b v (subst (λ mo. int_binary (binary_op_of (BinaryOp.Rem mo)) (int_ty_of ity) a b ≡ some v) hsat gives)
+    ] in
+    let nonzero = hm_res.0 in
+    let henc : to_bits (int_ty_of ity) (a %ℤ b) ≡ encoded v = sym hm_res.1 in
+    exec_ext_and_cbnz ity sb resolved image rights cpu a b hsm start code fa fb ha hb nonzero hpre hcbnz _
+      (λ c_nz p_nz hm hn pr.
+        let step_rem_u = λ (t : IntTy) (wf : fits u64 a ≡ true) (wf_b : fits u64 b ≡ true)
+            (hsm_t : small_int_dr t ≡ true) (ht_v : to_bits (int_ty_of t) (a %ℤ b) ≡ encoded v)
+            (hlow : word_of (a %ℤ b) % 2 ^ width (int_ty_of t) % 2 ^ 64 ≡ to_bits (int_ty_of t) (a %ℤ b))
+            (hw0 : get_elem? resolved (off + 0) ≡ some 0x9ac10802)
+            (hw1 : get_elem? resolved (off + 1) ≡ some 0x9b018040)
+            (hl_m : length resolved ≡ (off + 2) + length (mask_words 0 0 t))
+            (hg_m : (k w : ℕ) → get_elem? (mask_words 0 0 t) k ≡ some w → get_elem? resolved ((off + 2) + k) ≡ some w).
+          let c1 = put 2 (udiv_op 64 (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64)) c_nz in
+          let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * (off + 1)) = omega only p_nz in
+          let c2 = put 0 (msub_op 64 (x c1 2 % 2 ^ 64) (x c1 1 % 2 ^ 64) (x c1 0 % 2 ^ 64)) c1 in
+          let p2 : c2.registers.pc ≡ trunc 64 (base + 4 * (off + 2)) = omega only p1 in
+          let quot : udiv_op 64 (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64 ≡ word_of (a /ℤ b) = reduced (ap₂ (udiv_op 64) hm hn ∙ udiv_word a b wf wf_b nonzero) in
+          let whole : x c2 0 ≡ word_of (a %ℤ b) =
+            let wm : msub_op 64 (x c1 2 % 2 ^ 64) (x c1 1 % 2 ^ 64) (x c1 0 % 2 ^ 64) ≡ word_of (a %ℤ b) =
+              ap₂ (λ q n. msub_op 64 q n (x c_nz 0 % 2 ^ 64)) quot hn ∙ ap (λ m0. msub_op 64 (word_of (a /ℤ b)) (word_of b) m0) hm ∙ msub_word a b (a /ℤ b) ∙ ap word_of (sym (remainder a b)) in
+            ap (λ z. z % 2 ^ 64) wm ∙ omega only (word_of-lt (a %ℤ b)) in
+          let hval : x c2 0 % 2 ^ width (int_ty_of t) % 2 ^ 64 ≡ encoded v = ap (λ z. z % 2 ^ width (int_ty_of t) % 2 ^ 64) whole ∙ hlow ∙ ht_v in
+          let pr2 : Preserves cpu c2 = record { untouched = λ i o. grind_qf only (o, pr.untouched i o); same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive } in
+          step 0x9ac10802 c1 (fetch_get code (off + 0) 0x9ac10802 hw0 (omega only p_nz)) refl (does_9ac10802 rights c_nz) (
+          step 0x9b018040 c2 (fetch_get code (off + 1) 0x9b018040 hw1 p1) refl (does_9b018040 rights c1) (
+          mask_finish t resolved image rights cpu c2 (off + 2) (encoded v) hsm_t code hl_m hg_m p2 pr2 hval (λ _. omega))) in
+        let step_rem_s = λ (t : IntTy) (wf : fits i64 a ≡ true) (wf_b : fits i64 b ≡ true)
+            (hsm_t : small_int_dr t ≡ true) (ht_v : to_bits (int_ty_of t) (a %ℤ b) ≡ encoded v)
+            (hlow : word_of (a %ℤ b) % 2 ^ width (int_ty_of t) % 2 ^ 64 ≡ to_bits (int_ty_of t) (a %ℤ b))
+            (hw0 : get_elem? resolved (off + 0) ≡ some 0x9ac10c02)
+            (hw1 : get_elem? resolved (off + 1) ≡ some 0x9b018040)
+            (hl_m : length resolved ≡ (off + 2) + length (mask_words 0 0 t))
+            (hg_m : (k w : ℕ) → get_elem? (mask_words 0 0 t) k ≡ some w → get_elem? resolved ((off + 2) + k) ≡ some w).
+          let c1 = put 2 (sdiv_op 64 (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64)) c_nz in
+          let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * (off + 1)) = omega only p_nz in
+          let c2 = put 0 (msub_op 64 (x c1 2 % 2 ^ 64) (x c1 1 % 2 ^ 64) (x c1 0 % 2 ^ 64)) c1 in
+          let p2 : c2.registers.pc ≡ trunc 64 (base + 4 * (off + 2)) = omega only p1 in
+          let quot : sdiv_op 64 (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64 ≡ word_of (a /ℤ b) = reduced (ap₂ (sdiv_op 64) hm hn ∙ sdiv_word a b wf wf_b nonzero) in
+          let whole : x c2 0 ≡ word_of (a %ℤ b) =
+            let wm : msub_op 64 (x c1 2 % 2 ^ 64) (x c1 1 % 2 ^ 64) (x c1 0 % 2 ^ 64) ≡ word_of (a %ℤ b) =
+              ap₂ (λ q n. msub_op 64 q n (x c_nz 0 % 2 ^ 64)) quot hn ∙ ap (λ m0. msub_op 64 (word_of (a /ℤ b)) (word_of b) m0) hm ∙ msub_word a b (a /ℤ b) ∙ ap word_of (sym (remainder a b)) in
+            ap (λ z. z % 2 ^ 64) wm ∙ omega only (word_of-lt (a %ℤ b)) in
+          let hval : x c2 0 % 2 ^ width (int_ty_of t) % 2 ^ 64 ≡ encoded v = ap (λ z. z % 2 ^ width (int_ty_of t) % 2 ^ 64) whole ∙ hlow ∙ ht_v in
+          let pr2 : Preserves cpu c2 = record { untouched = λ i o. grind_qf only (o, pr.untouched i o); same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive } in
+          step 0x9ac10c02 c1 (fetch_get code (off + 0) 0x9ac10c02 hw0 (omega only p_nz)) refl (does_9ac10c02 rights c_nz) (
+          step 0x9b018040 c2 (fetch_get code (off + 1) 0x9b018040 hw1 p1) refl (does_9b018040 rights c1) (
+          mask_finish t resolved image rights cpu c2 (off + 2) (encoded v) hsm_t code hl_m hg_m p2 pr2 hval (λ _. omega))) in
+        let hm_k : (t : IntTy) (ot : ℕ) (ht : (k w : ℕ) → get_elem? ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t) k ≡ some w → get_elem? resolved (ot + k) ≡ some w)
+            (k w : ℕ) → get_elem? (mask_words 0 0 t) k ≡ some w → get_elem? resolved ((ot + 2) + k) ≡ some w =
+          λ t ot ht k w hwk.
+            let hsh : ot + (2 + k) ≡ (ot + 2) + k = omega in
+            let p_rem = cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ] in
+            let hpl : length p_rem ≡ 2 =
+              elim (is_signed_spec t) as (λ sg. length (cond sg [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ≡ 2) [ | true ↦ refl | false ↦ refl ] in
+            ap (get_elem? resolved) (sym hsh) ∙ ht (2 + k) w (ap (λ n. get_elem? (p_rem ++ mask_words 0 0 t) (n + k)) (sym hpl) ∙ get_app_right p_rem (mask_words 0 0 t) k ∙ hwk) in
+        let go_u = λ (t : IntTy) (wf : fits u64 a ≡ true) (wf_b : fits u64 b ≡ true) (hsm_t : small_int_dr t ≡ true) (hv : to_bits (int_ty_of t) (a %ℤ b) ≡ encoded v) (hlow : word_of (a %ℤ b) % 2 ^ width (int_ty_of t) % 2 ^ 64 ≡ to_bits (int_ty_of t) (a %ℤ b)) (h_off : length (extend_words 0 0 t ++ extend_words 1 1 t) + 1 + cond sb 1 4 ≡ off) (hl : length resolved ≡ (length (extend_words 0 0 t ++ extend_words 1 1 t) + 1 + cond sb 1 4) + length ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t)) (ht : (k w : ℕ) → get_elem? ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t) k ≡ some w → get_elem? resolved ((length (extend_words 0 0 t ++ extend_words 1 1 t) + 1 + cond sb 1 4) + k) ≡ some w) (hw0 : get_elem? ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t) 0 ≡ some 0x9ac10802) (hw1 : get_elem? ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t) 1 ≡ some 0x9b018040) (hl_len : length ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t) ≡ 2 + length (mask_words 0 0 t)).
+          let ht' : (k w : ℕ) → get_elem? ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t) k ≡ some w → get_elem? resolved (off + k) ≡ some w = λ k w hwk. subst (λ o. get_elem? resolved (o + k) ≡ some w) h_off (ht k w hwk) in
+          step_rem_u t wf wf_b hsm_t hv hlow (ht' 0 0x9ac10802 hw0) (ht' 1 0x9b018040 hw1) (omega only (hl, h_off, hl_len)) (hm_k t off ht') in
+        let go_s = λ (t : IntTy) (wf : fits i64 a ≡ true) (wf_b : fits i64 b ≡ true) (hsm_t : small_int_dr t ≡ true) (hv : to_bits (int_ty_of t) (a %ℤ b) ≡ encoded v) (hlow : word_of (a %ℤ b) % 2 ^ width (int_ty_of t) % 2 ^ 64 ≡ to_bits (int_ty_of t) (a %ℤ b)) (h_off : length (extend_words 0 0 t ++ extend_words 1 1 t) + 1 + cond sb 1 4 ≡ off) (hl : length resolved ≡ (length (extend_words 0 0 t ++ extend_words 1 1 t) + 1 + cond sb 1 4) + length ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t)) (ht : (k w : ℕ) → get_elem? ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t) k ≡ some w → get_elem? resolved ((length (extend_words 0 0 t ++ extend_words 1 1 t) + 1 + cond sb 1 4) + k) ≡ some w) (hw0 : get_elem? ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t) 0 ≡ some 0x9ac10c02) (hw1 : get_elem? ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t) 1 ≡ some 0x9b018040) (hl_len : length ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t) ≡ 2 + length (mask_words 0 0 t)).
+          let ht' : (k w : ℕ) → get_elem? ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t) k ≡ some w → get_elem? resolved (off + k) ≡ some w = λ k w hwk. subst (λ o. get_elem? resolved (o + k) ≡ some w) h_off (ht k w hwk) in
+          step_rem_s t wf wf_b hsm_t hv hlow (ht' 0 0x9ac10c02 hw0) (ht' 1 0x9b018040 hw1) (omega only (hl, h_off, hl_len)) (hm_k t off ht') in
+        elim ity as (λ t. small_int_dr t ≡ true → fits (int_ty_of t) a ≡ true → fits (int_ty_of t) b ≡ true → to_bits (int_ty_of t) (a %ℤ b) ≡ encoded v → length (extend_words 0 0 t ++ extend_words 1 1 t) + 1 + cond sb 1 4 ≡ off → length resolved ≡ (length (extend_words 0 0 t ++ extend_words 1 1 t) + 1 + cond sb 1 4) + length ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t) → ((k w : ℕ) → get_elem? ((cond (is_signed_spec t) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ]) ++ mask_words 0 0 t) k ≡ some w → get_elem? resolved ((length (extend_words 0 0 t ++ extend_words 1 1 t) + 1 + cond sb 1 4) + k) ≡ some w) → Reaches image rights (λ after. Leaves (length resolved) cpu after (encoded v)) c_nz) [
+          | IntTy.U8 ↦ λ _ fa' fb' hv h_off hl ht. go_u IntTy.U8 (wide_u8 a fa') (wide_u8 b fb') refl hv (omega only (low_word_8 (a %ℤ b))) h_off hl ht refl refl refl
+          | IntTy.U16 ↦ λ _ fa' fb' hv h_off hl ht. go_u IntTy.U16 (wide_u16 a fa') (wide_u16 b fb') refl hv (omega only (low_word_16 (a %ℤ b))) h_off hl ht refl refl refl
+          | IntTy.U32 ↦ λ _ fa' fb' hv h_off hl ht. go_u IntTy.U32 (wide_u32 a fa') (wide_u32 b fb') refl hv (omega only (low_word_32 (a %ℤ b))) h_off hl ht refl refl refl
+          | IntTy.U64 ↦ λ _ fa' fb' hv h_off hl ht. go_u IntTy.U64 fa' fb' refl hv (omega only (low_word_64 (a %ℤ b))) h_off hl ht refl refl refl
+          | IntTy.I8 ↦ λ _ fa' fb' hv h_off hl ht. go_s IntTy.I8 (wide_i8 a fa') (wide_i8 b fb') refl hv (omega only (low_word_8 (a %ℤ b))) h_off hl ht refl refl refl
+          | IntTy.I16 ↦ λ _ fa' fb' hv h_off hl ht. go_s IntTy.I16 (wide_i16 a fa') (wide_i16 b fb') refl hv (omega only (low_word_16 (a %ℤ b))) h_off hl ht refl refl refl
+          | IntTy.I32 ↦ λ _ fa' fb' hv h_off hl ht. go_s IntTy.I32 (wide_i32 a fa') (wide_i32 b fb') refl hv (omega only (low_word_32 (a %ℤ b))) h_off hl ht refl refl refl
+          | IntTy.I64 ↦ λ _ fa' fb' hv h_off hl ht. go_s IntTy.I64 fa' fb' refl hv (omega only (low_word_64 (a %ℤ b))) h_off hl ht refl refl refl
+          | IntTy.U128 ↦ λ h _ _ _ _ _ _. absurd (false≢true h)
+          | IntTy.I128 ↦ λ h _ _ _ _ _ _. absurd (false≢true h)
+        ] hsm fa fb henc refl hlen htail)
+
+-- Common proof that `Div` post-stub (`udiv`/`sdiv`/`sat_sdiv` + `mask`) works for all 24 cases.
+div_exec : (m : Mode) (ity : IntTy) (sb : Bool) (resolved : List ℕ)
+    (image : Image) (rights : Rights) (cpu : Cpu Registers) (a b : ℤ) (v : Value)
+    → (m ≡ Mode.Strict) ⊎ (m ≡ Mode.Wrapping) ⊎ (m ≡ Mode.Saturating)
+    → small_int_dr ity ≡ true
+    → cpu.registers.pc < 2 ^ 64
+    → S1.Loaded image cpu.registers.pc resolved
+    → fits (int_ty_of ity) a ≡ true → fits (int_ty_of ity) b ≡ true
+    → Holds (int_ty_of ity) (x cpu 0) a → Holds (int_ty_of ity) (x cpu 1) b
+    → int_binary (binary_op_of (BinaryOp.Div m)) (int_ty_of ity) a b ≡ some v
+    → (let pre = extend_words 0 0 ity ++ extend_words 1 1 ity in
+       let stub_len = cond sb 1 4 in
+       let post = cond (is_signed_spec ity) (cond (is_sat_mode_dr m) (sat_sdiv_words ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ] in
+       let tail = post ++ mask_words 0 0 ity in
+       length resolved ≡ length pre + 1 + stub_len + length tail
+       → ((k w : ℕ) → get_elem? pre k ≡ some w → get_elem? resolved k ≡ some w)
+       → get_elem? resolved (length pre) ≡ some (cond sb 0xb5000041 0xb50000a1)
+       → ((k w : ℕ) → get_elem? tail k ≡ some w → get_elem? resolved (length pre + 1 + stub_len + k) ≡ some w)
+       → Reaches image rights (λ after. Leaves (length resolved) cpu after (encoded v)) cpu)
+div_exec m ity sb resolved image rights cpu a b v hmode hsm start code fa fb ha hb gives hlen hpre hcbnz htail =
+    let base = cpu.registers.pc in
+    let off = length (extend_words 0 0 ity ++ extend_words 1 1 ity) + 1 + cond sb 1 4 in
+    let nonzero : eqb_ℤ b (pos 0) ≡ false = elim hmode [
+      | inl hs ↦ divisor strict (int_ty_of ity) a b v (subst (λ mo. int_binary (binary_op_of (BinaryOp.Div mo)) (int_ty_of ity) a b ≡ some v) hs gives)
+      | inr (inl hw) ↦ divisor wrapping (int_ty_of ity) a b v (subst (λ mo. int_binary (binary_op_of (BinaryOp.Div mo)) (int_ty_of ity) a b ≡ some v) hw gives)
+      | inr (inr hsat) ↦ divisor saturating (int_ty_of ity) a b v (subst (λ mo. int_binary (binary_op_of (BinaryOp.Div mo)) (int_ty_of ity) a b ≡ some v) hsat gives)
+    ] in
+    let hm_lang : (mode_of m ≡ strict) ⊎ (mode_of m ≡ wrapping) ⊎ (mode_of m ≡ saturating) = elim hmode [
+      | inl hs ↦ inl (ap mode_of hs)
+      | inr (inl hw) ↦ inr (inl (ap mode_of hw))
+      | inr (inr hsat) ↦ inr (inr (ap mode_of hsat))
+    ] in
+    exec_ext_and_cbnz ity sb resolved image rights cpu a b hsm start code fa fb ha hb nonzero hpre hcbnz _
+      (λ c_nz p_nz hm hn pr.
+        let step_udiv = λ (t : IntTy) (wf : fits u64 a ≡ true) (wf_b : fits u64 b ≡ true)
+            (hsm_t : small_int_dr t ≡ true) (hg_t : int_binary (binary_op_of (BinaryOp.Div m)) (int_ty_of t) a b ≡ some v)
+            (hlow : word_of (a /ℤ b) % 2 ^ width (int_ty_of t) % 2 ^ 64 ≡ to_bits (int_ty_of t) (a /ℤ b))
+            (hcl : fits (int_ty_of t) (a /ℤ b) ≡ true)
+            (hw0 : get_elem? resolved (off + 0) ≡ some 0x9ac10800)
+            (hl_m : length resolved ≡ (off + 1) + length (mask_words 0 0 t))
+            (hg_m : (k w : ℕ) → get_elem? (mask_words 0 0 t) k ≡ some w → get_elem? resolved ((off + 1) + k) ≡ some w).
+          let c1 = put 0 (udiv_op 64 (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64)) c_nz in
+          let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * (off + 1)) = omega only p_nz in
+          let henc : to_bits (int_ty_of t) (a /ℤ b) ≡ encoded v =
+            div_enc (mode_of m) (int_ty_of t) a b v hm_lang hg_t (λ _. clamp_fits (int_ty_of t) (a /ℤ b) hcl) in
+          let hval : x c1 0 % 2 ^ width (int_ty_of t) % 2 ^ 64 ≡ encoded v =
+            let wq : x c1 0 ≡ word_of (a /ℤ b) = omega only (reduced (ap₂ (udiv_op 64) hm hn ∙ udiv_word a b wf wf_b nonzero)) in
+            ap (λ z. z % 2 ^ width (int_ty_of t) % 2 ^ 64) wq ∙ hlow ∙ henc in
+          let pr1 : Preserves cpu c1 = record { untouched = λ i o. grind_qf only (o, pr.untouched i o); same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive } in
+          step 0x9ac10800 c1 (fetch_get code (off + 0) 0x9ac10800 hw0 (omega only p_nz)) refl (does_9ac10800 rights c_nz) (
+          mask_finish t resolved image rights cpu c1 (off + 1) (encoded v) hsm_t code hl_m hg_m p1 pr1 hval (λ _. omega)) in
+        let step_sdiv_sw = λ (t : IntTy) (wf : fits i64 a ≡ true) (wf_b : fits i64 b ≡ true)
+            (hsm_t : small_int_dr t ≡ true) (hg_t : int_binary (binary_op_of (BinaryOp.Div m)) (int_ty_of t) a b ≡ some v)
+            (hlow : word_of (a /ℤ b) % 2 ^ width (int_ty_of t) % 2 ^ 64 ≡ to_bits (int_ty_of t) (a /ℤ b))
+            (hnosat : mode_of m ≡ saturating → ⊥)
+            (hw0 : get_elem? resolved (off + 0) ≡ some 0x9ac10c00)
+            (hl_m : length resolved ≡ (off + 1) + length (mask_words 0 0 t))
+            (hg_m : (k w : ℕ) → get_elem? (mask_words 0 0 t) k ≡ some w → get_elem? resolved ((off + 1) + k) ≡ some w).
+          let c1 = put 0 (sdiv_op 64 (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64)) c_nz in
+          let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * (off + 1)) = omega only p_nz in
+          let henc : to_bits (int_ty_of t) (a /ℤ b) ≡ encoded v =
+            div_enc (mode_of m) (int_ty_of t) a b v hm_lang hg_t (λ hs. absurd (hnosat hs)) in
+          let hval : x c1 0 % 2 ^ width (int_ty_of t) % 2 ^ 64 ≡ encoded v =
+            let wq : x c1 0 ≡ word_of (a /ℤ b) = omega only (reduced (ap₂ (sdiv_op 64) hm hn ∙ sdiv_word a b wf wf_b nonzero)) in
+            ap (λ z. z % 2 ^ width (int_ty_of t) % 2 ^ 64) wq ∙ hlow ∙ henc in
+          let pr1 : Preserves cpu c1 = record { untouched = λ i o. grind_qf only (o, pr.untouched i o); same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive } in
+          step 0x9ac10c00 c1 (fetch_get code (off + 0) 0x9ac10c00 hw0 (omega only p_nz)) refl (does_9ac10c00 rights c_nz) (
+          mask_finish t resolved image rights cpu c1 (off + 1) (encoded v) hsm_t code hl_m hg_m p1 pr1 hval (λ _. omega)) in
+        let hm_k : (t : IntTy) (ot : ℕ) (post_len : ℕ) (post : List ℕ) → length post ≡ post_len
+            → ((k w : ℕ) → get_elem? (post ++ mask_words 0 0 t) k ≡ some w → get_elem? resolved (ot + k) ≡ some w)
+            → (k w : ℕ) → get_elem? (mask_words 0 0 t) k ≡ some w → get_elem? resolved ((ot + post_len) + k) ≡ some w =
+          λ t ot post_len post hpl ht k w hwk.
+            let hsh : ot + (post_len + k) ≡ (ot + post_len) + k = omega in
+            ap (get_elem? resolved) (sym hsh) ∙ ht (post_len + k) w (ap (λ n. get_elem? (post ++ mask_words 0 0 t) (n + k)) (sym hpl) ∙ get_app_right post (mask_words 0 0 t) k ∙ hwk) in
+        elim ity as (λ t. small_int_dr t ≡ true → fits (int_ty_of t) a ≡ true → fits (int_ty_of t) b ≡ true → int_binary (binary_op_of (BinaryOp.Div m)) (int_ty_of t) a b ≡ some v → length (extend_words 0 0 t ++ extend_words 1 1 t) + 1 + cond sb 1 4 ≡ off → length resolved ≡ (length (extend_words 0 0 t ++ extend_words 1 1 t) + 1 + cond sb 1 4) + length (cond (is_signed_spec t) (cond (is_sat_mode_dr m) (sat_sdiv_words t) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ] ++ mask_words 0 0 t) → ((k w : ℕ) → get_elem? (cond (is_signed_spec t) (cond (is_sat_mode_dr m) (sat_sdiv_words t) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ] ++ mask_words 0 0 t) k ≡ some w → get_elem? resolved ((length (extend_words 0 0 t ++ extend_words 1 1 t) + 1 + cond sb 1 4) + k) ≡ some w) → Reaches image rights (λ after. Leaves (length resolved) cpu after (encoded v)) c_nz) [
+          | IntTy.U8 ↦ λ _ fa' fb' gv h_off hl ht. let ht' : (k w : ℕ) → get_elem? ([ w_udiv 0 0 1 ] ++ mask_words 0 0 IntTy.U8) k ≡ some w → get_elem? resolved (off + k) ≡ some w = λ k w hwk. subst (λ o. get_elem? resolved (o + k) ≡ some w) h_off (ht k w hwk) in step_udiv IntTy.U8 (wide_u8 a fa') (wide_u8 b fb') refl gv (omega only (low_word_8 (a /ℤ b))) (quotient_fits_u8 a b fa' fb') (ht' 0 0x9ac10800 refl) (omega only (hl, h_off)) (hm_k IntTy.U8 off 1 [ w_udiv 0 0 1 ] refl ht')
+          | IntTy.U16 ↦ λ _ fa' fb' gv h_off hl ht. let ht' : (k w : ℕ) → get_elem? ([ w_udiv 0 0 1 ] ++ mask_words 0 0 IntTy.U16) k ≡ some w → get_elem? resolved (off + k) ≡ some w = λ k w hwk. subst (λ o. get_elem? resolved (o + k) ≡ some w) h_off (ht k w hwk) in step_udiv IntTy.U16 (wide_u16 a fa') (wide_u16 b fb') refl gv (omega only (low_word_16 (a /ℤ b))) (quotient_fits_u16 a b fa' fb') (ht' 0 0x9ac10800 refl) (omega only (hl, h_off)) (hm_k IntTy.U16 off 1 [ w_udiv 0 0 1 ] refl ht')
+          | IntTy.U32 ↦ λ _ fa' fb' gv h_off hl ht. let ht' : (k w : ℕ) → get_elem? ([ w_udiv 0 0 1 ] ++ mask_words 0 0 IntTy.U32) k ≡ some w → get_elem? resolved (off + k) ≡ some w = λ k w hwk. subst (λ o. get_elem? resolved (o + k) ≡ some w) h_off (ht k w hwk) in step_udiv IntTy.U32 (wide_u32 a fa') (wide_u32 b fb') refl gv (omega only (low_word_32 (a /ℤ b))) (quotient_fits_u32 a b fa' fb') (ht' 0 0x9ac10800 refl) (omega only (hl, h_off)) (hm_k IntTy.U32 off 1 [ w_udiv 0 0 1 ] refl ht')
+          | IntTy.U64 ↦ λ _ fa' fb' gv h_off hl ht. let ht' : (k w : ℕ) → get_elem? ([ w_udiv 0 0 1 ] ++ mask_words 0 0 IntTy.U64) k ≡ some w → get_elem? resolved (off + k) ≡ some w = λ k w hwk. subst (λ o. get_elem? resolved (o + k) ≡ some w) h_off (ht k w hwk) in step_udiv IntTy.U64 fa' fb' refl gv (omega only (low_word_64 (a /ℤ b))) (quotient_fits_u64 a b fa' fb') (ht' 0 0x9ac10800 refl) (omega only (hl, h_off)) (hm_k IntTy.U64 off 1 [ w_udiv 0 0 1 ] refl ht')
+          | IntTy.I8 ↦ λ _ fa' fb' gv h_off hl ht.
+              let ht_o : (k w : ℕ) → get_elem? (cond (is_sat_mode_dr m) (sat_sdiv_words IntTy.I8) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I8) k ≡ some w → get_elem? resolved (off + k) ≡ some w = λ k w hwk. subst (λ o. get_elem? resolved (o + k) ≡ some w) h_off (ht k w hwk) in
+              let hl_o : length resolved ≡ off + length (cond (is_sat_mode_dr m) (sat_sdiv_words IntTy.I8) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I8) = omega only (hl, h_off) in
+              elim hmode [
+                | inl hs ↦ step_sdiv_sw IntTy.I8 (wide_i8 a fa') (wide_i8 b fb') refl gv (omega only (low_word_8 (a /ℤ b))) (λ h. grind_qf only (hs, h)) (ht_o 0 0x9ac10c00 (ap (λ mo. get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I8) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I8) 0) hs)) (omega only (hl_o ∙ ap (λ mo. off + length (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I8) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I8)) hs)) (hm_k IntTy.I8 off 1 [ w_sdiv 0 0 1 ] refl (subst (λ mo. (k w : ℕ) → get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I8) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I8) k ≡ some w → get_elem? resolved (off + k) ≡ some w) hs ht_o))
+                | inr (inl hw) ↦ step_sdiv_sw IntTy.I8 (wide_i8 a fa') (wide_i8 b fb') refl gv (omega only (low_word_8 (a /ℤ b))) (λ h. grind_qf only (hw, h)) (ht_o 0 0x9ac10c00 (ap (λ mo. get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I8) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I8) 0) hw)) (omega only (hl_o ∙ ap (λ mo. off + length (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I8) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I8)) hw)) (hm_k IntTy.I8 off 1 [ w_sdiv 0 0 1 ] refl (subst (λ mo. (k w : ℕ) → get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I8) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I8) k ≡ some w → get_elem? resolved (off + k) ≡ some w) hw ht_o))
+                | inr (inr hsat) ↦
+                    let gv' : int_binary (S.div saturating) i8 a b ≡ some v = subst (λ mo. int_binary (binary_op_of (BinaryOp.Div mo)) i8 a b ≡ some v) hsat gv in
+                    let ht' = subst (λ mo. (k w : ℕ) → get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I8) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I8) k ≡ some w → get_elem? resolved (off + k) ≡ some w) hsat ht_o in
+                    let c1 = put 0 (sdiv_op 64 (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64)) c_nz in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * (off + 1)) = omega only p_nz in
+                    let c2 = put 9 127 c1 in let p2 : c2.registers.pc ≡ trunc 64 (base + 4 * (off + 2)) = omega only p1 in
+                    let c3 = skip (set_flags (sub_with_borrow 64 (x c2 0 % 2 ^ 64) (x c2 9 % 2 ^ 64) true).1 c2) in let p3 : c3.registers.pc ≡ trunc 64 (base + 4 * (off + 3)) = omega only p2 in
+                    let c4 = put 0 (cond (cond_holds gt c3.registers.nzcv) (x c3 9) (x c3 0)) c3 in let p4 : c4.registers.pc ≡ trunc 64 (base + 4 * (off + 4)) = omega only p3 in
+                    let quot : x c1 0 % 2 ^ 64 ≡ word_of (a /ℤ b) = reduced (ap₂ (sdiv_op 64) hm hn ∙ sdiv_word a b (wide_i8 a fa') (wide_i8 b fb') nonzero) in
+                    let limited = saturated_quotient_i8 (x c1 0 % 2 ^ 64) a b fa' quot ∙ ap encoded_some (quotient_result saturating i8 a b v gv') in
+                    let pr4 : Preserves cpu c4 = record { untouched = λ i o. grind_qf only (o, pr.untouched i o); same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive } in
+                    step 0x9ac10c00 c1 (fetch_get code (off + 0) 0x9ac10c00 (ht' 0 0x9ac10c00 refl) (omega only p_nz)) refl (does_9ac10c00 rights c_nz) (
+                    step 0xd2800fe9 c2 (fetch_get code (off + 1) 0xd2800fe9 (ht' 1 0xd2800fe9 refl) p1) refl (does_d2800fe9 rights c1) (
+                    step 0xeb09001f c3 (fetch_get code (off + 2) 0xeb09001f (ht' 2 0xeb09001f refl) p2) refl (does_eb09001f rights c2) (
+                    step 0x9a80c120 c4 (fetch_get code (off + 3) 0x9a80c120 (ht' 3 0x9a80c120 refl) p3) refl (does_9a80c120 rights c3) (
+                    mask_finish IntTy.I8 resolved image rights cpu c4 (off + 4) (encoded v) refl code (omega only (hl_o ∙ ap (λ mo. off + length (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I8) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I8)) hsat)) (hm_k IntTy.I8 off 4 (sat_sdiv_words IntTy.I8) refl ht') p4 pr4 (grind_qf only limited) (λ h. absurd (omega only h))))))
+              ]
+          | IntTy.I16 ↦ λ _ fa' fb' gv h_off hl ht.
+              let ht_o : (k w : ℕ) → get_elem? (cond (is_sat_mode_dr m) (sat_sdiv_words IntTy.I16) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I16) k ≡ some w → get_elem? resolved (off + k) ≡ some w = λ k w hwk. subst (λ o. get_elem? resolved (o + k) ≡ some w) h_off (ht k w hwk) in
+              let hl_o : length resolved ≡ off + length (cond (is_sat_mode_dr m) (sat_sdiv_words IntTy.I16) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I16) = omega only (hl, h_off) in
+              elim hmode [
+                | inl hs ↦ step_sdiv_sw IntTy.I16 (wide_i16 a fa') (wide_i16 b fb') refl gv (omega only (low_word_16 (a /ℤ b))) (λ h. grind_qf only (hs, h)) (ht_o 0 0x9ac10c00 (ap (λ mo. get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I16) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I16) 0) hs)) (omega only (hl_o ∙ ap (λ mo. off + length (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I16) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I16)) hs)) (hm_k IntTy.I16 off 1 [ w_sdiv 0 0 1 ] refl (subst (λ mo. (k w : ℕ) → get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I16) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I16) k ≡ some w → get_elem? resolved (off + k) ≡ some w) hs ht_o))
+                | inr (inl hw) ↦ step_sdiv_sw IntTy.I16 (wide_i16 a fa') (wide_i16 b fb') refl gv (omega only (low_word_16 (a /ℤ b))) (λ h. grind_qf only (hw, h)) (ht_o 0 0x9ac10c00 (ap (λ mo. get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I16) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I16) 0) hw)) (omega only (hl_o ∙ ap (λ mo. off + length (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I16) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I16)) hw)) (hm_k IntTy.I16 off 1 [ w_sdiv 0 0 1 ] refl (subst (λ mo. (k w : ℕ) → get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I16) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I16) k ≡ some w → get_elem? resolved (off + k) ≡ some w) hw ht_o))
+                | inr (inr hsat) ↦
+                    let gv' : int_binary (S.div saturating) i16 a b ≡ some v = subst (λ mo. int_binary (binary_op_of (BinaryOp.Div mo)) i16 a b ≡ some v) hsat gv in
+                    let ht' = subst (λ mo. (k w : ℕ) → get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I16) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I16) k ≡ some w → get_elem? resolved (off + k) ≡ some w) hsat ht_o in
+                    let c1 = put 0 (sdiv_op 64 (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64)) c_nz in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * (off + 1)) = omega only p_nz in
+                    let c2 = put 9 32767 c1 in let p2 : c2.registers.pc ≡ trunc 64 (base + 4 * (off + 2)) = omega only p1 in
+                    let c3 = skip (set_flags (sub_with_borrow 64 (x c2 0 % 2 ^ 64) (x c2 9 % 2 ^ 64) true).1 c2) in let p3 : c3.registers.pc ≡ trunc 64 (base + 4 * (off + 3)) = omega only p2 in
+                    let c4 = put 0 (cond (cond_holds gt c3.registers.nzcv) (x c3 9) (x c3 0)) c3 in let p4 : c4.registers.pc ≡ trunc 64 (base + 4 * (off + 4)) = omega only p3 in
+                    let quot : x c1 0 % 2 ^ 64 ≡ word_of (a /ℤ b) = reduced (ap₂ (sdiv_op 64) hm hn ∙ sdiv_word a b (wide_i16 a fa') (wide_i16 b fb') nonzero) in
+                    let limited = saturated_quotient_i16 (x c1 0 % 2 ^ 64) a b fa' quot ∙ ap encoded_some (quotient_result saturating i16 a b v gv') in
+                    let pr4 : Preserves cpu c4 = record { untouched = λ i o. grind_qf only (o, pr.untouched i o); same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive } in
+                    step 0x9ac10c00 c1 (fetch_get code (off + 0) 0x9ac10c00 (ht' 0 0x9ac10c00 refl) (omega only p_nz)) refl (does_9ac10c00 rights c_nz) (
+                    step 0xd28fffe9 c2 (fetch_get code (off + 1) 0xd28fffe9 (ht' 1 0xd28fffe9 refl) p1) refl (does_d28fffe9 rights c1) (
+                    step 0xeb09001f c3 (fetch_get code (off + 2) 0xeb09001f (ht' 2 0xeb09001f refl) p2) refl (does_eb09001f rights c2) (
+                    step 0x9a80c120 c4 (fetch_get code (off + 3) 0x9a80c120 (ht' 3 0x9a80c120 refl) p3) refl (does_9a80c120 rights c3) (
+                    mask_finish IntTy.I16 resolved image rights cpu c4 (off + 4) (encoded v) refl code (omega only (hl_o ∙ ap (λ mo. off + length (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I16) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I16)) hsat)) (hm_k IntTy.I16 off 4 (sat_sdiv_words IntTy.I16) refl ht') p4 pr4 (grind_qf only limited) (λ h. absurd (omega only h))))))
+              ]
+          | IntTy.I32 ↦ λ _ fa' fb' gv h_off hl ht.
+              let ht_o : (k w : ℕ) → get_elem? (cond (is_sat_mode_dr m) (sat_sdiv_words IntTy.I32) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I32) k ≡ some w → get_elem? resolved (off + k) ≡ some w = λ k w hwk. subst (λ o. get_elem? resolved (o + k) ≡ some w) h_off (ht k w hwk) in
+              let hl_o : length resolved ≡ off + length (cond (is_sat_mode_dr m) (sat_sdiv_words IntTy.I32) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I32) = omega only (hl, h_off) in
+              elim hmode [
+                | inl hs ↦ step_sdiv_sw IntTy.I32 (wide_i32 a fa') (wide_i32 b fb') refl gv (omega only (low_word_32 (a /ℤ b))) (λ h. grind_qf only (hs, h)) (ht_o 0 0x9ac10c00 (ap (λ mo. get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I32) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I32) 0) hs)) (omega only (hl_o ∙ ap (λ mo. off + length (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I32) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I32)) hs)) (hm_k IntTy.I32 off 1 [ w_sdiv 0 0 1 ] refl (subst (λ mo. (k w : ℕ) → get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I32) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I32) k ≡ some w → get_elem? resolved (off + k) ≡ some w) hs ht_o))
+                | inr (inl hw) ↦ step_sdiv_sw IntTy.I32 (wide_i32 a fa') (wide_i32 b fb') refl gv (omega only (low_word_32 (a /ℤ b))) (λ h. grind_qf only (hw, h)) (ht_o 0 0x9ac10c00 (ap (λ mo. get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I32) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I32) 0) hw)) (omega only (hl_o ∙ ap (λ mo. off + length (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I32) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I32)) hw)) (hm_k IntTy.I32 off 1 [ w_sdiv 0 0 1 ] refl (subst (λ mo. (k w : ℕ) → get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I32) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I32) k ≡ some w → get_elem? resolved (off + k) ≡ some w) hw ht_o))
+                | inr (inr hsat) ↦
+                    let gv' : int_binary (S.div saturating) i32 a b ≡ some v = subst (λ mo. int_binary (binary_op_of (BinaryOp.Div mo)) i32 a b ≡ some v) hsat gv in
+                    let ht' = subst (λ mo. (k w : ℕ) → get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I32) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I32) k ≡ some w → get_elem? resolved (off + k) ≡ some w) hsat ht_o in
+                    let c1 = put 0 (sdiv_op 64 (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64)) c_nz in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * (off + 1)) = omega only p_nz in
+                    let c2 = put 9 65535 c1 in let p2 : c2.registers.pc ≡ trunc 64 (base + 4 * (off + 2)) = omega only p1 in
+                    let c3 = put 9 (bit_or (bit_and (x c2 9 % 2 ^ 64) 18446744069414649855) 2147418112) c2 in let p3 : c3.registers.pc ≡ trunc 64 (base + 4 * (off + 3)) = omega only p2 in
+                    let c4 = skip (set_flags (sub_with_borrow 64 (x c3 0 % 2 ^ 64) (x c3 9 % 2 ^ 64) true).1 c3) in let p4 : c4.registers.pc ≡ trunc 64 (base + 4 * (off + 4)) = omega only p3 in
+                    let c5 = put 0 (cond (cond_holds gt c4.registers.nzcv) (x c4 9) (x c4 0)) c4 in let p5 : c5.registers.pc ≡ trunc 64 (base + 4 * (off + 5)) = omega only p4 in
+                    let quot : x c1 0 % 2 ^ 64 ≡ word_of (a /ℤ b) = reduced (ap₂ (sdiv_op 64) hm hn ∙ sdiv_word a b (wide_i32 a fa') (wide_i32 b fb') nonzero) in
+                    let limited = saturated_quotient_i32 (x c1 0 % 2 ^ 64) a b fa' quot ∙ ap encoded_some (quotient_result saturating i32 a b v gv') in
+                    let pr5 : Preserves cpu c5 = record { untouched = λ i o. grind_qf only (o, pr.untouched i o); same_memory = pr.same_memory; same_sp = pr.same_sp; same_v = pr.same_v; same_fpcr = pr.same_fpcr; same_fpsr = pr.same_fpsr; same_tpidrro = pr.same_tpidrro; same_exclusive = pr.same_exclusive } in
+                    step 0x9ac10c00 c1 (fetch_get code (off + 0) 0x9ac10c00 (ht' 0 0x9ac10c00 refl) (omega only p_nz)) refl (does_9ac10c00 rights c_nz) (
+                    step 0xd29fffe9 c2 (fetch_get code (off + 1) 0xd29fffe9 (ht' 1 0xd29fffe9 refl) p1) refl (does_d29fffe9 rights c1) (
+                    step 0xf2afffe9 c3 (fetch_get code (off + 2) 0xf2afffe9 (ht' 2 0xf2afffe9 refl) p2) refl (does_f2afffe9 rights c2) (
+                    step 0xeb09001f c4 (fetch_get code (off + 3) 0xeb09001f (ht' 3 0xeb09001f refl) p3) refl (does_eb09001f rights c3) (
+                    step 0x9a80c120 c5 (fetch_get code (off + 4) 0x9a80c120 (ht' 4 0x9a80c120 refl) p4) refl (does_9a80c120 rights c4) (
+                    mask_finish IntTy.I32 resolved image rights cpu c5 (off + 5) (encoded v) refl code (omega only (hl_o ∙ ap (λ mo. off + length (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I32) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I32)) hsat)) (hm_k IntTy.I32 off 5 (sat_sdiv_words IntTy.I32) refl ht') p5 pr5 (grind_qf only limited) (λ h. absurd (omega only h)))))))
+              ]
+          | IntTy.I64 ↦ λ _ fa' fb' gv h_off hl ht.
+              let ht_o : (k w : ℕ) → get_elem? (cond (is_sat_mode_dr m) (sat_sdiv_words IntTy.I64) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I64) k ≡ some w → get_elem? resolved (off + k) ≡ some w = λ k w hwk. subst (λ o. get_elem? resolved (o + k) ≡ some w) h_off (ht k w hwk) in
+              let hl_o : length resolved ≡ off + length (cond (is_sat_mode_dr m) (sat_sdiv_words IntTy.I64) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I64) = omega only (hl, h_off) in
+              elim hmode [
+                | inl hs ↦ step_sdiv_sw IntTy.I64 fa' fb' refl gv (omega only (low_word_64 (a /ℤ b))) (λ h. grind_qf only (hs, h)) (ht_o 0 0x9ac10c00 (ap (λ mo. get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I64) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I64) 0) hs)) (omega only (hl_o ∙ ap (λ mo. off + length (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I64) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I64)) hs)) (hm_k IntTy.I64 off 1 [ w_sdiv 0 0 1 ] refl (subst (λ mo. (k w : ℕ) → get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I64) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I64) k ≡ some w → get_elem? resolved (off + k) ≡ some w) hs ht_o))
+                | inr (inl hw) ↦ step_sdiv_sw IntTy.I64 fa' fb' refl gv (omega only (low_word_64 (a /ℤ b))) (λ h. grind_qf only (hw, h)) (ht_o 0 0x9ac10c00 (ap (λ mo. get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I64) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I64) 0) hw)) (omega only (hl_o ∙ ap (λ mo. off + length (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I64) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I64)) hw)) (hm_k IntTy.I64 off 1 [ w_sdiv 0 0 1 ] refl (subst (λ mo. (k w : ℕ) → get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I64) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I64) k ≡ some w → get_elem? resolved (off + k) ≡ some w) hw ht_o))
+                | inr (inr hsat) ↦
+                    let gv' : int_binary (S.div saturating) i64 a b ≡ some v = subst (λ mo. int_binary (binary_op_of (BinaryOp.Div mo)) i64 a b ≡ some v) hsat gv in
+                    let ht' = subst (λ mo. (k w : ℕ) → get_elem? (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I64) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I64) k ≡ some w → get_elem? resolved (off + k) ≡ some w) hsat ht_o in
+                    let c1 = put 9 (sdiv_op 64 (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64)) c_nz in let p1 : c1.registers.pc ≡ trunc 64 (base + 4 * (off + 1)) = omega only p_nz in
+                    let c2 = put 10 (bit_and (x c1 0 % 2 ^ 64) (x c1 1 % 2 ^ 64)) c1 in let p2 : c2.registers.pc ≡ trunc 64 (base + 4 * (off + 2)) = omega only p1 in
+                    let c3 = put 10 (bit_and (x c2 10 % 2 ^ 64) (x c2 9 % 2 ^ 64)) c2 in let p3 : c3.registers.pc ≡ trunc 64 (base + 4 * (off + 3)) = omega only p2 in
+                    let c4 = put 10 (ubfm_op 64 (x c3 10 % 2 ^ 64) 63 63) c3 in let p4 : c4.registers.pc ≡ trunc 64 (base + 4 * (off + 4)) = omega only p3 in
+                    let c5 = put 0 (x c4 9 % 2 ^ 64 + (2 ^ 64 - x c4 10 % 2 ^ 64)) c4 in let p5 : c5.registers.pc ≡ trunc 64 (base + 4 * length resolved) = omega only (p4, hl_o ∙ ap (λ mo. off + length (cond (is_sat_mode_dr mo) (sat_sdiv_words IntTy.I64) [ w_sdiv 0 0 1 ] ++ mask_words 0 0 IntTy.I64)) hsat) in
+                    let quot : x c1 9 % 2 ^ 64 ≡ word_of (a /ℤ b) = reduced (ap₂ (sdiv_op 64) hm hn ∙ sdiv_word a b fa' fb' nonzero) in
+                    let both : x c2 10 % 2 ^ 64 ≡ bit_and (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64) = omega only (bit_and-le_left (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64)) in
+                    let all = ap (λ k. bit_and k (x c1 9 % 2 ^ 64)) both in
+                    let top : x c4 10 % 2 ^ 64 ≡ bit_and (bit_and (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64)) (x c1 9 % 2 ^ 64) / 2 ^ 63 = omega only (all, bit_and-le_left (bit_and (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64)) (x c1 9 % 2 ^ 64), bit_and-le_left (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64)) in
+                    step 0x9ac10c09 c1 (fetch_get code (off + 0) 0x9ac10c09 (ht' 0 0x9ac10c09 refl) (omega only p_nz)) refl (does_9ac10c09 rights c_nz) (
+                    step 0x8a01000a c2 (fetch_get code (off + 1) 0x8a01000a (ht' 1 0x8a01000a refl) p1) refl (does_8a01000a rights c1) (
+                    step 0x8a09014a c3 (fetch_get code (off + 2) 0x8a09014a (ht' 2 0x8a09014a refl) p2) refl (does_8a09014a rights c2) (
+                    step 0xd37ffd4a c4 (fetch_get code (off + 3) 0xd37ffd4a (ht' 3 0xd37ffd4a refl) p3) refl (does_d37ffd4a rights c3) (
+                    step 0xcb0a0120 c5 (fetch_get code (off + 4) 0xcb0a0120 (ht' 4 0xcb0a0120 refl) p4) refl (does_cb0a0120 rights c4) (
+                    arrived (record {
+                      in_x0 = omega only (top, saturated_quotient_i64 (x c_nz 0 % 2 ^ 64) (x c_nz 1 % 2 ^ 64) (x c1 9 % 2 ^ 64) a b hm hn quot fa' fb' ∙ ap encoded_some (quotient_result saturating i64 a b v gv'));
+                      untouched = λ i o. grind_qf only (o, pr.untouched i o);
+                      next = p5;
+                      same_memory = pr.same_memory;
+                      same_sp = pr.same_sp;
+                      same_v = pr.same_v;
+                      same_fpcr = pr.same_fpcr;
+                      same_fpsr = pr.same_fpsr;
+                      same_tpidrro = pr.same_tpidrro;
+                      same_exclusive = pr.same_exclusive;
+                    }))))))
+              ]
+          | IntTy.U128 ↦ λ h _ _ _ _ _. absurd (false≢true h)
+          | IntTy.I128 ↦ λ h _ _ _ _ _. absurd (false≢true h)
+        ] hsm fa fb gives refl hlen htail)
+
+abbrev JumpRes : CodeBuf → CodeBuf → ItemKey → Type 0
+JumpRes a b target =
+    (stub_len : ℕ) × (stub_len ≡ cond a.short_branches 1 4)
+      × BufWP a b stub_len
+      × (b.labels ≡ a.labels) × (b.frame ≡ a.frame) × (b.short_branches ≡ a.short_branches)
+      × (length a.fixups + 1 ≡ length b.fixups)
+      × ((j : ℕ) → j < length a.fixups → get_elem? b.fixups j ≡ get_elem? a.fixups j)
+      × (fx : Fixup) × (get_elem? b.fixups (length a.fixups) ≡ some fx)
+        × (fx.target ≡ target) × (fx.word_idx ≡ length a.words)
+
+wp_jump_case : (sb : Bool) (a b : CodeBuf) (target : ItemKey)
+    → a.short_branches ≡ sb
+    → (b.labels ≡ a.labels)
+    → (b.patches ≡ a.patches)
+    → (b.frame ≡ a.frame)
+    → (b.short_branches ≡ a.short_branches)
+    → cond sb
+        ((b.words ≡ a.words ++ [ 0 ])
+         × (b.fixups ≡ a.fixups ++ [ record { word_idx = length a.words; target = target; kind = FixupKind.Branch false } ]))
+        ((w0 w1 w2 w3 : ℕ)
+         × (b.words ≡ a.words ++ [ w0, w1, w2, w3 ])
+         × (decode w0 ≡ some (mov_wide true movz 0 0 16))
+         × (decode w1 ≡ some (mov_wide true movk 1 0 16))
+         × (decode w2 ≡ some (add_sub_shift true false false lsl 16 0 27 16))
+         × (decode w3 ≡ some (branch_reg br 16))
+         × (b.fixups ≡ a.fixups ++ [ record { word_idx = length a.words; target = target; kind = FixupKind.U32Offset 16 0 } ]))
+    → JumpRes a b target
+wp_jump_case true a b target hsb hl hp hf hs (hw, hfx) =
+    let fx0 : Fixup = record { word_idx = length a.words; target = target; kind = FixupKind.Branch false } in
+    let hfx_len : length a.fixups + 1 ≡ length b.fixups = omega only (ap length hfx, len_app a.fixups [ fx0 ]) in
+    let hfx_pre : (j : ℕ) → j < length a.fixups → get_elem? b.fixups j ≡ get_elem? a.fixups j =
+      λ j hj. ap (λ xs. get_elem? xs j) hfx ∙ get_app_left a.fixups [ fx0 ] j hj in
+    let hfx_at : get_elem? b.fixups (length a.fixups) ≡ some fx0 =
+      let hz : length a.fixups ≡ length a.fixups + 0 = omega in
+      ap (λ xs. get_elem? xs (length a.fixups)) hfx ∙ ap (get_elem? (a.fixups ++ [ fx0 ])) hz ∙ get_app_right a.fixups [ fx0 ] 0 in
+    let wp : BufWP a b 1 =
+      (ap length hw ∙ len_app a.words [ 0 ],
+       λ k hk. ap (λ xs. get_elem? xs k) hw ∙ get_app_left a.words [ 0 ] k hk,
+       omega only (ap length hp),
+       λ j _. ap (λ xs. get_elem? xs j) hp,
+       λ j p hge hgp. absurd (grind_qf only (get_none_of_ge a.patches j hge, ap (λ xs. get_elem? xs j) (sym hp) ∙ hgp))) in
+    (1, ap (λ s. cond s 1 4) (sym hsb), wp, hl, hf, hs, hfx_len, hfx_pre, fx0, hfx_at, refl, refl)
+wp_jump_case false a b target hsb hl hp hf hs (w0, w1, w2, w3, hw, _, _, _, _, hfx) =
+    let fx0 : Fixup = record { word_idx = length a.words; target = target; kind = FixupKind.U32Offset 16 0 } in
+    let hfx_len : length a.fixups + 1 ≡ length b.fixups = omega only (ap length hfx, len_app a.fixups [ fx0 ]) in
+    let hfx_pre : (j : ℕ) → j < length a.fixups → get_elem? b.fixups j ≡ get_elem? a.fixups j =
+      λ j hj. ap (λ xs. get_elem? xs j) hfx ∙ get_app_left a.fixups [ fx0 ] j hj in
+    let hfx_at : get_elem? b.fixups (length a.fixups) ≡ some fx0 =
+      let hz : length a.fixups ≡ length a.fixups + 0 = omega in
+      ap (λ xs. get_elem? xs (length a.fixups)) hfx ∙ ap (get_elem? (a.fixups ++ [ fx0 ])) hz ∙ get_app_right a.fixups [ fx0 ] 0 in
+    let wp : BufWP a b 4 =
+      (ap length hw ∙ len_app a.words [ w0, w1, w2, w3 ],
+       λ k hk. ap (λ xs. get_elem? xs k) hw ∙ get_app_left a.words [ w0, w1, w2, w3 ] k hk,
+       omega only (ap length hp),
+       λ j _. ap (λ xs. get_elem? xs j) hp,
+       λ j p hge hgp. absurd (grind_qf only (get_none_of_ge a.patches j hge, ap (λ xs. get_elem? xs j) (sym hp) ∙ hgp))) in
+    (4, ap (λ s. cond s 1 4) (sym hsb), wp, hl, hf, hs, hfx_len, hfx_pre, fx0, hfx_at, refl, refl)
+
+-- Buffer helper: `BufWP` across a `jump_item` (which only appends words and fixups, no patches).
+wp_of_jump : (a b : CodeBuf) (target : ItemKey)
+    → EmitsBranchTo a b target false
+    → JumpRes a b target
+wp_of_jump a b target (hl, hp, hf, _, hs, hbr) = wp_jump_case a.short_branches a b target refl hl hp hf hs hbr
+
+-- Common buffer+window property for `Div` and `Rem`:
+--   extend0; extend1; new_label nz; cbnz(1, nz); jump_item(rt_key(2)); bind nz; post; mask.
+-- Gives `BufAppendedDivRem` and exact `get_elem?` facts for `pre`, `cbnz`, and `post` in `resolved`.
+divrem_buf : (b0 b1 b2 b3 b4 b5 b6 b7 bn : CodeBuf)
+    (ext0 ext1 post msk : List ℕ) (lbl : ℕ)
+    → PatchesInBounds b0
+    → EmitsWords b0 b1 ext0
+    → EmitsWords b1 b2 ext1
+    → lbl ≡ length b2.labels
+    → b3.labels ≡ b2.labels ++ [ none ] → b3.words ≡ b2.words → b3.patches ≡ b2.patches
+    → b3.frame ≡ b2.frame → b3.fixups ≡ b2.fixups → b3.short_branches ≡ b2.short_branches
+    → b4.words ≡ b3.words ++ [ 0xd503201f ]
+    → b4.patches ≡ b3.patches ++ [ record { word_idx = length b3.words; label = lbl; kind = BranchKind.Cbnz 1 } ]
+    → b4.labels ≡ b3.labels → b4.frame ≡ b3.frame → b4.fixups ≡ b3.fixups → b4.short_branches ≡ b3.short_branches
+    → EmitsBranchTo b4 b5 (record { kind = 6; id = 2; extra = 0 }) false
+    → LabelBound b5.labels lbl (length b5.words) b6.labels
+    → b6.words ≡ b5.words → b6.patches ≡ b5.patches
+    → b6.frame ≡ b5.frame → b6.fixups ≡ b5.fixups → b6.short_branches ≡ b5.short_branches
+    → EmitsWords b6 b7 post
+    → EmitsWords b7 bn msk
+    → (let stub_len = cond b0.short_branches 1 4 in
+       let pre = ext0 ++ ext1 in
+       let tail = post ++ msk in
+       let tot = length pre + 1 + stub_len + length tail in
+       BufAppendedDivRem b0 bn tot
+       × ((resolved : List ℕ) → ResolvedWindow bn (length b0.words) tot resolved
+           → ((k w : ℕ) → get_elem? pre k ≡ some w → get_elem? resolved k ≡ some w)
+             × (get_elem? resolved (length pre) ≡ some (cond b0.short_branches 0xb5000041 0xb50000a1))
+             × ((k w : ℕ) → get_elem? tail k ≡ some w → get_elem? resolved (length pre + 1 + stub_len + k) ≡ some w)))
+divrem_buf b0 b1 b2 b3 b4 b5 b6 b7 bn ext0 ext1 post msk lbl
+    hpib e0 e1 hlbl h3l h3w h3p h3f h3x h3s h4w h4p h4l h4f h4x h4s hjm hlb h6w h6p h6f h6x h6s ep em =
+    let base = length b0.words in
+    let pre = ext0 ++ ext1 in
+    let tail = post ++ msk in
+    let epre : EmitsWords b0 b2 pre =
+      (e1.0 ∙ ap (λ t. t ++ ext1) e0.0 ∙ app_assoc_nat b0.words ext0 ext1, e1.1 ∙ e0.1, e1.2 ∙ e0.2, e1.3 ∙ e0.3, e1.4 ∙ e0.4, e1.5 ∙ e0.5, e1.6 ∙ e0.6) in
+    let etail : EmitsWords b6 bn tail =
+      (em.0 ∙ ap (λ t. t ++ msk) ep.0 ∙ app_assoc_nat b6.words post msk, em.1 ∙ ep.1, em.2 ∙ ep.2, em.3 ∙ ep.3, em.4 ∙ ep.4, em.5 ∙ ep.5, em.6 ∙ ep.6) in
+    let (stub_len, hsl, wp_j, h5l, h5f, h5s, h5fx_l, h5fx_p, fx0, hfx0, hfx_t, hfx_wi) =
+      wp_of_jump b4 b5 (record { kind = 6; id = 2; extra = 0 }) hjm in
+    let hsb_b4 : b4.short_branches ≡ b0.short_branches = h4s ∙ h3s ∙ epre.6 in
+    let hsl0 : stub_len ≡ cond b0.short_branches 1 4 = hsl ∙ ap (λ sb. cond sb 1 4) hsb_b4 in
+    let wp_02 : BufWP b0 b2 (length pre) = wp_of_app b0 b2 (buf_app_of_words b0 b2 pre epre) in
+    let wp_23 : BufWP b2 b3 0 = wp_of_bind b2 b3 h3w h3p in
+    let a_34 : BufAppended b3 b4 1 = buf_app_of_branch b3 b4 lbl (BranchKind.Cbnz 1) h4w h4p h4l h4f h4x h4s in
+    let wp_34 : BufWP b3 b4 1 = wp_of_app b3 b4 a_34 in
+    let wp_56 : BufWP b5 b6 0 = wp_of_bind b5 b6 h6w h6p in
+    let wp_6n : BufWP b6 bn (length tail) = wp_of_app b6 bn (buf_app_of_words b6 bn tail etail) in
+    let wp_2n = wp_step b2 b3 bn wp_23 (wp_step b3 b4 bn wp_34 (wp_step b4 b5 bn wp_j (wp_step b5 b6 bn wp_56 wp_6n))) in
+    let wp_4n = wp_step b4 b5 bn wp_j (wp_step b5 b6 bn wp_56 wp_6n) in
+    let wp_0n = wp_step b0 b2 bn wp_02 wp_2n in
+    let wp_04 = wp_step b0 b2 b4 wp_02 (wp_step b2 b3 b4 wp_23 wp_34) in
+    let wp_06 = wp_step b0 b4 b6 wp_04 (wp_step b4 b5 b6 wp_j wp_56) in
+    let hpib_6 : PatchesInBounds b6 = λ j p hgp.
+      let hsp : (j < length b0.patches) ⊎ (length b0.patches ≤ j) = omega in
+      elim hsp [
+        | inl hlt ↦ omega only (hpib j p (sym (wp_06.3 j hlt) ∙ hgp), wp_06.0)
+        | inr hge ↦ (wp_06.4 j p hge hgp).1
+      ] in
+    let hlbl_n : length b0.labels ≤ length bn.labels =
+      omega only (ap length etail.3, hlb.0, ap length h5l, ap length h4l, ap length h3l, len_app b2.labels [ none ], ap length epre.3) in
+    let hlbl_g : (i : ℕ) → i < length b0.labels → get_elem? bn.labels i ≡ get_elem? b0.labels i =
+      λ i hi.
+        let hi2 : i < length b2.labels = omega only (hi, ap length epre.3) in
+        let hne : i ≡ lbl → ⊥ = λ e. omega only (hi2, hlbl, e) in
+        let hi5 : i < length b5.labels = omega only (hi2, ap length h5l, ap length h4l, ap length h3l, len_app b2.labels [ none ]) in
+        ap (λ ls. get_elem? ls i) etail.3
+        ∙ hlb.1 i hi5 ∙ grind_qf only hne
+        ∙ ap (λ ls. get_elem? ls i) (h5l ∙ h4l ∙ h3l)
+        ∙ get_app_left b2.labels [ none ] i hi2
+        ∙ ap (λ ls. get_elem? ls i) epre.3 in
+    let hfx_len : length b0.fixups + 1 ≡ length bn.fixups =
+      omega only (ap length etail.5, ap length h6x, h5fx_l, ap length h4x, ap length h3x, ap length epre.5) in
+    let hfx_pre : (j : ℕ) → j < length b0.fixups → get_elem? bn.fixups j ≡ get_elem? b0.fixups j =
+      λ j hj.
+        let hj4 : j < length b4.fixups = omega only (hj, ap length h4x, ap length h3x, ap length epre.5) in
+        ap (λ xs. get_elem? xs j) (etail.5 ∙ h6x) ∙ h5fx_p j hj4 ∙ ap (λ xs. get_elem? xs j) (h4x ∙ h3x ∙ epre.5) in
+    let hfx_at : get_elem? bn.fixups (length b0.fixups) ≡ some fx0 =
+      let hj4 : length b0.fixups ≡ length b4.fixups = omega only (ap length h4x, ap length h3x, ap length epre.5) in
+      ap (λ xs. get_elem? xs (length b0.fixups)) (etail.5 ∙ h6x) ∙ ap (get_elem? b5.fixups) hj4 ∙ hfx0 in
+    let hlen_b3 : length b3.words ≡ base + length pre = omega only (ap length h3w, wp_02.0) in
+    let hlen_b4 : length b4.words ≡ base + length pre + 1 = omega only (a_34.0, hlen_b3) in
+    let hlen_b5 : length b5.words ≡ base + length pre + 1 + stub_len = omega only (wp_j.0, hlen_b4) in
+    let hlen_b6 : length b6.words ≡ base + length pre + 1 + stub_len = omega only (ap length h6w, hlen_b5) in
+    let htot_eq : length pre + (0 + (1 + (stub_len + (0 + length tail)))) ≡ length pre + 1 + stub_len + length tail = omega in
+    let hw_n : length bn.words ≡ base + (length pre + 1 + stub_len + length tail) = omega only (wp_0n.0, htot_eq) in
+    let hfx_lo : base ≤ fx0.word_idx = omega only (hfx_wi, hlen_b4) in
+    let hfx_hi : fx0.word_idx < length bn.words = grind_qf only (hfx_wi, hlen_b4, hw_n, hsl0) in
+    let hbar : BufAppendedDivRem b0 bn (length pre + 1 + stub_len + length tail) =
+      (hw_n, wp_0n.1, hlbl_n, hlbl_g, wp_0n.2, wp_0n.3,
+       λ j p hge hgp. let (hlo, hhi) = wp_0n.4 j p hge hgp in (hlo, hhi),
+       etail.1 ∙ h6f ∙ h5f ∙ h4f ∙ h3f ∙ epre.1,
+       etail.6 ∙ h6s ∙ h5s ∙ h4s ∙ h3s ∙ epre.6,
+       hfx_len, hfx_pre, fx0, hfx_at, hfx_t, hfx_lo, hfx_hi) in
+    let hl_nz : get_elem? bn.labels lbl ≡ some (some (base + (length pre + 1 + stub_len))) =
+      let hi5 : lbl < length b5.labels = omega only (hlbl, ap length h5l, ap length h4l, ap length h3l, len_app b2.labels [ none ]) in
+      let h6lbl : get_elem? b6.labels lbl ≡ some (some (length b5.words)) = hlb.1 lbl hi5 ∙ grind_qf in
+      ap (λ ls. get_elem? ls lbl) etail.3
+      ∙ h6lbl
+      ∙ ap (λ n. some (some n)) (omega only hlen_b5) in
+    let p0 : BranchPatch = record { word_idx = length b3.words; label = lbl; kind = BranchKind.Cbnz 1 } in
+    let hp0 : get_elem? bn.patches (length b3.patches) ≡ some p0 =
+      let hlt4 : length b3.patches < length b4.patches = omega only (ap length h4p, len_app b3.patches [ p0 ]) in
+      let hz3 : length b3.patches ≡ length b3.patches + 0 = omega in
+      wp_4n.3 (length b3.patches) hlt4
+      ∙ ap (λ xs. get_elem? xs (length b3.patches)) h4p
+      ∙ ap (get_elem? (b3.patches ++ [ p0 ])) hz3
+      ∙ get_app_right b3.patches [ p0 ] 0 in
+    let hpw_cbnz : patch_word (BranchKind.Cbnz 1) (difference (length pre + 1 + stub_len) (length pre)) ≡ some (cond b0.short_branches 0xb5000041 0xb50000a1) =
+      let hd : difference (length pre + 1 + stub_len) (length pre) ≡ pos (1 + stub_len) =
+        let hle : length pre ≤ length pre + 1 + stub_len = omega in grind_qf only hle in
+      ap (patch_word (BranchKind.Cbnz 1)) hd
+      ∙ ap (λ s. patch_word (BranchKind.Cbnz 1) (pos (1 + s))) hsl0
+      ∙ elim b0.short_branches as (λ s. patch_word (BranchKind.Cbnz 1) (pos (1 + cond s 1 4)) ≡ some (cond s 0xb5000041 0xb50000a1)) [ | true ↦ refl | false ↦ refl ] in
+    (subst (BufAppendedDivRem b0 bn) (ap (λ s. length pre + 1 + s + length tail) hsl0) hbar,
+     λ resolved win.
+       let win' : ResolvedWindow bn base (length pre + 1 + stub_len + length tail) resolved =
+         subst (λ s. ResolvedWindow bn base (length pre + 1 + s + length tail) resolved) (sym hsl0) win in
+       let hpre = λ (k w : ℕ) (hwk : get_elem? pre k ≡ some w).
+         let hk_eq : 0 + k ≡ k = omega in
+         ap (get_elem? resolved) (sym hk_eq)
+         ∙ win_sub_unpatched b0 b2 bn pre resolved {base = base} {len = length pre + 1 + stub_len + length tail} {off = 0}
+             hpib epre.0 epre.4 wp_2n.0 wp_2n.1 wp_2n.2 wp_2n.3 wp_2n.4 omega omega win' k w hwk in
+       let hcbnz : get_elem? resolved (length pre) ≡ some (cond b0.short_branches 0xb5000041 0xb50000a1) =
+         win_patch_word_at bn resolved (length pre) (length pre + 1 + stub_len) (length b3.patches)
+           (cond b0.short_branches 0xb5000041 0xb50000a1) p0 win' omega hp0 hlen_b3 hl_nz hpw_cbnz in
+        let htail = λ (k w : ℕ) (hwk : get_elem? tail k ≡ some w).
+         ap (λ s. get_elem? resolved (length pre + 1 + s + k)) (sym hsl0)
+         ∙ win_sub_unpatched b6 bn bn tail resolved {base = base} {len = length pre + 1 + stub_len + length tail} {off = length pre + 1 + stub_len}
+           hpib_6 etail.0 etail.4 (wp_ref bn).0 (wp_ref bn).1 (wp_ref bn).2 (wp_ref bn).3 (wp_ref bn).4
+           (omega only hlen_b6) omega win' k w hwk in
+       (hpre, hcbnz, htail))
+
+-- Public entry points called from `Binary.antt` for the `Div` and `Rem` arms.
+pub mk_div : (m : Mode) (ity : IntTy) (b0 b1 b2 b3 b4 b5 b6 b7 bn : CodeBuf) (lbl : ℕ)
+    → (m ≡ Mode.Strict) ⊎ (m ≡ Mode.Wrapping) ⊎ (m ≡ Mode.Saturating)
+    → small_int_dr ity ≡ true
+    → PatchesInBounds b0
+    → EmitsWords b0 b1 (extend_words 0 0 ity)
+    → EmitsWords b1 b2 (extend_words 1 1 ity)
+    → lbl ≡ length b2.labels
+    → b3.labels ≡ b2.labels ++ [ none ] → b3.words ≡ b2.words → b3.patches ≡ b2.patches
+    → b3.frame ≡ b2.frame → b3.fixups ≡ b2.fixups → b3.short_branches ≡ b2.short_branches
+    → b4.words ≡ b3.words ++ [ 0xd503201f ]
+    → b4.patches ≡ b3.patches ++ [ record { word_idx = length b3.words; label = lbl; kind = BranchKind.Cbnz 1 } ]
+    → b4.labels ≡ b3.labels → b4.frame ≡ b3.frame → b4.fixups ≡ b3.fixups → b4.short_branches ≡ b3.short_branches
+    → EmitsBranchTo b4 b5 (record { kind = 6; id = 2; extra = 0 }) false
+    → LabelBound b5.labels lbl (length b5.words) b6.labels
+    → b6.words ≡ b5.words → b6.patches ≡ b5.patches
+    → b6.frame ≡ b5.frame → b6.fixups ≡ b5.fixups → b6.short_branches ≡ b5.short_branches
+    → EmitsWords b6 b7 (cond (is_signed_spec ity) (cond (is_sat_mode_dr m) (sat_sdiv_words ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ])
+    → EmitsWords b7 bn (mask_words 0 0 ity)
+    → EmitsDivRem b0 bn (BinaryOp.Div m) ity
+mk_div m ity b0 b1 b2 b3 b4 b5 b6 b7 bn lbl hmode hsm hpib e0 e1 hlbl h3l h3w h3p h3f h3x h3s h4w h4p h4l h4f h4x h4s hjm hlb h6w h6p h6f h6x h6s ep em =
+    let post = cond (is_signed_spec ity) (cond (is_sat_mode_dr m) (sat_sdiv_words ity) [ w_sdiv 0 0 1 ]) [ w_udiv 0 0 1 ] in
+    let (hbar, hwin) = divrem_buf b0 b1 b2 b3 b4 b5 b6 b7 bn (extend_words 0 0 ity) (extend_words 1 1 ity) post (mask_words 0 0 ity) lbl hpib e0 e1 hlbl h3l h3w h3p h3f h3x h3s h4w h4p h4l h4f h4x h4s hjm hlb h6w h6p h6f h6x h6s ep em in
+    (length (extend_words 0 0 ity ++ extend_words 1 1 ity) + 1 + cond b0.short_branches 1 4 + length (post ++ mask_words 0 0 ity),
+     hbar,
+     λ resolved win a b v fa fb gives image rights cpu start code (ha, hb).
+       let (hpre, hcbnz, htail) = hwin resolved win in
+       reaches_exec (div_exec m ity b0.short_branches resolved image rights cpu a b v hmode hsm start (loaded_s1 code) fa fb ha hb gives win.0 hpre hcbnz htail)
+         (λ after d. (d.next, d)))
+
+pub mk_rem : (m : Mode) (ity : IntTy) (b0 b1 b2 b3 b4 b5 b6 b7 bn : CodeBuf) (lbl : ℕ)
+    → (m ≡ Mode.Strict) ⊎ (m ≡ Mode.Wrapping) ⊎ (m ≡ Mode.Saturating)
+    → small_int_dr ity ≡ true
+    → PatchesInBounds b0
+    → EmitsWords b0 b1 (extend_words 0 0 ity)
+    → EmitsWords b1 b2 (extend_words 1 1 ity)
+    → lbl ≡ length b2.labels
+    → b3.labels ≡ b2.labels ++ [ none ] → b3.words ≡ b2.words → b3.patches ≡ b2.patches
+    → b3.frame ≡ b2.frame → b3.fixups ≡ b2.fixups → b3.short_branches ≡ b2.short_branches
+    → b4.words ≡ b3.words ++ [ 0xd503201f ]
+    → b4.patches ≡ b3.patches ++ [ record { word_idx = length b3.words; label = lbl; kind = BranchKind.Cbnz 1 } ]
+    → b4.labels ≡ b3.labels → b4.frame ≡ b3.frame → b4.fixups ≡ b3.fixups → b4.short_branches ≡ b3.short_branches
+    → EmitsBranchTo b4 b5 (record { kind = 6; id = 2; extra = 0 }) false
+    → LabelBound b5.labels lbl (length b5.words) b6.labels
+    → b6.words ≡ b5.words → b6.patches ≡ b5.patches
+    → b6.frame ≡ b5.frame → b6.fixups ≡ b5.fixups → b6.short_branches ≡ b5.short_branches
+    → EmitsWords b6 b7 (cond (is_signed_spec ity) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ])
+    → EmitsWords b7 bn (mask_words 0 0 ity)
+    → EmitsDivRem b0 bn (BinaryOp.Rem m) ity
+mk_rem m ity b0 b1 b2 b3 b4 b5 b6 b7 bn lbl hmode hsm hpib e0 e1 hlbl h3l h3w h3p h3f h3x h3s h4w h4p h4l h4f h4x h4s hjm hlb h6w h6p h6f h6x h6s ep em =
+    let post = cond (is_signed_spec ity) [ w_sdiv 2 0 1 ] [ w_udiv 2 0 1 ] ++ [ w_msub 0 2 1 0 ] in
+    let (hbar, hwin) = divrem_buf b0 b1 b2 b3 b4 b5 b6 b7 bn (extend_words 0 0 ity) (extend_words 1 1 ity) post (mask_words 0 0 ity) lbl hpib e0 e1 hlbl h3l h3w h3p h3f h3x h3s h4w h4p h4l h4f h4x h4s hjm hlb h6w h6p h6f h6x h6s ep em in
+    (length (extend_words 0 0 ity ++ extend_words 1 1 ity) + 1 + cond b0.short_branches 1 4 + length (post ++ mask_words 0 0 ity),
+     hbar,
+     λ resolved win a b v fa fb gives image rights cpu start code (ha, hb).
+       let (hpre, hcbnz, htail) = hwin resolved win in
+       reaches_exec (rem_exec m ity b0.short_branches resolved image rights cpu a b v hmode hsm start (loaded_s1 code) fa fb ha hb gives win.0 hpre hcbnz htail)
+         (λ after d. (d.next, d)))
+
+

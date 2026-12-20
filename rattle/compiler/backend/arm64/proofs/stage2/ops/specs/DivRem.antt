@@ -1,0 +1,72 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Specifications for `Div` and `Rem` in `emit_binary_int`:
+-- unlike straight-line or local-branch arms, division and remainder emit `jump_item(rt_key(RT_PANIC))`,
+-- which appends one relocation fixup to `RT_PANIC` (id 2) and a relocated stub (1 word if
+-- `short_branches`, 4 words otherwise). `EmitsDivRem` records that exact fixup and proves that for
+-- every resolved window and every nonzero divisor with a defined language result, executing the
+-- window skips the panic stub and leaves the exact result in X0.
+
+from Arm64Ops.Run use x
+from Arm64Ops.Spec use Holds, Leaves, encoded
+use Arm64Stage2.Exec as E
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.arm64_buf.specs use PatchesInBounds, ResolvedWindow
+from Rattle.arm64_buf.types use BranchPatch, CodeBuf, Fixup
+from Rattle.arm64_ops.specs.Meaning use binary_op_of, int_ty_of
+from Rattle.arm64_ops.types use BinaryOp, IntTy, Mode
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Operators use int_binary
+from RattleLanguage.Value use Value, fits
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub small_int_dr : IntTy → Bool
+small_int_dr IntTy.U128 = false
+small_int_dr IntTy.I128 = false
+small_int_dr _ = true
+
+abbrev pub handled_div_rem : BinaryOp → IntTy → Bool
+handled_div_rem (BinaryOp.Div Mode.Strict) ity = small_int_dr ity
+handled_div_rem (BinaryOp.Div Mode.Wrapping) ity = small_int_dr ity
+handled_div_rem (BinaryOp.Div Mode.Saturating) ity = small_int_dr ity
+handled_div_rem (BinaryOp.Rem Mode.Strict) ity = small_int_dr ity
+handled_div_rem (BinaryOp.Rem Mode.Wrapping) ity = small_int_dr ity
+handled_div_rem (BinaryOp.Rem Mode.Saturating) ity = small_int_dr ity
+handled_div_rem _ _ = false
+
+-- Buffer preservation allowing exactly one new fixup targeting `rt_key(RT_PANIC)` (id 2).
+abbrev pub BufAppendedDivRem : CodeBuf → CodeBuf → ℕ → Type 0
+BufAppendedDivRem old new added =
+    (length new.words ≡ length old.words + added)
+    × ((k : ℕ) → k < length old.words → get_elem? new.words k ≡ get_elem? old.words k)
+    × (length old.labels ≤ length new.labels)
+    × ((i : ℕ) → i < length old.labels → get_elem? new.labels i ≡ get_elem? old.labels i)
+    × (length old.patches ≤ length new.patches)
+    × ((j : ℕ) → j < length old.patches → get_elem? new.patches j ≡ get_elem? old.patches j)
+    × ((j : ℕ) (p : BranchPatch) → length old.patches ≤ j → get_elem? new.patches j ≡ some p
+        → (length old.words ≤ p.word_idx) × (p.word_idx < length new.words))
+    × (new.frame ≡ old.frame)
+    × (new.short_branches ≡ old.short_branches)
+    × (length old.fixups + 1 ≡ length new.fixups)
+    × ((j : ℕ) → j < length old.fixups → get_elem? new.fixups j ≡ get_elem? old.fixups j)
+    × (fx : Fixup) × (get_elem? new.fixups (length old.fixups) ≡ some fx)
+      × (fx.target ≡ record { kind = 6; id = 2; extra = 0 })
+      × (length old.words ≤ fx.word_idx) × (fx.word_idx < length new.words)
+
+-- Semantic correctness for `Div` and `Rem` across every resolved window (regardless of stub bytes
+-- or `short_branches`).
+abbrev pub EmitsDivRem : CodeBuf → CodeBuf → BinaryOp → IntTy → Type 0
+EmitsDivRem old new op ity =
+    (n : ℕ) × BufAppendedDivRem old new n
+    × ((resolved : List ℕ) → ResolvedWindow new (length old.words) n resolved
+        → (a b : ℤ) (v : Value)
+        → fits (int_ty_of ity) a ≡ true
+        → fits (int_ty_of ity) b ≡ true
+        → int_binary (binary_op_of op) (int_ty_of ity) a b ≡ some v
+        → E.Execs resolved (λ rights cpu. Holds (int_ty_of ity) (x cpu 0) a × Holds (int_ty_of ity) (x cpu 1) b)
+            (λ before after. Leaves (length resolved) before after (encoded v)))

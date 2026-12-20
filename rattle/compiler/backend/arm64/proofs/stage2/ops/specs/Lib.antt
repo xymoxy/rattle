@@ -8,6 +8,8 @@ pub mod Bridge
 pub mod BinaryBridge
 pub mod FloatBridge
 pub mod Caller
+pub mod DivRem
+pub mod DivRemProof
 pub mod Window
 
 from Arm64Ops.FloatValues use CorrectFloat, CorrectFloatTest, CorrectFloatUnary, CorrectIsNan
@@ -24,11 +26,12 @@ from Rattle.arm64_encoders.specs.Words use w_asr_imm, w_fabs, w_fadd, w_fcmp, w_
 from Rattle.arm64_encoders.types use Width
 from Rattle.arm64_ops.specs.Meaning use binary_op_of, format_of, int_ty_of, unary_op_of
 pub from Rattle.arm64_ops.specs.Window use EmitsWindow, EmitsWords
+pub from Rattle.arm64_ops.specs.DivRem use BufAppendedDivRem, EmitsDivRem, handled_div_rem
 from Rattle.arm64_ops.types use BinaryOp, Format, IntTy, Mode, Rounding, UnaryOp
 from RattleLanguage.Operators use unary_value
 from RattleLanguage.Value use int
 from native.Bool use eqb, ltb
-from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Path use ◌≡◌
 
@@ -329,6 +332,49 @@ BinaryIntCorrect op ity ws = Correct (binary_op_of op) (int_ty_of ity) (int_ty_o
 abbrev pub EmitsBinaryInt : CodeBuf → CodeBuf → BinaryOp → IntTy → Type 0
 EmitsBinaryInt old new op ity =
     (ws : List ℕ) × EmitsWindow old new ws × BinaryIntCorrect op ity ws
+
+abbrev pub handled_binary_any : BinaryOp → IntTy → Bool
+handled_binary_any (BinaryOp.Div m) ity = handled_div_rem (BinaryOp.Div m) ity
+handled_binary_any (BinaryOp.Rem m) ity = handled_div_rem (BinaryOp.Rem m) ity
+handled_binary_any op ity = handled_binary op ity
+
+abbrev pub EmitsBinaryIntOrDivRem : CodeBuf → CodeBuf → BinaryOp → IntTy → Type 0
+EmitsBinaryIntOrDivRem old new (BinaryOp.Div m) ity = EmitsDivRem old new (BinaryOp.Div m) ity
+EmitsBinaryIntOrDivRem old new (BinaryOp.Rem m) ity = EmitsDivRem old new (BinaryOp.Rem m) ity
+EmitsBinaryIntOrDivRem old new op ity = EmitsBinaryInt old new op ity
+
+pub binary_to_any : (old new : CodeBuf) (op : BinaryOp) (ity : IntTy)
+    → handled_binary op ity ≡ true
+    → EmitsBinaryInt old new op ity
+    → EmitsBinaryIntOrDivRem old new op ity
+binary_to_any _ _ (BinaryOp.Div _) _ h _ = absurd (false≢true h)
+binary_to_any _ _ (BinaryOp.Rem _) _ h _ = absurd (false≢true h)
+binary_to_any _ _ (BinaryOp.Add _) _ _ e = e
+binary_to_any _ _ (BinaryOp.Sub _) _ _ e = e
+binary_to_any _ _ (BinaryOp.Mul _) _ _ e = e
+binary_to_any _ _ (BinaryOp.Min _) _ _ e = e
+binary_to_any _ _ (BinaryOp.Max _) _ _ e = e
+binary_to_any _ _ (BinaryOp.Minimum _) _ _ e = e
+binary_to_any _ _ (BinaryOp.Maximum _) _ _ e = e
+binary_to_any _ _ (BinaryOp.Shl _) _ _ e = e
+binary_to_any _ _ (BinaryOp.Shr _) _ _ e = e
+binary_to_any _ _ BinaryOp.CopySign _ _ e = e
+binary_to_any _ _ BinaryOp.BitAnd _ _ e = e
+binary_to_any _ _ BinaryOp.BitOr _ _ e = e
+binary_to_any _ _ BinaryOp.BitXor _ _ e = e
+binary_to_any _ _ BinaryOp.BitNand _ _ e = e
+binary_to_any _ _ BinaryOp.RotateLeft _ _ e = e
+binary_to_any _ _ BinaryOp.RotateRight _ _ e = e
+binary_to_any _ _ BinaryOp.BitDeposit _ _ e = e
+binary_to_any _ _ BinaryOp.BitExtract _ _ e = e
+binary_to_any _ _ BinaryOp.CarrylessMul _ _ e = e
+binary_to_any _ _ BinaryOp.Eq _ _ e = e
+binary_to_any _ _ BinaryOp.Ne _ _ e = e
+binary_to_any _ _ BinaryOp.Lt _ _ e = e
+binary_to_any _ _ BinaryOp.Le _ _ e = e
+binary_to_any _ _ BinaryOp.Gt _ _ e = e
+binary_to_any _ _ BinaryOp.Ge _ _ e = e
+binary_to_any _ _ BinaryOp.ThreeWay _ _ e = e
 
 -- ---- Floating-point operations: `emit_unary_float` and `emit_binary_float`
 
