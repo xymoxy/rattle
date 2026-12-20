@@ -3120,9 +3120,9 @@ mod _ where
       let hsb_end = hsb_b3 ∙ hsb_e10 ∙ hsb_e9 ∙ hsb_e8 ∙ hsb_e7 ∙ hsb_e6 ∙ hsb_b2 ∙ hsb_e5 ∙ hsb_e4 ∙ hsb_e3 ∙ hsb_e2 ∙ hsb_e1 ∙ hsb_e0 ∙ hsb_b1 ∙ hsb_mul ∙ hsb_load ∙ hsb_uxt ∙ hsb_l3 ∙ hsb_l2 ∙ hsb_l1 in
       let hget_pt : (k : ℕ) → get_elem? s_end.patches (p0 + k) ≡ get_elem? add_p k =
         λ k. ap (λ xs. get_elem? xs (p0 + k)) hpa_end ∙ get_app_right s0.patches add_p k in
-      let hlbl_w : get_elem? s_end.labels l0 ≡ some (some (base + (pre_len + 0))) = hlbl_get l0 omega ∙ grind_qf in
-      let hlbl_b : get_elem? s_end.labels (l0 + 1) ≡ some (some (base + (pre_len + 6))) = hlbl_get (l0 + 1) omega ∙ grind_qf in
-      let hlbl_d : get_elem? s_end.labels (l0 + 2) ≡ some (some (base + (pre_len + 11))) = hlbl_get (l0 + 2) omega ∙ grind_qf in
+      let hlbl_w : get_elem? s_end.labels l0 ≡ some (some (base + (pre_len + 0))) = hlbl_get l0 omega ∙ grind_qf only (hlen_end) in
+      let hlbl_b : get_elem? s_end.labels (l0 + 1) ≡ some (some (base + (pre_len + 6))) = hlbl_get (l0 + 1) omega ∙ grind_qf only (hlen_end) in
+      let hlbl_d : get_elem? s_end.labels (l0 + 2) ≡ some (some (base + (pre_len + 11))) = hlbl_get (l0 + 2) omega ∙ grind_qf only (hlen_end) in
       let hbuf : BufAppended s0 s_end (pre_len + 11) =
         (hlen_end,
          λ k hk. ap (λ xs. get_elem? xs k) hw_all ∙ get_app_left s0.words (pre_ws ++ loop_w) k hk,

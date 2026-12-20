@@ -166,8 +166,59 @@ enc("sxt", [("w", "width"), ("rd", "reg"), ("rn", "reg")],
     clauses=[("Width.B8", "w_sbfm64 rd rn 0 7"), ("Width.B16", "w_sbfm64 rd rn 0 15"),
              ("Width.B32", "w_sbfm64 rd rn 0 31"), ("Width.B64", "w_mov_reg rd rn")])
 
+# ---- Phase 2: comparisons, selections and the arithmetic shift
+enc("subs_imm", [("rd", "reg"), ("rn", "reg"), ("imm", "imm12")], "0xf1000000 + imm * 1024 + rn * 32 + rd", new=False,
+    proof="""
+      let (hrd, hrn, himm) = known.requires in
+      ap (bit_or 0xf1000000) known.rd_rn_imm12.ensures.value
+      ∙ bit_or_aligned 0xf1000000 (known.args.imm * 1024 + known.args.rn * 32 + known.args.rd) 22 omega (omega only (hrd, hrn, himm))
+      ∙ omega""")
+enc("cmp_imm", [("rn", "reg"), ("imm", "imm12")], "w_subs_imm 31 rn imm", new=False)
+enc("cmp_reg", [("rn", "reg"), ("rm", "reg")], "w_subs_reg 31 rn rm", new=False)
+enc("asr_imm", [("rd", "reg"), ("rn", "reg"), ("k", "any")], "w_sbfm64 rd rn (k % 64) 63", new=False,
+    proof="""
+      known.sbfm64.ensures.word
+      ∙ ap (λ i. w_sbfm64 known.args.rd known.args.rn i 63) (bit_and_mask known.args.k 6)""")
+enc("csel", [("rd", "reg"), ("rn", "reg"), ("rm", "reg"), ("c", "cond")],
+    "0x9a800000 + rm * 65536 + cond_code c * 4096 + rn * 32 + rd", new=False,
+    proof="""
+      let (hrd, hrn, hrm) = known.requires in
+      let cc = cond_code known.args.c in
+      let hcc : cc < 16 = omega only (cond_code_lt known.args.c) in
+      let h1 : ((bit_and known.args.rm 31) * 65536) % 2 ^ 32 ≡ known.args.rm * 65536 =
+        ap (λ x. (x * 65536) % 2 ^ 32) (bit_and_lt known.args.rm 5 hrm) ∙ mod32_id _ (omega only hrm) in
+      let h2 : (known.code.result * 4096) % 2 ^ 32 ≡ cc * 4096 =
+        ap (λ x. (x * 4096) % 2 ^ 32) known.code.ensures.value ∙ mod32_id _ (omega only hcc) in
+      let s1 = bit_or_aligned 0x9a800000 (known.args.rm * 65536) 21 omega (omega only hrm) in
+      let s2 = bit_or_aligned (0x9a800000 + known.args.rm * 65536) (cc * 4096) 16 omega (omega only hcc) in
+      let s3 = bit_or_aligned (0x9a800000 + known.args.rm * 65536 + cc * 4096) (known.args.rn * 32 + known.args.rd) 12 omega (omega only (hrd, hrn)) in
+      ap (λ x. bit_or (bit_or (bit_or 0x9a800000 x) ((known.code.result * 4096) % 2 ^ 32)) known.rd_rn.result) h1
+      ∙ ap (λ y. bit_or (bit_or (bit_or 0x9a800000 (known.args.rm * 65536)) y) known.rd_rn.result) h2
+      ∙ ap (λ z. bit_or (bit_or (bit_or 0x9a800000 (known.args.rm * 65536)) (cc * 4096)) z) known.rd_rn.ensures.value
+      ∙ ap (λ t. bit_or (bit_or t (cc * 4096)) (known.args.rn * 32 + known.args.rd)) s1
+      ∙ ap (λ t. bit_or t (known.args.rn * 32 + known.args.rd)) s2
+      ∙ s3
+      ∙ omega""")
+enc("cset", [("rd", "reg"), ("c", "cond")], "0x9a9f07e0 + invert_code (cond_code c) * 4096 + rd", new=False,
+    proof="""
+      let hrd = known.requires in
+      let ic = invert_code (cond_code known.args.c) in
+      let hic : ic < 16 = omega only (cond_code_lt known.args.c) in
+      let hcode : known.code.result ≡ ic = known.code.ensures.value ∙ known.invert.ensures.value in
+      let h1 : (known.code.result * 4096) % 2 ^ 32 ≡ ic * 4096 =
+        ap (λ x. (x * 4096) % 2 ^ 32) hcode ∙ mod32_id _ (omega only hic) in
+      let h2 : bit_and known.args.rd 31 ≡ known.args.rd = bit_and_lt known.args.rd 5 hrd in
+      let s1 : bit_or 0x9a9f07e0 (ic * 4096) ≡ 0x9a9f07e0 + ic * 4096 =
+        bit_or_window_add 0x9a9f07e0 ic 12 4 refl hic in
+      let s2 : bit_or (0x9a9f07e0 + ic * 4096) known.args.rd ≡ 0x9a9f07e0 + ic * 4096 + known.args.rd =
+        bit_or_aligned (0x9a9f07e0 + ic * 4096) known.args.rd 5 omega hrd in
+      ap (λ x. bit_or (bit_or 0x9a9f07e0 x) (bit_and known.args.rd 31)) h1
+      ∙ ap (λ y. bit_or (bit_or 0x9a9f07e0 (ic * 4096)) y) h2
+      ∙ ap (λ t. bit_or t known.args.rd) s1
+      ∙ s2""")
 
-HELPERS = ["mod32_id", "bit_and_window_zero", "bit_or_window_add", "bit_or_op_rd_rn_rm", "pack_mov_wide", "pack_bfm"]
+
+HELPERS = ["cond_code_lt", "mod32_id", "bit_and_window_zero", "bit_or_window_add", "bit_or_op_rd_rn_rm", "pack_mov_wide", "pack_bfm"]
 
 
 def antt_block(text, name):
@@ -214,6 +265,7 @@ def specs_text():
         "",
         "from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌",
         "from Rattle.arm64_encoders.types use Cond, Width",
+        "from Rattle.arm64_encoders.specs use cond_code, invert_code",
         "from native.Bool use eqb",
         "from std.Bool use Bool, cond, false, true",
         "from std.Path use ◌≡◌",
@@ -244,7 +296,9 @@ def proofs_text(lib_text):
         "",
         "from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌",
         "from Arm64Stage2.Bits use bit_and_lt, bit_and_mask, bit_or_aligned, bit_or_shift_add",
-        "from Rattle.arm64_encoders.specs.Words use w_ubfm64",
+        "from Rattle.arm64_encoders.specs use cond_code, invert_code",
+        "from Rattle.arm64_encoders.types use Cond",
+        "from Rattle.arm64_encoders.specs.Words use w_ubfm64, w_sbfm64",
         "from native.Bits use bit_and-bit_or_distrib_left, bit_and-bit_or_distrib_right, bit_and-eq-zero, bit_and_comm, bit_or-eq-add, mul-two-pow-bit_and, two-pow-le-two-pow, two-pow-pos",
         "from native.Nat use mod-eq_of_lt, mod-lt, pow-add",
         "from RattleGenerated.Prelude use ThisTarget",

@@ -92,8 +92,8 @@ CONTRACTS = {
     "unsigned_max": "    ensures { result ≡ specs.unsigned_max_spec ity }",
     "mask_int": "    requires { rd < 32 × rn < 32 }\n    ensures { specs.EmitsWords b.old b.new (specs.mask_words rd rn ity) }",
     "extend_int": "    requires { rd < 32 × rn < 32 }\n    ensures { specs.EmitsWords b.old b.new (specs.extend_words rd rn ity) }",
-    "emit_binary_int": "    requires { specs.handled_binary op ≡ true × specs.small_int ity ≡ true }\n    ensures { specs.EmitsBinaryInt b.old b.new op ity }",
-    "emit_unary_int": "    requires { specs.handled_unary op ≡ true × specs.small_int ity ≡ true }\n    ensures { specs.EmitsUnaryInt b.old b.new op ity }",
+    "emit_binary_int": "    requires { specs.handled_binary op ity ≡ true × bufs.PatchesInBounds b.old }\n    ensures { specs.EmitsBinaryInt b.old b.new op ity }",
+    "emit_unary_int": "    requires { specs.handled_unary op ≡ true × specs.small_int ity ≡ true × bufs.PatchesInBounds b.old }\n    ensures { specs.EmitsUnaryInt b.old b.new op ity }",
 }
 
 
@@ -115,6 +115,7 @@ def ops_source(arm64_src, mir_src):
             "use arm64_encoders::*;",
             "use arm64_buf::*;",
             "ghost { use Rattle.arm64_ops.specs.Meaning as meaning };",
+            "ghost { use Rattle.arm64_buf.specs as bufs };",
             "ghost { from RattleLanguage.Value use is_signed, width };",
             *mir_types(mir_src),
             rt_key,
@@ -167,7 +168,7 @@ def bridge_binary():
 def bridge_spec():
     """`specs/Bridge.antt`: for each operation and type, the Stage 1 theorem that says the words are right."""
     names = [f"{op}_{t}" for op in ["neg", "not", "swap_bytes", "reverse_bits"] for t in INTS]
-    bin_imports, bin_clauses = bridge_binary()
+    bin_imports, bin_clauses = [], []
     out = [
         "-- Copyright 2026 Anthropic PBC",
         "-- SPDX-License-Identifier: Apache-2.0",
@@ -277,7 +278,8 @@ TEMPLATE_BINARY = """-- Copyright 2026 Anthropic PBC
 from Prim.Native.Nat use suc, zero
 from Rattle.arm64_buf.types use CodeBuf
 from Rattle.arm64_ops.crate.proofs use binary_done, emits_seq
-from Rattle.arm64_ops.specs use EmitsBinaryInt, EmitsWords, binary_int_words, handled_binary
+from Rattle.arm64_ops.specs use EmitsBinaryInt, binary_int_words, handled_binary
+from Rattle.arm64_ops.specs.Window use EmitsWords
 from Rattle.arm64_ops.types use BinaryOp, IntTy
 from RattleGenerated.Prelude use ThisTarget, [], inl, inr, refl, true, ◌∷◌, ◌≡◌
 from std.Bool use false≢true
@@ -290,12 +292,51 @@ mod _ where
 
   pub emit_binary_int-returns {𝓁} : emit_binary_int-returns-goal {𝓁}
   emit_binary_int-returns known =
-      let (hhandled, hsmall) = known.requires in
+      let (hhandled, hsmall, hpib) = known.requires in
       let fin = λ (op : BinaryOp) (e : EmitsWords known.args.b.old known.args.b.new (binary_int_words op known.args.ity))
           (same : known.args.op ≡ op) (h : handled_binary op ≡ true).
         subst (λ o. EmitsBinaryInt known.args.b.old known.args.b.new o known.args.ity) (sym same)
-          (binary_done known.args.b.old known.args.b.new op known.args.ity h hsmall e) in
+          (binary_done known.args.b.old known.args.b.new op known.args.ity h hsmall hpib e) in
       elim known.after-match-op.branch [
 @ARMS@
       ]
 """
+
+
+def write_arms(proofs_dir):
+    """Writes what is generated from the shapes of the emitters: words, Stage 1 table and proofs.
+
+    With `OPS_STUB=1` the proof of `emit_binary_int` is left out, so that the prover prints its goal.
+    """
+    import os
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    import arms
+    import shape
+    here = Path(__file__).parent
+    shapes = here / "shapes" / "emit_binary_int.txt"
+    nodes = shape.parse(shapes.read_text(encoding="utf-8"), "emit_binary_int")
+    clauses, arm_texts, problems = arms.binary_arms(nodes)
+    for ctor, why in problems:
+        print(f"[ops] arm `{ctor}` of emit_binary_int is left out: {why}")
+    lib = here / "specs" / "Lib.antt"
+    text = lib.read_text(encoding="utf-8")
+    i = text.index("-- BEGIN GENERATED binary")
+    j = text.index("-- END GENERATED binary") + len("-- END GENERATED binary")
+    text = text[:i] + arms.spec_section(clauses) + text[j:]
+    i = text.index("-- BEGIN GENERATED imports")
+    j = text.index("-- END GENERATED imports") + len("-- END GENERATED imports")
+    text = text[:i] + arms.import_lines(clauses) + text[j:]
+    lib.write_text(text, encoding="utf-8")
+    thm_modules = {}
+    for f in (here.parent.parent / "src").glob("*.antt"):
+        for line in f.read_text(encoding="utf-8").split("\n"):
+            m = re.match(r"^pub (\w+) :", line)
+            if m:
+                thm_modules[m.group(1)] = f.stem
+    (here / "specs" / "BinaryBridge.antt").write_text(arms.bridge_text(thm_modules), encoding="utf-8")
+    path = Path(proofs_dir) / "Binary.antt"
+    if os.environ.get("OPS_STUB"):
+        path.write_text("-- stub\nfrom RattleGenerated.Prelude use ThisTarget\nmod Binary ⦃this_target : ThisTarget⦄ where\n", encoding="utf-8")
+    else:
+        path.write_text(arms.proof_text(arm_texts, clauses), encoding="utf-8")

@@ -5,22 +5,27 @@
 
 pub mod Meaning
 pub mod Bridge
+pub mod BinaryBridge
 pub mod Caller
+pub mod Window
 
 from Arm64Ops.Results use CorrectUnary
 from Arm64Ops.Spec use Correct
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 from Rattle.arm64_buf.types use CodeBuf
-from Rattle.arm64_encoders.specs.Words use
-    w_add_reg, w_and_reg, w_eor_reg, w_mov_reg, w_mul, w_mvn_reg, w_neg_reg, w_orr_reg, w_rbit, w_rev16, w_rev32,
-    w_rev64, w_lsr_imm, w_sub_reg, w_sxt, w_uxt
+-- BEGIN GENERATED imports
+from Rattle.arm64_encoders.specs.Words use w_add_reg, w_and_reg, w_asrv, w_cmp_reg, w_csel, w_cset, w_eor_reg, w_lslv, w_lsr_imm, w_lsrv, w_mov_reg, w_mul, w_mvn_reg, w_neg_reg, w_orr_reg, w_rbit, w_rev16, w_rev32, w_rev64, w_sub_reg, w_sxt, w_uxt
+from Rattle.arm64_buf.specs use imm_words
+from Rattle.arm64_encoders.types use Cond
+-- END GENERATED imports
 from Rattle.arm64_encoders.types use Width
 from Rattle.arm64_ops.specs.Meaning use binary_op_of, int_ty_of, unary_op_of
+pub from Rattle.arm64_ops.specs.Window use EmitsWindow, EmitsWords
 from Rattle.arm64_ops.types use BinaryOp, IntTy, Mode, UnaryOp
 from RattleLanguage.Operators use unary_value
 from RattleLanguage.Value use int
 from native.Bool use eqb, ltb
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Path use ◌≡◌
 
@@ -75,17 +80,6 @@ unsigned_max_spec IntTy.I16 = 2 ^ 64 - 1
 unsigned_max_spec IntTy.I32 = 2 ^ 64 - 1
 unsigned_max_spec IntTy.I64 = 2 ^ 64 - 1
 unsigned_max_spec IntTy.I128 = 2 ^ 64 - 1
-
--- The emitter appended exactly `ws`, and nothing else of the buffer changed.
-abbrev pub EmitsWords : CodeBuf → CodeBuf → List ℕ → Type 0
-EmitsWords old new ws =
-    (new.words ≡ old.words ++ ws)
-    × (new.frame ≡ old.frame)
-    × (new.after_label ≡ old.after_label)
-    × (new.labels ≡ old.labels)
-    × (new.patches ≡ old.patches)
-    × (new.fixups ≡ old.fixups)
-    × (new.short_branches ≡ old.short_branches)
 
 -- `mask_int`: keep the low bits of the type, which a 64-bit type does by a move, if at all.
 abbrev pub mask_words_of : Width → (rd rn : ℕ) → List ℕ
@@ -174,33 +168,90 @@ UnaryIntCorrect op ity ws =
 -- `handled_unary` lists.
 abbrev pub EmitsUnaryInt : CodeBuf → CodeBuf → UnaryOp → IntTy → Type 0
 EmitsUnaryInt old new op ity =
-    (ws : List ℕ) × EmitsWords old new ws × UnaryIntCorrect op ity ws
+    (ws : List ℕ) × EmitsWindow old new ws × UnaryIntCorrect op ity ws
 
 -- ---- Two integer operands of up to 64 bits: `emit_binary_int`
 
--- The arms of `emit_binary_int` that the contract covers so far.
-abbrev pub handled_binary : BinaryOp → Bool
-handled_binary (BinaryOp.Add Mode.Strict) = true
-handled_binary (BinaryOp.Add Mode.Wrapping) = true
-handled_binary (BinaryOp.Sub Mode.Strict) = true
-handled_binary (BinaryOp.Sub Mode.Wrapping) = true
-handled_binary (BinaryOp.Mul Mode.Strict) = true
-handled_binary (BinaryOp.Mul Mode.Wrapping) = true
-handled_binary BinaryOp.BitAnd = true
-handled_binary BinaryOp.BitOr = true
-handled_binary BinaryOp.BitXor = true
-handled_binary BinaryOp.BitNand = true
-handled_binary _ = false
+-- BEGIN GENERATED binary
+
+abbrev pub handled_binary : BinaryOp → IntTy → Bool
+handled_binary (BinaryOp.Add Mode.Strict) ity = small_int ity
+handled_binary (BinaryOp.Add Mode.Wrapping) ity = small_int ity
+handled_binary (BinaryOp.Add Mode.Saturating) ity = false
+handled_binary (BinaryOp.Add Mode.AnyNan) ity = false
+handled_binary (BinaryOp.Sub Mode.Strict) ity = small_int ity
+handled_binary (BinaryOp.Sub Mode.Wrapping) ity = small_int ity
+handled_binary (BinaryOp.Sub Mode.Saturating) ity = false
+handled_binary (BinaryOp.Sub Mode.AnyNan) ity = false
+handled_binary (BinaryOp.Mul Mode.Strict) ity = small_int ity
+handled_binary (BinaryOp.Mul Mode.Wrapping) ity = small_int ity
+handled_binary (BinaryOp.Mul Mode.Saturating) ity = false
+handled_binary (BinaryOp.Mul Mode.AnyNan) ity = false
+handled_binary (BinaryOp.Div _) _ = false
+handled_binary (BinaryOp.Rem _) _ = false
+handled_binary (BinaryOp.Min Mode.Strict) ity = small_int ity
+handled_binary (BinaryOp.Min Mode.Wrapping) ity = false
+handled_binary (BinaryOp.Min Mode.Saturating) ity = false
+handled_binary (BinaryOp.Min Mode.AnyNan) ity = false
+handled_binary (BinaryOp.Max Mode.Strict) ity = small_int ity
+handled_binary (BinaryOp.Max Mode.Wrapping) ity = false
+handled_binary (BinaryOp.Max Mode.Saturating) ity = false
+handled_binary (BinaryOp.Max Mode.AnyNan) ity = false
+handled_binary (BinaryOp.Minimum _) _ = false
+handled_binary (BinaryOp.Maximum _) _ = false
+handled_binary (BinaryOp.Shl Mode.Strict) ity = small_int ity
+handled_binary (BinaryOp.Shl Mode.Wrapping) ity = small_int ity
+handled_binary (BinaryOp.Shl Mode.Saturating) ity = false
+handled_binary (BinaryOp.Shl Mode.AnyNan) ity = false
+handled_binary (BinaryOp.Shr Mode.Strict) ity = small_int ity
+handled_binary (BinaryOp.Shr Mode.Wrapping) ity = small_int ity
+handled_binary (BinaryOp.Shr Mode.Saturating) ity = false
+handled_binary (BinaryOp.Shr Mode.AnyNan) ity = false
+handled_binary BinaryOp.CopySign ity = false
+handled_binary BinaryOp.BitAnd ity = small_int ity
+handled_binary BinaryOp.BitOr ity = small_int ity
+handled_binary BinaryOp.BitXor ity = small_int ity
+handled_binary BinaryOp.BitNand ity = small_int ity
+handled_binary BinaryOp.RotateLeft ity = false
+handled_binary BinaryOp.RotateRight ity = false
+handled_binary BinaryOp.BitDeposit ity = false
+handled_binary BinaryOp.BitExtract ity = false
+handled_binary BinaryOp.CarrylessMul ity = false
+handled_binary BinaryOp.Eq ity = small_int ity
+handled_binary BinaryOp.Ne ity = small_int ity
+handled_binary BinaryOp.Lt ity = small_int ity
+handled_binary BinaryOp.Le ity = small_int ity
+handled_binary BinaryOp.Gt ity = small_int ity
+handled_binary BinaryOp.Ge ity = small_int ity
+handled_binary BinaryOp.ThreeWay ity = small_int ity
 
 abbrev pub binary_int_words : BinaryOp → IntTy → List ℕ
-binary_int_words (BinaryOp.Add _) ity = [ w_add_reg 0 0 1 ] ++ mask_words 0 0 ity
-binary_int_words (BinaryOp.Sub _) ity = [ w_sub_reg 0 0 1 ] ++ mask_words 0 0 ity
-binary_int_words (BinaryOp.Mul _) ity = [ w_mul 0 0 1 ] ++ mask_words 0 0 ity
-binary_int_words BinaryOp.BitAnd ity = [ w_and_reg 0 0 1 ] ++ mask_words 0 0 ity
-binary_int_words BinaryOp.BitOr ity = [ w_orr_reg 0 0 1 ] ++ mask_words 0 0 ity
-binary_int_words BinaryOp.BitXor ity = [ w_eor_reg 0 0 1 ] ++ mask_words 0 0 ity
-binary_int_words BinaryOp.BitNand ity = [ w_and_reg 0 0 1, w_mvn_reg 0 0 ] ++ mask_words 0 0 ity
+binary_int_words (BinaryOp.Add Mode.Strict) ity = ([ w_add_reg 0 0 1 ] ++ mask_words 0 0 ity)
+binary_int_words (BinaryOp.Add Mode.Wrapping) ity = ([ w_add_reg 0 0 1 ] ++ mask_words 0 0 ity)
+binary_int_words (BinaryOp.Sub Mode.Strict) ity = ([ w_sub_reg 0 0 1 ] ++ mask_words 0 0 ity)
+binary_int_words (BinaryOp.Sub Mode.Wrapping) ity = ([ w_sub_reg 0 0 1 ] ++ mask_words 0 0 ity)
+binary_int_words (BinaryOp.Mul Mode.Strict) ity = ([ w_mul 0 0 1 ] ++ mask_words 0 0 ity)
+binary_int_words (BinaryOp.Mul Mode.Wrapping) ity = ([ w_mul 0 0 1 ] ++ mask_words 0 0 ity)
+binary_int_words BinaryOp.BitAnd ity = ([ w_and_reg 0 0 1 ] ++ mask_words 0 0 ity)
+binary_int_words BinaryOp.BitOr ity = ([ w_orr_reg 0 0 1 ] ++ mask_words 0 0 ity)
+binary_int_words BinaryOp.BitXor ity = ([ w_eor_reg 0 0 1 ] ++ mask_words 0 0 ity)
+binary_int_words BinaryOp.BitNand ity = (([ w_and_reg 0 0 1 ] ++ [ w_mvn_reg 0 0 ]) ++ mask_words 0 0 ity)
+binary_int_words (BinaryOp.Shl Mode.Strict) ity = ((((mask_words 0 0 ity ++ imm_words 9 (bits_spec ity - 1)) ++ [ w_and_reg 1 1 9 ]) ++ [ w_lslv 0 0 1 ]) ++ mask_words 0 0 ity)
+binary_int_words (BinaryOp.Shl Mode.Wrapping) ity = ((((mask_words 0 0 ity ++ imm_words 9 (bits_spec ity - 1)) ++ [ w_and_reg 1 1 9 ]) ++ [ w_lslv 0 0 1 ]) ++ mask_words 0 0 ity)
+binary_int_words (BinaryOp.Shr Mode.Strict) ity = ((((extend_words 0 0 ity ++ imm_words 9 (bits_spec ity - 1)) ++ [ w_and_reg 1 1 9 ]) ++ cond (is_signed_spec ity) ([ w_asrv 0 0 1 ]) ([ w_lsrv 0 0 1 ])) ++ mask_words 0 0 ity)
+binary_int_words (BinaryOp.Shr Mode.Wrapping) ity = ((((extend_words 0 0 ity ++ imm_words 9 (bits_spec ity - 1)) ++ [ w_and_reg 1 1 9 ]) ++ cond (is_signed_spec ity) ([ w_asrv 0 0 1 ]) ([ w_lsrv 0 0 1 ])) ++ mask_words 0 0 ity)
+binary_int_words (BinaryOp.Min Mode.Strict) ity = ((((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_csel 0 0 1 (cond (is_signed_spec ity) Cond.Lt Cond.Lo) ]) ++ mask_words 0 0 ity)
+binary_int_words (BinaryOp.Max Mode.Strict) ity = ((((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_csel 0 0 1 (cond (is_signed_spec ity) Cond.Gt Cond.Hi) ]) ++ mask_words 0 0 ity)
+binary_int_words BinaryOp.Eq ity = (((mask_words 0 0 ity ++ mask_words 1 1 ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 0 Cond.Eq ])
+binary_int_words BinaryOp.Ne ity = (((mask_words 0 0 ity ++ mask_words 1 1 ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 0 Cond.Ne ])
+binary_int_words BinaryOp.Lt ity = (((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 0 (cond (is_signed_spec ity) Cond.Lt Cond.Lo) ])
+binary_int_words BinaryOp.Le ity = (((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 0 (cond (is_signed_spec ity) Cond.Le Cond.Ls) ])
+binary_int_words BinaryOp.Gt ity = (((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 0 (cond (is_signed_spec ity) Cond.Gt Cond.Hi) ])
+binary_int_words BinaryOp.Ge ity = (((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 0 (cond (is_signed_spec ity) Cond.Ge Cond.Hs) ])
+binary_int_words BinaryOp.ThreeWay ity = ((((((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 2 (cond (is_signed_spec ity) Cond.Gt Cond.Hi) ]) ++ [ w_cset 3 (cond (is_signed_spec ity) Cond.Lt Cond.Lo) ]) ++ [ w_sub_reg 0 2 3 ]) ++ [ w_uxt Width.B8 0 0 ])
 binary_int_words _ _ = []
+
+-- END GENERATED binary
 
 -- Both operands of the type, in X0 and X1: what the language says of the result in X0.
 abbrev pub BinaryIntCorrect : BinaryOp → IntTy → List ℕ → Type 0
@@ -208,4 +259,4 @@ BinaryIntCorrect op ity ws = Correct (binary_op_of op) (int_ty_of ity) (int_ty_o
 
 abbrev pub EmitsBinaryInt : CodeBuf → CodeBuf → BinaryOp → IntTy → Type 0
 EmitsBinaryInt old new op ity =
-    (ws : List ℕ) × EmitsWords old new ws × BinaryIntCorrect op ity ws
+    (ws : List ℕ) × EmitsWindow old new ws × BinaryIntCorrect op ity ws

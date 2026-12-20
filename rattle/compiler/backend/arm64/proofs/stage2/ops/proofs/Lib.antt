@@ -13,20 +13,23 @@ from RattleGenerated.Prelude use
     ◌%◌, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from RattleGenerated.Prelude use ThisTarget
 from native.Bool use ltb
+from Rattle.arm64_buf.specs use EmitsLoadImm, PatchesInBounds, imm_words
 from Rattle.arm64_buf.types use CodeBuf
 from Rattle.arm64_encoders.specs.Words use w_lsr_imm, w_rbit
 from Rattle.arm64_ops.specs use
-    EmitsBinaryInt, EmitsUnaryInt, EmitsWords, binary_int_words, handled_binary, bits_spec, mask_words, handled_unary, rev_tail, is_signed_spec, small_int, swap_words_of, unary_int_words
-from Rattle.arm64_ops.specs.Bridge use binary_int_correct, unary_int_correct
+    EmitsBinaryInt, EmitsUnaryInt, binary_int_words, handled_binary, bits_spec, mask_words, handled_unary, rev_tail, is_signed_spec, small_int, swap_words_of, unary_int_words
+from Rattle.arm64_ops.specs.BinaryBridge use binary_int_correct
+from Rattle.arm64_ops.specs.Bridge use unary_int_correct
+from Rattle.arm64_ops.specs.Window use EmitsWords, emits_window
 from Rattle.arm64_ops.specs.Meaning use int_ty_of
-from Rattle.arm64_ops.types use BinaryOp, IntTy, UnaryOp
+from Rattle.arm64_ops.types use BinaryOp, IntTy, Mode, UnaryOp
 from RattleLanguage.Value use is_signed, width
 from std.Bool use false≢true
 from std.Path use ap, subst, sym, ◌∙◌
 
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-signed_agree : (ity : IntTy) → is_signed (int_ty_of ity) ≡ is_signed_spec ity
+pub signed_agree : (ity : IntTy) → is_signed (int_ty_of ity) ≡ is_signed_spec ity
 signed_agree IntTy.U8 = refl
 signed_agree IntTy.U16 = refl
 signed_agree IntTy.U32 = refl
@@ -39,16 +42,43 @@ signed_agree IntTy.I64 = refl
 signed_agree IntTy.I128 = refl
 
 pub binary_done : (old new : CodeBuf) (op : BinaryOp) (ity : IntTy)
-    → handled_binary op ≡ true → small_int ity ≡ true
+    → handled_binary op ity ≡ true → PatchesInBounds old
     → EmitsWords old new (binary_int_words op ity)
     → EmitsBinaryInt old new op ity
-binary_done old new op ity h small e = (binary_int_words op ity, e, binary_int_correct op h ity small)
+binary_done old new op ity h hpib e =
+    (binary_int_words op ity, emits_window old new (binary_int_words op ity) hpib e, binary_int_correct op ity h)
+
+pub bits_ge8 : (ity : IntTy) → 8 ≤ bits_spec ity
+bits_ge8 IntTy.U8 = omega
+bits_ge8 IntTy.U16 = omega
+bits_ge8 IntTy.U32 = omega
+bits_ge8 IntTy.U64 = omega
+bits_ge8 IntTy.U128 = omega
+bits_ge8 IntTy.I8 = omega
+bits_ge8 IntTy.I16 = omega
+bits_ge8 IntTy.I32 = omega
+bits_ge8 IntTy.I64 = omega
+bits_ge8 IntTy.I128 = omega
+
+pub wsub_eq : (r bres s k : ℕ) → (k ≤ bres → r ≡ bres - k) → bres ≡ s → 8 ≤ s → k ≤ 8 → r ≡ s - k
+wsub_eq r bres s k h hb hs hk = omega only (h (omega only (hb, hs, hk)), hb)
+
+pub mode_cases : (m : Mode) → (m ≡ Mode.Strict) ⊎ ((m ≡ Mode.Wrapping) ⊎ ((m ≡ Mode.Saturating) ⊎ (m ≡ Mode.AnyNan)))
+mode_cases Mode.Strict = inl refl
+mode_cases Mode.Wrapping = inr (inl refl)
+mode_cases Mode.Saturating = inr (inr (inl refl))
+mode_cases Mode.AnyNan = inr (inr (inr refl))
+
+-- A load of a constant: its words are `imm_words`, and nothing else of the buffer changes.
+pub load_imm_emits : (old new : CodeBuf) (rd val : ℕ) → EmitsLoadImm old new rd val
+    → new.words ≡ old.words ++ imm_words rd val → EmitsWords old new (imm_words rd val)
+load_imm_emits old new rd val (added, hw, hfr, hal, hlb, hpa, hfx, hsb, _, _) hwords = (hwords, hfr, hal, hlb, hpa, hfx, hsb)
 
 app_nil : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
 app_nil [] = refl
 app_nil (x ∷ xs) = ap (λ t. x ∷ t) (app_nil xs)
 
-bits_agree : (ity : IntTy) → width (int_ty_of ity) ≡ bits_spec ity
+pub bits_agree : (ity : IntTy) → width (int_ty_of ity) ≡ bits_spec ity
 bits_agree IntTy.U8 = refl
 bits_agree IntTy.U16 = refl
 bits_agree IntTy.U32 = refl
@@ -87,10 +117,11 @@ emits_none a b e =
 
 -- The words are the ones that `unary_int_words` says, so Stage 1 says that they are right.
 unary_done : (old new : CodeBuf) (op : UnaryOp) (ity : IntTy)
-    → handled_unary op ≡ true → small_int ity ≡ true
+    → handled_unary op ≡ true → small_int ity ≡ true → PatchesInBounds old
     → EmitsWords old new (unary_int_words op ity)
     → EmitsUnaryInt old new op ity
-unary_done old new op ity h small e = (unary_int_words op ity, e, unary_int_correct op h ity small)
+unary_done old new op ity h small hpib e =
+    (unary_int_words op ity, emits_window old new (unary_int_words op ity) hpib e, unary_int_correct op h ity small)
 
 mod _ where
   from Rattle.arm64_ops.crate.needs use emit_unary_int-returns-goal, extend_int-returns-goal, mask_int-returns-goal
@@ -168,11 +199,11 @@ mod _ where
 
   pub emit_unary_int-returns {𝓁} : emit_unary_int-returns-goal {𝓁}
   emit_unary_int-returns known =
-      let (hhandled, hsmall) = known.requires in
+      let (hhandled, hsmall, hpib) = known.requires in
       let fin = λ (op : UnaryOp) (e : EmitsWords known.args.b.old known.args.b.new (unary_int_words op known.args.ity))
           (same : known.args.op ≡ op) (h : handled_unary op ≡ true).
         subst (λ o. EmitsUnaryInt known.args.b.old known.args.b.new o known.args.ity) (sym same)
-          (unary_done known.args.b.old known.args.b.new op known.args.ity h hsmall e) in
+          (unary_done known.args.b.old known.args.b.new op known.args.ity h hsmall hpib e) in
       elim known.match-op.branch [
         | inl way ↦
             let e1 = subst (λ r. EmitsWords known.args.b.old way.borrow-emit.new [ r ]) way.neg_reg.ensures.word way.emit.ensures.value in

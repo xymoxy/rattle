@@ -6,6 +6,7 @@
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_encoders.types use Cond, Width
+from Rattle.arm64_encoders.specs use cond_code, invert_code
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, true
 from std.Path use ◌≡◌
@@ -138,4 +139,22 @@ w_sxt Width.B8 rd rn = w_sbfm64 rd rn 0 7
 w_sxt Width.B16 rd rn = w_sbfm64 rd rn 0 15
 w_sxt Width.B32 rd rn = w_sbfm64 rd rn 0 31
 w_sxt Width.B64 rd rn = w_mov_reg rd rn
+
+abbrev pub w_subs_imm : ℕ → ℕ → ℕ → ℕ
+w_subs_imm rd rn imm = 0xf1000000 + imm * 1024 + rn * 32 + rd
+
+abbrev pub w_cmp_imm : ℕ → ℕ → ℕ
+w_cmp_imm rn imm = w_subs_imm 31 rn imm
+
+abbrev pub w_cmp_reg : ℕ → ℕ → ℕ
+w_cmp_reg rn rm = w_subs_reg 31 rn rm
+
+abbrev pub w_asr_imm : ℕ → ℕ → ℕ → ℕ
+w_asr_imm rd rn k = w_sbfm64 rd rn (k % 64) 63
+
+abbrev pub w_csel : ℕ → ℕ → ℕ → Cond → ℕ
+w_csel rd rn rm c = 0x9a800000 + rm * 65536 + cond_code c * 4096 + rn * 32 + rd
+
+abbrev pub w_cset : ℕ → Cond → ℕ
+w_cset rd c = 0x9a9f07e0 + invert_code (cond_code c) * 4096 + rd
 
