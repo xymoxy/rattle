@@ -1,0 +1,584 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Memory-range helpers, branch/loop step lemmas, and resolved-code execution theorems
+-- for `buf.rt` memory loops (`emit_memcpy_up`, `emit_memmove`, `emit_memset`, `emit_memcmp`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Stage2.Exec use
+    Execs, Loaded, Reaches, and_then, arrived, exec_conseq, exec_one, exec_seq, fetch_at,
+    load_first, load_second, step_instr, word_at
+from Arm64Stage2.StepLemmas use
+    Frame, exec_add_reg_lsl, exec_add_sub_imm, exec_ldr_uoff, exec_madd, exec_movz, exec_str_uoff,
+    exec_ubfm_low, frame_refl, frame_trans, frame_weaken
+from RattleArm64.Decode use decode
+from RattleArm64.Step use
+    Registers, all_read, all_write, exec_instr, fetch_word, read_sp, read_xzr, sp_aligned
+from RattleArm64.Syntax use
+    Instr, add_sub_imm, add_sub_shift, atomic_size_bytes, bitfield, branch_cond, branch_imm,
+    compare_branch, cond_select, csinc, decode_atomic_size, load_store, load_u, mov_wide, movz,
+    mul_add_sub, store_m, ubfm, unsigned_off
+from RattleArm64.Words use
+    Condition, Flags, bit_not, cc, cond_holds, from_signed, hi, lsl, ne, read_le, sub_with_borrow,
+    trunc, write_le
+from RattleFunction.Processor use Cpu, Image, Rights
+from RattleIntegers.Integer use difference, negsuc, pos, ℤ
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Byte-range predicates and `read_le` / `write_le` byte-level lemmas
+
+abbrev pub in_range : (base n a : ℕ) → Bool
+in_range base n a = leb base a && ltb a (base + n)
+
+abbrev pub PlainRead : Rights → (base n : ℕ) → Type 0
+PlainRead rights base n = (off sz : ℕ) → off + sz ≤ n → all_read rights (base + off) sz ≡ true
+
+abbrev pub PlainWrite : Rights → (base n : ℕ) → Type 0
+PlainWrite rights base n = (off sz : ℕ) → off + sz ≤ n → all_write rights (base + off) sz ≡ true
+
+pub plain_read_shift : {rights : Rights} {base n k m : ℕ}
+    → k + m ≤ n → PlainRead rights base n → PlainRead rights (base + k) m
+plain_read_shift {rights} {base} {n} {k} {m} hkm pr off sz hle =
+    subst (λ addr. all_read rights addr sz ≡ true)
+      {x = base + (k + off)} {y = base + k + off} omega
+      (pr (k + off) sz (omega only (hkm, hle)))
+
+pub plain_write_shift : {rights : Rights} {base n k m : ℕ}
+    → k + m ≤ n → PlainWrite rights base n → PlainWrite rights (base + k) m
+plain_write_shift {rights} {base} {n} {k} {m} hkm pw off sz hle =
+    subst (λ addr. all_write rights addr sz ≡ true)
+      {x = base + (k + off)} {y = base + k + off} omega
+      (pw (k + off) sz (omega only (hkm, hle)))
+
+pub plain_read_prefix : {rights : Rights} {base n m : ℕ}
+    → m ≤ n → PlainRead rights base n → PlainRead rights base m
+plain_read_prefix hm pr off sz hle = pr off sz (omega only (hm, hle))
+
+pub plain_write_prefix : {rights : Rights} {base n m : ℕ}
+    → m ≤ n → PlainWrite rights base n → PlainWrite rights base m
+plain_write_prefix hm pw off sz hle = pw off sz (omega only (hm, hle))
+
+pub write_le_copy_byte : (k src dst a : ℕ) (bytes : ℕ → ℕ)
+    → write_le k (read_le k bytes src) dst bytes a
+      ≡ cond (in_range dst k a) (bytes (src + (a - dst)) % 256) (bytes a)
+write_le_copy_byte zero src dst a bytes =
+    let hf : in_range dst 0 a ≡ false = grind_qf in
+    sym (ap (λ b. cond b (bytes (src + (a - dst)) % 256) (bytes a)) hf)
+write_le_copy_byte (suc k) src dst a bytes =
+    let v = read_le (suc k) bytes src in
+    let hmod : v % 256 ≡ bytes src % 256 = omega in
+    let hdiv : v / 256 ≡ read_le k bytes (suc src) = omega in
+    let hsplit : (a ≡ dst) ⊎ (a ≡ dst → ⊥) = omega in
+    elim hsplit [
+      | inl heq ↦
+          let ht : eqb a dst ≡ true = grind_qf only heq in
+          let hin : in_range dst (suc k) a ≡ true = grind_qf only heq in
+          let had : src + (a - dst) ≡ src = omega only heq in
+          grind_qf only (ht, hmod, hin, had)
+      | inr hne ↦
+          let hf : eqb a dst ≡ false = grind_qf only hne in
+          let ih = write_le_copy_byte k (suc src) (suc dst) a bytes in
+          let hstep : write_le (suc k) v dst bytes a ≡ write_le k (read_le k bytes (suc src)) (suc dst) bytes a =
+            grind_qf only (hf, hdiv) in
+          let hrng : in_range (suc dst) k a ≡ in_range dst (suc k) a = grind_qf only hne in
+          let hcase : (in_range dst (suc k) a ≡ true) ⊎ (in_range dst (suc k) a ≡ false) = grind_qf in
+          elim hcase [
+            | inl hin ↦
+                let had : suc src + (a - suc dst) ≡ src + (a - dst) = grind_qf only (hin, hne) in
+                hstep ∙ ih ∙ grind_qf only (hrng, hin, had)
+            | inr hout ↦
+                hstep ∙ ih ∙ grind_qf only (hrng, hout)
+          ]
+    ]
+
+pub write_le_fill_8 : (b dst a : ℕ) (bytes : ℕ → ℕ)
+    → write_le 8 ((b % 256) * 0x0101010101010101) dst bytes a
+      ≡ cond (in_range dst 8 a) (b % 256) (bytes a)
+write_le_fill_8 b dst a bytes =
+    let m = b % 256 in
+    let hm : m < 256 = omega in
+    let h0 : (m * 0x0101010101010101) % 256 ≡ m = omega only hm in
+    let h1 : (m * 0x0101010101010101) / 256 % 256 ≡ m = omega only hm in
+    let h2 : (m * 0x0101010101010101) / 256 / 256 % 256 ≡ m = omega only hm in
+    let h3 : (m * 0x0101010101010101) / 256 / 256 / 256 % 256 ≡ m = omega only hm in
+    let h4 : (m * 0x0101010101010101) / 256 / 256 / 256 / 256 % 256 ≡ m = omega only hm in
+    let h5 : (m * 0x0101010101010101) / 256 / 256 / 256 / 256 / 256 % 256 ≡ m = omega only hm in
+    let h6 : (m * 0x0101010101010101) / 256 / 256 / 256 / 256 / 256 / 256 % 256 ≡ m = omega only hm in
+    let h7 : (m * 0x0101010101010101) / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ≡ m = omega only hm in
+    grind_qf only (h0, h1, h2, h3, h4, h5, h6, h7)
+
+pub write_le_fill_1 : (b dst a : ℕ) (bytes : ℕ → ℕ)
+    → write_le 1 ((b % 256) * 0x0101010101010101) dst bytes a
+      ≡ cond (in_range dst 1 a) (b % 256) (bytes a)
+write_le_fill_1 b dst a bytes =
+    let m = b % 256 in
+    let hm : m < 256 = omega in
+    let h0 : (m * 0x0101010101010101) % 256 ≡ m = omega only hm in
+    grind_qf only h0
+
+-- ---- PC relative branch arithmetic
+
+pub pc_rel_target : (pc0 idx target : ℕ) → idx < 2 ^ 18 → target < 2 ^ 18
+    → trunc 64 (trunc 64 (pc0 + 4 * idx) + trunc 64 (from_signed 64 (difference target idx) * 4))
+      ≡ trunc 64 (pc0 + 4 * target)
+pc_rel_target pc0 idx target hidx ht =
+    let hcmp : (idx ≤ target) ⊎ (target < idx) = omega in
+    elim hcmp [
+      | inl hle ↦
+          let hd : difference target idx ≡ pos (target - idx) = grind_qf only hle in
+          let hf : from_signed 64 (difference target idx) ≡ target - idx =
+            ap (from_signed 64) hd ∙ omega only (hle, ht) in
+          ap (λ d. trunc 64 (trunc 64 (pc0 + 4 * idx) + trunc 64 (d * 4))) hf ∙ omega only (hle, hidx, ht)
+      | inr hlt ↦
+          let hd : difference target idx ≡ negsuc (idx - target - 1) = grind_qf only hlt in
+          let hf : from_signed 64 (difference target idx) ≡ 2 ^ 64 - (idx - target) =
+            ap (from_signed 64) hd ∙ omega only (hlt, hidx) in
+          ap (λ d. trunc 64 (trunc 64 (pc0 + 4 * idx) + trunc 64 (d * 4))) hf ∙ omega only (hlt, hidx, ht)
+    ]
+
+pub pc_step_next : (pc0 idx : ℕ)
+    → trunc 64 (trunc 64 (pc0 + 4 * idx) + 4) ≡ trunc 64 (pc0 + 4 * (idx + 1))
+pc_step_next pc0 idx = omega
+
+-- ---- Additional single-instruction execution lemmas
+
+-- `add_imm` / `sub_imm` on GPRs (`rd, rn < 31`): returns `after.registers.x rd ≡ ...` directly.
+pub exec_add_sub_imm_gpr : (w sub rd rn imm12 : ℕ) → sub < 2 → rd < 31 → rn < 31 → imm12 < 4096
+    → decode w ≡ some (add_sub_imm 1 sub 0 0 imm12 rn rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          let expected = cond (eqb sub 1)
+              (trunc 64 (trunc 64 (before.registers.x rn) + (2 ^ 64 - imm12)))
+              (trunc 64 (trunc 64 (before.registers.x rn) + imm12)) in
+          (after.registers.x rd ≡ expected)
+          × Frame (λ i. eqb i rd) false false false before after)
+exec_add_sub_imm_gpr w sub rd rn imm12 hsub hrd hrn himm dec =
+    exec_one w (add_sub_imm 1 sub 0 0 imm12 rn rd) dec refl λ rights cpu _.
+      let a = trunc 64 (cpu.registers.x rn) in
+      let expected = cond (eqb sub 1) (trunc 64 (a + (2 ^ 64 - imm12))) (trunc 64 (a + imm12)) in
+      let r1 = record cpu.registers {
+        pc = trunc 64 (cpu.registers.pc + 4);
+        x = λ i. cond (eqb i rd) expected (cpu.registers.x i);
+      } in
+      let next = record cpu { registers = r1 } in
+      let hne_d : eqb rd 31 ≡ false = grind_qf only hrd in
+      let hne_n : eqb rn 31 ≡ false = grind_qf only hrn in
+      let ha_lt : a < 2 ^ 64 = omega in
+      let hi_lt : imm12 < 2 ^ 64 = omega only himm in
+      let hbn : bit_not 64 imm12 ≡ 2 ^ 64 - 1 - imm12 = omega only hi_lt in
+      let hres :
+          (cond (eqb sub 1)
+            (sub_with_borrow 64 a imm12 true)
+            (RattleArm64.Words.add_with_carry 64 a imm12 false)).0 ≡ expected =
+        let hs : (sub ≡ 0) ⊎ (sub ≡ 1) = omega only hsub in
+        elim hs [
+          | inl e0 ↦ grind_qf only (e0, ha_lt, hi_lt)
+          | inr e1 ↦ grind_qf only (e1, ha_lt, hi_lt, hbn)
+        ] in
+      let hexec : exec_instr rights (add_sub_imm 1 sub 0 0 imm12 rn rd) cpu ≡ some next =
+        grind_qf only (hne_d, hne_n, hres) in
+      (next, hexec, refl,
+        (grind_qf, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_v = refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+-- `mul(rd, rn, rm)` (`madd rd, rn, rm, xzr`): 64-bit `X[rd] = trunc 64 (X[rn] * X[rm])`.
+pub exec_mul : (w rd rn rm : ℕ) → rd < 31 → rn < 31 → rm < 31
+    → decode w ≡ some (mul_add_sub true false rm 31 rn rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x rd ≡ trunc 64 (before.registers.x rn * before.registers.x rm))
+          × Frame (λ i. eqb i rd) false false false before after)
+exec_mul w rd rn rm hrd hrn hrm dec =
+    exec_one w (mul_add_sub true false rm 31 rn rd) dec refl λ rights cpu _.
+      let expected = trunc 64 (cpu.registers.x rn * cpu.registers.x rm) in
+      let r1 = record cpu.registers {
+        pc = trunc 64 (cpu.registers.pc + 4);
+        x = λ i. cond (eqb i rd) expected (cpu.registers.x i);
+      } in
+      let next = record cpu { registers = r1 } in
+      let hne_d : eqb rd 31 ≡ false = grind_qf only hrd in
+      let hne_n : eqb rn 31 ≡ false = grind_qf only hrn in
+      let hne_m : eqb rm 31 ≡ false = grind_qf only hrm in
+      let b = cpu.registers.x rn in
+      let c = cpu.registers.x rm in
+      let hres : trunc 64 (0 + trunc 64 b * trunc 64 c) ≡ expected =
+        let qb = b / 2 ^ 64 in let rb = b % 2 ^ 64 in
+        let qc = c / 2 ^ 64 in let rc = c % 2 ^ 64 in
+        let hb : b ≡ rb + 2 ^ 64 * qb = grind only (native.Nat.div-add-mod b (2 ^ 64)) in
+        let hc : c ≡ rc + 2 ^ 64 * qc = grind only (native.Nat.div-add-mod c (2 ^ 64)) in
+        let hbc : b * c ≡ rb * rc + 2 ^ 64 * (rb * qc + qb * rc + 2 ^ 64 * qb * qc) = grind only (hb, hc) in
+        ap (λ x. x % 2 ^ 64) omega
+        ∙ sym (ap (λ t. t % 2 ^ 64) hbc ∙ native.Nat.add-mul-mod_self_left (rb * rc) (2 ^ 64) (rb * qc + qb * rc + 2 ^ 64 * qb * qc)) in
+      let hexec : exec_instr rights (mul_add_sub true false rm 31 rn rd) cpu ≡ some next =
+        grind_qf only (hne_d, hne_n, hne_m, hres) in
+      (next, hexec, refl,
+        (grind_qf, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_v = refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+-- `sub_reg(rd, rn, rm)`: 64-bit `X[rd] = trunc 64 (X[rn] + 2^64 - trunc 64 X[rm])`.
+pub exec_sub_reg : (w rd rn rm : ℕ) → rd < 31 → rn < 31 → rm < 31
+    → decode w ≡ some (add_sub_shift true true false lsl rm 0 rn rd)
+    → Execs [ w ] (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x rd ≡ trunc 64 (trunc 64 (before.registers.x rn) + (2 ^ 64 - trunc 64 (before.registers.x rm))))
+          × Frame (λ i. eqb i rd) false false false before after)
+exec_sub_reg w rd rn rm hrd hrn hrm dec =
+    exec_one w (add_sub_shift true true false lsl rm 0 rn rd) dec refl λ rights cpu _.
+      let a = trunc 64 (cpu.registers.x rn) in
+      let b = trunc 64 (cpu.registers.x rm) in
+      let res = trunc 64 (a + (2 ^ 64 - b)) in
+      let r1 = record cpu.registers {
+        pc = trunc 64 (cpu.registers.pc + 4);
+        x = λ i. cond (eqb i rd) res (cpu.registers.x i);
+      } in
+      let next = record cpu { registers = r1 } in
+      let hne_d : eqb rd 31 ≡ false = grind_qf only hrd in
+      let hne_n : eqb rn 31 ≡ false = grind_qf only hrn in
+      let hne_m : eqb rm 31 ≡ false = grind_qf only hrm in
+      let hres : (sub_with_borrow 64 a b true).0 ≡ res =
+        let hbn : bit_not 64 b ≡ 2 ^ 64 - 1 - b = omega in
+        let ha_lt : a < 2 ^ 64 = omega in
+        let hb_lt : b < 2 ^ 64 = omega in
+        grind_qf only (hbn, ha_lt, hb_lt) in
+      let hsh : trunc 64 (b * 2 ^ (0 % 64)) ≡ b = omega in
+      let hexec : exec_instr rights (add_sub_shift true true false lsl rm 0 rn rd) cpu ≡ some next =
+        grind_qf only (hne_d, hne_n, hne_m, hres, hsh) in
+      (next, hexec, refl,
+        (grind_qf, record {
+          other_x = λ i hi. grind_qf only hi;
+          other_sp = λ _. refl;
+          other_nzcv = λ _. refl;
+          other_mem = λ _. refl;
+          other_v = refl;
+          other_fpcr = refl;
+          other_fpsr = refl;
+          other_tpidrro = refl;
+          other_excl = refl;
+        }))
+
+-- `cmp_imm(rn, imm12)`: sets flags from `trunc 64 X[rn] - imm12`.
+pub exec_cmp_imm_step : {image : Image} {rights : Rights} {Goal : Cpu Registers → Type 0}
+    {cpu : Cpu Registers} {pc0 : ℕ} {words : List ℕ}
+    (idx w rn imm12 : ℕ)
+    → rn < 31 → imm12 < 4096
+    → Loaded image pc0 words
+    → word_at words idx ≡ some w
+    → cpu.registers.pc ≡ trunc 64 (pc0 + 4 * idx)
+    → decode w ≡ some (add_sub_imm 1 1 1 0 imm12 rn 31)
+    → ((next : Cpu Registers)
+        → next.registers.pc ≡ trunc 64 (pc0 + 4 * (idx + 1))
+        → next.registers.nzcv.c ≡ leb imm12 (trunc 64 (cpu.registers.x rn))
+        → next.registers.nzcv.z ≡ eqb (trunc 64 (cpu.registers.x rn)) imm12
+        → Frame (λ _. false) false true false cpu next
+        → Reaches image rights Goal next)
+    → Reaches image rights Goal cpu
+exec_cmp_imm_step {image} {rights} {Goal} {cpu} {pc0} {words} idx w rn imm12 hrn himm code at hpc dec cont =
+    let a = trunc 64 (cpu.registers.x rn) in
+    let (_, flags) = sub_with_borrow 64 a imm12 true in
+    let r1 = record cpu.registers {
+      pc = trunc 64 (cpu.registers.pc + 4);
+      nzcv = flags;
+    } in
+    let next = record cpu { registers = r1 } in
+    let hne_n : eqb rn 31 ≡ false = grind_qf only hrn in
+    let hexec : exec_instr rights (add_sub_imm 1 1 1 0 imm12 rn 31) cpu ≡ some next =
+      grind_qf only hne_n in
+    let ha_lt : a < 2 ^ 64 = omega in
+    let himm_lt : imm12 < 2 ^ 64 = omega only himm in
+    let hbn : bit_not 64 imm12 ≡ 2 ^ 64 - 1 - imm12 = omega only himm_lt in
+    let hc : flags.c ≡ leb imm12 a = grind_qf only (hbn, ha_lt, himm_lt) in
+    let hz : flags.z ≡ eqb a imm12 = grind_qf only (hbn, ha_lt, himm_lt) in
+    let hnext_pc : next.registers.pc ≡ trunc 64 (pc0 + 4 * (idx + 1)) =
+      ap (λ p. trunc 64 (p + 4)) hpc ∙ pc_step_next pc0 idx in
+    let hfr : Frame (λ _. false) false true false cpu next = record {
+      other_x = λ _ _. refl;
+      other_sp = λ _. refl;
+      other_nzcv = λ h. absurd (grind_qf only h);
+      other_mem = λ _. refl;
+      other_v = refl;
+      other_fpcr = refl;
+      other_fpsr = refl;
+      other_tpidrro = refl;
+      other_excl = refl;
+    } in
+    step_instr w (add_sub_imm 1 1 1 0 imm12 rn 31) next
+      (fetch_at code idx w at hpc) dec refl hexec (cont next hnext_pc hc hz hfr)
+
+-- `cmp_reg(rn, rm)`: sets flags from `trunc 64 X[rn] - trunc 64 X[rm]`.
+pub exec_cmp_reg_step : {image : Image} {rights : Rights} {Goal : Cpu Registers → Type 0}
+    {cpu : Cpu Registers} {pc0 : ℕ} {words : List ℕ}
+    (idx w rn rm : ℕ)
+    → rn < 31 → rm < 31
+    → Loaded image pc0 words
+    → word_at words idx ≡ some w
+    → cpu.registers.pc ≡ trunc 64 (pc0 + 4 * idx)
+    → decode w ≡ some (add_sub_shift true true true lsl rm 0 rn 31)
+    → ((next : Cpu Registers)
+        → next.registers.pc ≡ trunc 64 (pc0 + 4 * (idx + 1))
+        → next.registers.nzcv.c ≡ leb (trunc 64 (cpu.registers.x rm)) (trunc 64 (cpu.registers.x rn))
+        → next.registers.nzcv.z ≡ eqb (trunc 64 (cpu.registers.x rn)) (trunc 64 (cpu.registers.x rm))
+        → Frame (λ _. false) false true false cpu next
+        → Reaches image rights Goal next)
+    → Reaches image rights Goal cpu
+exec_cmp_reg_step {image} {rights} {Goal} {cpu} {pc0} {words} idx w rn rm hrn hrm code at hpc dec cont =
+    let a = trunc 64 (cpu.registers.x rn) in
+    let b = trunc 64 (cpu.registers.x rm) in
+    let (_, flags) = sub_with_borrow 64 a b true in
+    let r1 = record cpu.registers {
+      pc = trunc 64 (cpu.registers.pc + 4);
+      nzcv = flags;
+    } in
+    let next = record cpu { registers = r1 } in
+    let hne_n : eqb rn 31 ≡ false = grind_qf only hrn in
+    let hne_m : eqb rm 31 ≡ false = grind_qf only hrm in
+    let hsh : trunc 64 (b * 2 ^ (0 % 64)) ≡ b = omega in
+    let hexec : exec_instr rights (add_sub_shift true true true lsl rm 0 rn 31) cpu ≡ some next =
+      grind_qf only (hne_n, hne_m, hsh) in
+    let ha_lt : a < 2 ^ 64 = omega in
+    let hb_lt : b < 2 ^ 64 = omega in
+    let hbn : bit_not 64 b ≡ 2 ^ 64 - 1 - b = omega only hb_lt in
+    let hc : flags.c ≡ leb b a = grind_qf only (hbn, ha_lt, hb_lt) in
+    let hz : flags.z ≡ eqb a b = grind_qf only (hbn, ha_lt, hb_lt) in
+    let hnext_pc : next.registers.pc ≡ trunc 64 (pc0 + 4 * (idx + 1)) =
+      ap (λ p. trunc 64 (p + 4)) hpc ∙ pc_step_next pc0 idx in
+    let hfr : Frame (λ _. false) false true false cpu next = record {
+      other_x = λ _ _. refl;
+      other_sp = λ _. refl;
+      other_nzcv = λ h. absurd (grind_qf only h);
+      other_mem = λ _. refl;
+      other_v = refl;
+      other_fpcr = refl;
+      other_fpsr = refl;
+      other_tpidrro = refl;
+      other_excl = refl;
+    } in
+    step_instr w (add_sub_shift true true true lsl rm 0 rn 31) next
+      (fetch_at code idx w at hpc) dec refl hexec (cont next hnext_pc hc hz hfr)
+
+-- `cset(rd, c)`: sets `X[rd] = cond (cond_holds c flags) 1 0` (encoded as `csinc rd, xzr, xzr, invert(c)`).
+pub exec_cset_step : {image : Image} {rights : Rights} {Goal : Cpu Registers → Type 0}
+    {cpu : Cpu Registers} {pc0 : ℕ} {words : List ℕ}
+    (idx w rd : ℕ) (inv_c : Condition)
+    → rd < 31
+    → Loaded image pc0 words
+    → word_at words idx ≡ some w
+    → cpu.registers.pc ≡ trunc 64 (pc0 + 4 * idx)
+    → decode w ≡ some (cond_select true csinc 31 inv_c 31 rd)
+    → ((next : Cpu Registers)
+        → next.registers.pc ≡ trunc 64 (pc0 + 4 * (idx + 1))
+        → next.registers.x rd ≡ cond (cond_holds inv_c cpu.registers.nzcv) 0 1
+        → Frame (λ i. eqb i rd) false false false cpu next
+        → Reaches image rights Goal next)
+    → Reaches image rights Goal cpu
+exec_cset_step {image} {rights} {Goal} {cpu} {pc0} {words} idx w rd inv_c hrd code at hpc dec cont =
+    let val = cond (cond_holds inv_c cpu.registers.nzcv) 0 1 in
+    let r1 = record cpu.registers {
+      pc = trunc 64 (cpu.registers.pc + 4);
+      x = λ i. cond (eqb i rd) val (cpu.registers.x i);
+    } in
+    let next = record cpu { registers = r1 } in
+    let hne : eqb rd 31 ≡ false = grind_qf only hrd in
+    let hexec : exec_instr rights (cond_select true csinc 31 inv_c 31 rd) cpu ≡ some next =
+      grind_qf only hne in
+    let hnext_pc : next.registers.pc ≡ trunc 64 (pc0 + 4 * (idx + 1)) =
+      ap (λ p. trunc 64 (p + 4)) hpc ∙ pc_step_next pc0 idx in
+    let hfr : Frame (λ i. eqb i rd) false false false cpu next = record {
+      other_x = λ i hi. grind_qf only hi;
+      other_sp = λ _. refl;
+      other_nzcv = λ _. refl;
+      other_mem = λ _. refl;
+      other_v = refl;
+      other_fpcr = refl;
+      other_fpsr = refl;
+      other_tpidrro = refl;
+      other_excl = refl;
+    } in
+    step_instr w (cond_select true csinc 31 inv_c 31 rd) next
+      (fetch_at code idx w at hpc) dec refl hexec (cont next hnext_pc grind_qf hfr)
+
+-- `b_rel`: unconditional PC-relative branch from `idx` to `target`.
+pub exec_b_step : {image : Image} {rights : Rights} {Goal : Cpu Registers → Type 0}
+    {cpu : Cpu Registers} {pc0 : ℕ} {words : List ℕ}
+    (idx target w : ℕ)
+    → Loaded image pc0 words
+    → word_at words idx ≡ some w
+    → cpu.registers.pc ≡ trunc 64 (pc0 + 4 * idx)
+    → decode w ≡ some (branch_imm false (from_signed 64 (difference target idx)))
+    → idx < 2 ^ 18 → target < 2 ^ 18
+    → ((next : Cpu Registers)
+        → next.registers.pc ≡ trunc 64 (pc0 + 4 * target)
+        → Frame (λ _. false) false false false cpu next
+        → Reaches image rights Goal next)
+    → Reaches image rights Goal cpu
+exec_b_step {image} {rights} {Goal} {cpu} {pc0} {words} idx target w code at hpc dec hidx ht cont =
+    let simm = from_signed 64 (difference target idx) in
+    let next = record cpu {
+      registers = record cpu.registers {
+        pc = trunc 64 (cpu.registers.pc + trunc 64 (simm * 4));
+      };
+    } in
+    let hpc_t : next.registers.pc ≡ trunc 64 (pc0 + 4 * target) =
+      ap (λ p. trunc 64 (p + trunc 64 (simm * 4))) hpc ∙ pc_rel_target pc0 idx target hidx ht in
+    let hfr : Frame (λ _. false) false false false cpu next = record {
+      other_x = λ _ _. refl;
+      other_sp = λ _. refl;
+      other_nzcv = λ _. refl;
+      other_mem = λ _. refl;
+      other_v = refl;
+      other_fpcr = refl;
+      other_fpsr = refl;
+      other_tpidrro = refl;
+      other_excl = refl;
+    } in
+    step_instr w (branch_imm false simm) next
+      (fetch_at code idx w at hpc) dec refl refl (cont next hpc_t hfr)
+
+-- `b_cond`: conditional PC-relative branch from `idx` to `target` (or `idx + 1`).
+pub exec_bcond_step : {image : Image} {rights : Rights} {Goal : Cpu Registers → Type 0}
+    {cpu : Cpu Registers} {pc0 : ℕ} {words : List ℕ}
+    (idx target w : ℕ) (c : Condition)
+    → Loaded image pc0 words
+    → word_at words idx ≡ some w
+    → cpu.registers.pc ≡ trunc 64 (pc0 + 4 * idx)
+    → decode w ≡ some (branch_cond (from_signed 64 (difference target idx)) c)
+    → idx < 2 ^ 18 → target < 2 ^ 18
+    → ((next : Cpu Registers)
+        → next.registers.pc ≡ cond (cond_holds c cpu.registers.nzcv) (trunc 64 (pc0 + 4 * target)) (trunc 64 (pc0 + 4 * (idx + 1)))
+        → Frame (λ _. false) false false false cpu next
+        → Reaches image rights Goal next)
+    → Reaches image rights Goal cpu
+exec_bcond_step {image} {rights} {Goal} {cpu} {pc0} {words} idx target w c code at hpc dec hidx ht cont =
+    let simm = from_signed 64 (difference target idx) in
+    let taken = cond_holds c cpu.registers.nzcv in
+    let t_pc = trunc 64 (cpu.registers.pc + trunc 64 (simm * 4)) in
+    let f_pc = trunc 64 (cpu.registers.pc + 4) in
+    let next = record cpu {
+      registers = record cpu.registers {
+        pc = cond taken t_pc f_pc;
+      };
+    } in
+    let ht_eq : t_pc ≡ trunc 64 (pc0 + 4 * target) =
+      ap (λ p. trunc 64 (p + trunc 64 (simm * 4))) hpc ∙ pc_rel_target pc0 idx target hidx ht in
+    let hf_eq : f_pc ≡ trunc 64 (pc0 + 4 * (idx + 1)) =
+      ap (λ p. trunc 64 (p + 4)) hpc ∙ pc_step_next pc0 idx in
+    let hnext_pc : next.registers.pc ≡ cond taken (trunc 64 (pc0 + 4 * target)) (trunc 64 (pc0 + 4 * (idx + 1))) =
+      grind_qf only (ht_eq, hf_eq) in
+    let hfr : Frame (λ _. false) false false false cpu next = record {
+      other_x = λ _ _. refl;
+      other_sp = λ _. refl;
+      other_nzcv = λ _. refl;
+      other_mem = λ _. refl;
+      other_v = refl;
+      other_fpcr = refl;
+      other_fpsr = refl;
+      other_tpidrro = refl;
+      other_excl = refl;
+    } in
+    step_instr w (branch_cond simm c) next
+      (fetch_at code idx w at hpc) dec refl refl (cont next hnext_pc hfr)
+
+-- `cbz`: 64-bit compare-and-branch-if-zero from `idx` to `target` (or `idx + 1`).
+pub exec_cbz_step : {image : Image} {rights : Rights} {Goal : Cpu Registers → Type 0}
+    {cpu : Cpu Registers} {pc0 : ℕ} {words : List ℕ}
+    (idx target w rt : ℕ)
+    → rt < 31
+    → Loaded image pc0 words
+    → word_at words idx ≡ some w
+    → cpu.registers.pc ≡ trunc 64 (pc0 + 4 * idx)
+    → decode w ≡ some (compare_branch true false (from_signed 64 (difference target idx)) rt)
+    → idx < 2 ^ 18 → target < 2 ^ 18
+    → ((next : Cpu Registers)
+        → next.registers.pc ≡ cond (eqb (trunc 64 (cpu.registers.x rt)) 0) (trunc 64 (pc0 + 4 * target)) (trunc 64 (pc0 + 4 * (idx + 1)))
+        → Frame (λ _. false) false false false cpu next
+        → Reaches image rights Goal next)
+    → Reaches image rights Goal cpu
+exec_cbz_step {image} {rights} {Goal} {cpu} {pc0} {words} idx target w rt hrt code at hpc dec hidx ht cont =
+    let simm = from_signed 64 (difference target idx) in
+    let taken = eqb (trunc 64 (cpu.registers.x rt)) 0 in
+    let t_pc = trunc 64 (cpu.registers.pc + trunc 64 (simm * 4)) in
+    let f_pc = trunc 64 (cpu.registers.pc + 4) in
+    let next = record cpu {
+      registers = record cpu.registers {
+        pc = cond taken t_pc f_pc;
+      };
+    } in
+    let hne : eqb rt 31 ≡ false = grind_qf only hrt in
+    let hexec : exec_instr rights (compare_branch true false simm rt) cpu ≡ some next =
+      grind_qf only hne in
+    let ht_eq : t_pc ≡ trunc 64 (pc0 + 4 * target) =
+      ap (λ p. trunc 64 (p + trunc 64 (simm * 4))) hpc ∙ pc_rel_target pc0 idx target hidx ht in
+    let hf_eq : f_pc ≡ trunc 64 (pc0 + 4 * (idx + 1)) =
+      ap (λ p. trunc 64 (p + 4)) hpc ∙ pc_step_next pc0 idx in
+    let hnext_pc : next.registers.pc ≡ cond taken (trunc 64 (pc0 + 4 * target)) (trunc 64 (pc0 + 4 * (idx + 1))) =
+      grind_qf only (ht_eq, hf_eq) in
+    let hfr : Frame (λ _. false) false false false cpu next = record {
+      other_x = λ _ _. refl;
+      other_sp = λ _. refl;
+      other_nzcv = λ _. refl;
+      other_mem = λ _. refl;
+      other_v = refl;
+      other_fpcr = refl;
+      other_fpsr = refl;
+      other_tpidrro = refl;
+      other_excl = refl;
+    } in
+    step_instr w (compare_branch true false simm rt) next
+      (fetch_at code idx w at hpc) dec refl hexec (cont next hnext_pc hfr)
+
+-- Step helper lifting an `Execs [ w ]` lemma to any index `idx` inside `Loaded image pc0 words`.
+pub exec_single_at : {image : Image} {rights : Rights} {Goal : Cpu Registers → Type 0}
+    {cpu : Cpu Registers} {pc0 : ℕ} {words : List ℕ}
+    {Pre : Rights → Cpu Registers → Type 0} {Post : Cpu Registers → Cpu Registers → Type 0}
+    (idx w : ℕ)
+    → Loaded image pc0 words
+    → word_at words idx ≡ some w
+    → cpu.registers.pc ≡ trunc 64 (pc0 + 4 * idx)
+    → Execs [ w ] Pre Post
+    → Pre rights cpu
+    → ((next : Cpu Registers)
+        → next.registers.pc ≡ trunc 64 (pc0 + 4 * (idx + 1))
+        → Post cpu next
+        → Reaches image rights Goal next)
+    → Reaches image rights Goal cpu
+exec_single_at {image} {rights} {Goal} {cpu} {pc0} {words} idx w code at hpc run pre cont =
+    let hpc_lt : cpu.registers.pc < 2 ^ 64 = subst (λ p. p < 2 ^ 64) (sym hpc) omega in
+    let load1 : Loaded image cpu.registers.pc [ w ] = record {
+      fetched = λ i word hw. elim i as (λ k. word_at [ w ] k ≡ some word → fetch_word image (trunc 64 (cpu.registers.pc + 4 * k)) ≡ some word) [
+        | zero ↦ λ h.
+            let weq : w ≡ word = some_inj.0 h in
+            let peq : trunc 64 (cpu.registers.pc + 4 * 0) ≡ trunc 64 (pc0 + 4 * idx) =
+              ap (λ p. trunc 64 (p + 4 * 0)) hpc ∙ omega in
+            subst (λ x. fetch_word image (trunc 64 (cpu.registers.pc + 4 * 0)) ≡ some x) weq
+              (fetch_at code idx w at peq)
+        | suc k ↦ λ h. absurd (grind_qf only h)
+      ] hw;
+    } in
+    and_then (run image rights cpu hpc_lt load1 pre) λ next (hp, hpost).
+      let hnext_pc : next.registers.pc ≡ trunc 64 (pc0 + 4 * (idx + 1)) =
+        hp ∙ ap (λ p. trunc 64 (p + 4 * 1)) hpc ∙ omega in
+      cont next hnext_pc hpost

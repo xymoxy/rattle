@@ -326,11 +326,15 @@ def build_encoders_source(out_rt: Path) -> None:
 
 
 def build_buf_source(out_rt: Path) -> None:
-    """Build the `.rt` file for proving `buf.rt` core emitters & labels verbatim."""
+    """Build the `.rt` file for proving all 31 `buf.rt` methods verbatim."""
     text = (ARM64_SRC / "buf.rt").read_text(encoding="utf-8")
 
-    # Verbatim supporting structs/enums from buf.rt
+    # Verbatim supporting structs/enums/constants from buf.rt
     item_key = extract_block(text, r"(?m)^#\[derive\(Clone, Copy, Debug, PartialEq, Eq, Hash\)\]\npub struct ItemKey\b").replace("Debug, ", "").replace(", Hash", "")
+    const_lines = [
+        line for line in text.splitlines()
+        if re.match(r"^pub const (KIND_|RT_|MARKER_)[A-Z0-9_]+: u(8|64) =", line)
+    ]
     fixup_kind = extract_block(text, r"(?m)^#\[derive\(Clone, Copy\)\]\npub enum FixupKind\b")
     fixup = extract_block(text, r"(?m)^#\[derive\(Clone, Copy\)\]\npub struct Fixup\b")
     branch_kind = extract_block(text, r"(?m)^#\[derive\(Clone, Copy\)\]\nenum BranchKind\b")
@@ -340,11 +344,11 @@ def build_buf_source(out_rt: Path) -> None:
     impl_raw = extract_block(text, r"(?m)^impl CodeBuf\b")
 
     methods: list[tuple[str, str]] = [
-        ("new", "        ensures { result.words ≡ [] × result.labels ≡ [] × result.patches ≡ [] × result.frame ≡ 0 × result.after_label ≡ 0 }"),
-        ("emit", "        ensures { self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches }"),
+        ("new", "        ensures { result.words ≡ [] × result.labels ≡ [] × result.patches ≡ [] × result.fixups ≡ [] × result.frame ≡ 0 × result.after_label ≡ 0 × result.short_branches ≡ false }"),
+        ("emit", "        ensures { self.new.words ≡ self.old.words ++ [ insn ] × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.labels ≡ self.old.labels × self.new.patches ≡ self.old.patches × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches }"),
         ("byte_len", "        requires { length self.now.words < 2 ^ 62 }\n        ensures { result ≡ length self.now.words * 4 }"),
-        ("new_label", "        ensures { result ≡ length self.old.labels × self.new.labels ≡ self.old.labels ++ [ none ] × self.new.words ≡ self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label }"),
-        ("bind", "        ensures { self.new.words ≡ self.old.words × self.new.after_label ≡ length self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × specs.LabelBound self.old.labels label (length self.old.words) self.new.labels }"),
+        ("new_label", "        ensures { result ≡ length self.old.labels × self.new.labels ≡ self.old.labels ++ [ none ] × self.new.words ≡ self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.after_label ≡ self.old.after_label × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches }"),
+        ("bind", "        ensures { self.new.words ≡ self.old.words × self.new.after_label ≡ length self.old.words × self.new.patches ≡ self.old.patches × self.new.frame ≡ self.old.frame × self.new.fixups ≡ self.old.fixups × self.new.short_branches ≡ self.old.short_branches × specs.LabelBound self.old.labels label (length self.old.words) self.new.labels }"),
         ("b", "        ensures { specs.EmittedBranch self.old self.new label types.BranchKind.B }"),
         ("b_cond", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Cond cond) }"),
         ("cbz", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Cbz rt) }"),
@@ -353,6 +357,12 @@ def build_buf_source(out_rt: Path) -> None:
         ("adr_label", "        ensures { specs.EmittedBranch self.old self.new label (types.BranchKind.Adr rd) }"),
         ("resolve_labels", "        requires { specs.PatchesValid self.old }\n        ensures { specs.LabelsResolved self.old self.new }"),
         ("load_imm", "        requires { rd < 31 }\n        ensures { specs.EmitsLoadImm self.old self.new rd val }"),
+        ("load_item_offset", "        requires { rd < 31 }\n        ensures { specs.EmitsLoadItemOffset self.old self.new rd target addend }"),
+        ("load_item_addr", "        requires { rd < 31 }\n        ensures { specs.EmitsLoadItemAddr self.old self.new rd target addend }"),
+        ("branch_to", "        ensures { specs.EmitsBranchTo self.old self.new target link }"),
+        ("jump_item", "        ensures { specs.EmitsBranchTo self.old self.new target false }"),
+        ("call_item", "        ensures { specs.EmitsBranchTo self.old self.new target true }"),
+        ("call_import", "        ensures { specs.EmitsCallImport self.old self.new slot }"),
         ("add_const", "        requires { rd < 32 × rn < 32 × (rn ≡ 15 → n < 16777216) }\n        ensures { specs.EmitsAddConst self.old self.new rd rn n }"),
         ("sub_const", "        requires { rd < 32 × rn < 32 × (rn ≡ 15 → n < 16777216) }\n        ensures { specs.EmitsSubConst self.old self.new rd rn n }"),
         ("add_index", "        requires { base < 31 × index < 31 × (base ≡ 12 → ⊥) × (index ≡ 12 → ⊥) }\n        ensures { specs.EmitsAddIndex self.old self.new base index stride }"),
@@ -360,6 +370,11 @@ def build_buf_source(out_rt: Path) -> None:
         ("forwarded", "        requires { rt < 31 }\n        ensures { specs.ForwardedOk self.old self.new store w rt result }"),
         ("load_at", "        requires { rt < 31 × base < 32 × (base ≡ 15 → ⊥) }\n        ensures { specs.EmitsLoadAt self.old self.new w rt base off }"),
         ("store_at", "        requires { rt < 32 × (rt ≡ 15 → ⊥) × base < 32 × (base ≡ 15 → ⊥) }\n        ensures { specs.EmitsStoreAt self.old self.new w rt base off }"),
+        ("copy_fixed", "        requires { specs.PatchesInBounds self.old × dst < 32 × src < 32 × (dst ≡ 9 → ⊥) × (src ≡ 9 → ⊥) × (dst ≡ 15 → ⊥) × (src ≡ 15 → ⊥) × (src ≡ 10 → dst ≡ 13 → ⊥) × ((self.old.after_label ≡ length self.old.words) ⊎ (self.old.frame ≡ 0) ⊎ (src ≡ 29 → ⊥)) }\n        ensures { specs.EmitsCopyFixed self.old self.new dst dst_off src src_off size }"),
+        ("emit_memcpy_up", "        requires { specs.PatchesInBounds self.old × dst < 31 × src < 31 × count < 31 × (dst ≡ src → ⊥) × (dst ≡ count → ⊥) × (src ≡ count → ⊥) × (dst ≡ 9 → ⊥) × (src ≡ 9 → ⊥) × (count ≡ 9 → ⊥) }\n        ensures { specs.EmitsMemcpyUp self.old self.new dst src count }"),
+        ("emit_memmove", "        requires { specs.PatchesInBounds self.old × dst < 31 × src < 31 × count < 31 × (dst ≡ src → ⊥) × (dst ≡ count → ⊥) × (src ≡ count → ⊥) × (dst ≡ 9 → ⊥) × (src ≡ 9 → ⊥) × (count ≡ 9 → ⊥) × (dst ≡ 14 → ⊥) × (src ≡ 14 → ⊥) × (count ≡ 14 → ⊥) }\n        ensures { specs.EmitsMemmove self.old self.new dst src count }"),
+        ("emit_memset", "        requires { specs.PatchesInBounds self.old × dst < 31 × val < 31 × count < 31 × (dst ≡ count → ⊥) × (dst ≡ 9 → ⊥) × (count ≡ 9 → ⊥) × (dst ≡ 14 → ⊥) × (count ≡ 14 → ⊥) × (val ≡ 14 → ⊥) }\n        ensures { specs.EmitsMemset self.old self.new dst val count }"),
+        ("emit_memcmp", "        requires { specs.PatchesInBounds self.old × a < 31 × b < 31 × count < 31 × (a ≡ b → ⊥) × (a ≡ count → ⊥) × (b ≡ count → ⊥) × (a ≡ 9 → ⊥) × (b ≡ 9 → ⊥) × (count ≡ 9 → ⊥) × (a ≡ 14 → ⊥) × (b ≡ 14 → ⊥) × (count ≡ 14 → ⊥) }\n        ensures { specs.EmitsMemcmp self.old self.new a b count }"),
     ]
 
     method_blocks = []
@@ -374,8 +389,11 @@ def build_buf_source(out_rt: Path) -> None:
         "use alloc::vec::Vec;",
         "use arm64_encoders::*;",
         "ghost { from native.List use length };",
+        "ghost { from std.Bool use false, true };",
+        "ghost { from std.Logic use ◌⊎◌ };",
         "ghost { from std.Option use none };",
         item_key,
+        "\n".join(const_lines),
         fixup_kind,
         fixup,
         branch_kind,

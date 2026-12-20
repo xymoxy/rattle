@@ -286,6 +286,7 @@ pub exec_add_sub_imm : (w sub shift rd rn imm12 : ℕ) → sub < 2 → shift < 2
               (trunc 64 (read_sp before.registers rn + (2 ^ 64 - delta)))
               (trunc 64 (read_sp before.registers rn + delta)) in
           (read_sp after.registers rd ≡ expected)
+          × (rd < 31 → after.registers.x rd ≡ expected)
           × Frame (λ i. eqb i rd) (eqb rd 31) false false before after)
 exec_add_sub_imm w sub shift rd rn imm12 hsub hsh hrd hrn himm dec =
     exec_one w (add_sub_imm 1 sub 0 shift imm12 rn rd) dec refl λ rights cpu _.
@@ -330,8 +331,17 @@ exec_add_sub_imm w sub shift rd rn imm12 hsub hsh hrd hrn himm dec =
             | inr e1 ↦ subst (λ s. cond (eqb s 1) (trunc 64 (read_sp cpu.registers rn + (2 ^ 64 - delta))) (trunc 64 (read_sp cpu.registers rn + delta)) < 2 ^ 64) (sym e1) (mod-lt _ (two-pow-pos 64))
           ] in
         grind_qf only (mod-eq_of_lt hexp_lt) in
+      let hread_x : rd < 31 → next.registers.x rd ≡ expected = λ hlt31.
+        let hne31 : eqb rd 31 ≡ false = grind_qf only hlt31 in
+        let hexp_lt : expected < 2 ^ 64 =
+          let h_sub : (sub ≡ 0) ⊎ (sub ≡ 1) = omega only hsub in
+          elim h_sub [
+            | inl e0 ↦ subst (λ s. cond (eqb s 1) (trunc 64 (read_sp cpu.registers rn + (2 ^ 64 - delta))) (trunc 64 (read_sp cpu.registers rn + delta)) < 2 ^ 64) (sym e0) (mod-lt _ (two-pow-pos 64))
+            | inr e1 ↦ subst (λ s. cond (eqb s 1) (trunc 64 (read_sp cpu.registers rn + (2 ^ 64 - delta))) (trunc 64 (read_sp cpu.registers rn + delta)) < 2 ^ 64) (sym e1) (mod-lt _ (two-pow-pos 64))
+          ] in
+        grind_qf only (hne31, mod-eq_of_lt hexp_lt) in
       (next, hexec, grind_qf,
-        (hread, record {
+        (hread, hread_x, record {
           other_x = λ i hi. grind_qf only hi;
           other_sp = λ hsp. grind_qf only hsp;
           other_nzcv = λ _. grind_qf;
@@ -355,6 +365,7 @@ pub exec_add_sub_sp_reg : (w : ℕ) (is_sub : Bool) (rd rn rm : ℕ)
               (trunc 64 (read_sp before.registers rn + (2 ^ 64 - b)))
               (trunc 64 (read_sp before.registers rn + b)) in
           (read_sp after.registers rd ≡ expected)
+          × (rd < 31 → after.registers.x rd ≡ expected)
           × Frame (λ i. eqb i rd) (eqb rd 31) false false before after)
 exec_add_sub_sp_reg w is_sub rd rn rm hrd hrn hrm dec =
     exec_one w (add_sub_ext true is_sub false rm uxtx 0 rn rd) dec refl λ rights cpu _.
@@ -400,8 +411,16 @@ exec_add_sub_sp_reg w is_sub rd rn rm hrd hrn hrm dec =
             | true ↦ mod-lt _ (two-pow-pos 64)
           ] in
         grind_qf only (mod-eq_of_lt hexp_lt) in
+      let hread_x : rd < 31 → next.registers.x rd ≡ expected = λ hlt31.
+        let hne31 : eqb rd 31 ≡ false = grind_qf only hlt31 in
+        let hexp_lt : expected < 2 ^ 64 =
+          elim is_sub as (λ s. cond s (trunc 64 (read_sp cpu.registers rn + (2 ^ 64 - b))) (trunc 64 (read_sp cpu.registers rn + b)) < 2 ^ 64) [
+            | false ↦ mod-lt _ (two-pow-pos 64)
+            | true ↦ mod-lt _ (two-pow-pos 64)
+          ] in
+        grind_qf only (hne31, mod-eq_of_lt hexp_lt) in
       (next, hexec, grind_qf,
-        (hread, record {
+        (hread, hread_x, record {
           other_x = λ i hi. grind_qf only hi;
           other_sp = λ hsp. grind_qf only hsp;
           other_nzcv = λ _. grind_qf;

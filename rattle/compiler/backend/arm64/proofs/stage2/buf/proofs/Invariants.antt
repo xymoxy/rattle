@@ -5,14 +5,57 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌≤◌
-from Rattle.arm64_buf.crate.given use impl-CodeBuf-resolve_labels-given
-from Rattle.arm64_buf.specs use ResolvedPrefix
-from native.List use length
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Arm64Stage2.Exec use Execs
+from Arm64Stage2.LoopLemmas use in_range
+from Arm64Stage2.StepLemmas use Frame
+from Rattle.arm64_buf.crate.given use impl-CodeBuf-copy_fixed-given, impl-CodeBuf-resolve_labels-given
+from Rattle.arm64_buf.specs use CopyFixedPre, HasFrame, ResolvedPrefix, eff_addr
+from RattleArm64.Decode use decode
+from RattleArm64.Step use Registers, addr_of_mode
+from RattleArm64.Syntax use AddrMode, atomic_size_bytes, decode_atomic_size, load_store, store_m
+from RattleArm64.Words use trunc
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌
+from std.Logic use ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌
 
 abbrev pub impl-CodeBuf-resolve_labels {𝓁} : impl-CodeBuf-resolve_labels-given {𝓁, _}
 impl-CodeBuf-resolve_labels = record {
   loop-i = λ it.
       (it.i ≤ length it.args.self.old.patches)
       × ResolvedPrefix it.args.self.old it.i it.self.old.words;
+}
+
+abbrev pub impl-CodeBuf-copy_fixed {𝓁} : impl-CodeBuf-copy_fixed-given {𝓁, _}
+impl-CodeBuf-copy_fixed = record {
+  loop-done = λ it.
+      (it.done ≤ it.args.size)
+      × (added : List ℕ)
+      × (it.self.old.words ≡ it.args.self.old.words ++ added)
+      × (it.self.old.frame ≡ it.args.self.old.frame)
+      × (it.self.old.after_label ≡ it.args.self.old.after_label)
+      × (it.self.old.labels ≡ it.args.self.old.labels)
+      × (it.self.old.patches ≡ it.args.self.old.patches)
+      × (it.self.old.fixups ≡ it.args.self.old.fixups)
+      × (it.self.old.short_branches ≡ it.args.self.old.short_branches)
+      × (((it.done ≡ 0) × (added ≡ []))
+         ⊎ ((prev_done : ℕ) × (prev_done < it.done) × (last : ℕ)
+            × (get_elem? it.self.old.words (length it.self.old.words - 1) ≡ some last)
+            × ((sz : ℕ) (mode : AddrMode) (rn rt' : ℕ)
+                → ((rn ≡ 29) ⊎ (rn ≡ 31))
+                → decode last ≡ some (load_store (decode_atomic_size sz) store_m mode rn rt')
+                → (r : Registers) → HasFrame it.args.self.old.frame r
+                → (addr_of_mode (atomic_size_bytes (decode_atomic_size sz)) mode r rn).0
+                  ≡ trunc 64 (eff_addr r it.args.dst it.args.dst_off + prev_done))))
+      × Execs added
+          (CopyFixedPre it.args.self.old.frame it.args.dst it.args.dst_off it.args.src it.args.src_off it.args.size)
+          (λ before after.
+            let d = eff_addr before.registers it.args.dst it.args.dst_off in
+            let s = eff_addr before.registers it.args.src it.args.src_off in
+            ((a : ℕ) → after.bytes a ≡ cond (in_range d it.done a) (before.bytes (s + (a - d)) % 256) (before.bytes a))
+            × Frame (λ i. eqb i 9 || eqb i 15) false false true before after);
 }

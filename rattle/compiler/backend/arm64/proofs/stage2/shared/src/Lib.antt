@@ -7,3 +7,5 @@ pub mod Bits
 pub mod Decode
 pub mod Exec
 pub mod StepLemmas
+pub mod LoopLemmas
+pub mod MemLoops

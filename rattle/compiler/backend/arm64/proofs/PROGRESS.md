@@ -59,7 +59,22 @@ Updated: 2026-12-20 (local branch `experiment/arm64-proof`).
   - Preconditions surfaced by formal proof: `add_const`/`sub_const` require `rn ≠ X15` when `n >= 2^24`; `add_index` requires `base, index ∉ {X12, X31}`; `store_at` requires `rt ≠ X15` and `base ≠ X15` (since `X15` is address scratch); `resolve_labels` requires distinct patch word indices in bounds (`< 2^18`) and bound label targets `< 2^18` (guaranteeing exact signed ranges for `b_rel`/`b_cond`/`cbz`/`cbnz`/`adr`).
   - Verified (`prove_stage2.py all`): `arm64_access` (1.2 s + 0.4 s), `arm64_encoders` (1.6 s + 0.4 s), `arm64_buf` (1.9 s + 0.4 s) — all PROVED & TYPED, interface + contracts exported.
 
+### Step 3.3: Complete `buf.rt` — relocation helpers, memory loops & `copy_fixed` (ALL 31/31 methods of `buf.rt` DONE!)
+- **Loop execution library (`stage2/shared/src/LoopLemmas.antt`, `MemLoops.antt`):**
+  - Added general memory-region predicates (`PlainRead`, `PlainWrite`, `in_range`), byte-copy/fill lemmas (`write_le_copy_byte`, `write_le_fill_8`, `write_le_fill_1`), PC-relative branch stepping (`pc_rel_target`, `pc_step_next`), and instruction step helpers (`exec_add_sub_imm_gpr`, `exec_mul`, `exec_sub_reg`, `exec_cmp_imm_step`, `exec_cmp_reg_step`, `exec_cset_step`, `exec_b_step`, `exec_bcond_step`, `exec_cbz_step`, `exec_single_at`).
+  - Proved all 4 resolved-window ARM64 execution theorems by structural induction (`nat_ind`) in `MemLoops.antt`:
+    1. `exec_memcpy_up_loop` (15 words, 8-byte loop + 1-byte tail, byte-exact `MemcpyPost`, valid for both disjoint AND downward overlap `d < s`).
+    2. `exec_memmove_loop` (28 words, overlap test + `exec_memcpy_up_loop` + backward 1-byte loop, byte-exact `MemmovePost` with NO disjointness precondition).
+    3. `exec_memset_loop` (`uxt` + `load_imm(0x0101_0101_0101_0101)` + `mul` + 11 loop words, byte-exact `MemsetPost`).
+    4. `exec_memcmp_loop` (15 words, exact byte-lexicographical `memcmp_bytes` returning `0` / `1` / `255` = `-1i8` zero-extended, leaving memory untouched).
+- **Verbatim `buf.rt` completion (`stage2/buf/`, 31/31 methods — 100% of `buf.rt`!):**
+  - Proved all 6 link-time relocation helpers: `load_item_offset`, `load_item_addr`, `branch_to`, `jump_item`, `call_item`, `call_import` (verifying `BASE_REG = X27`, exact `FixupKind::{U32Offset, Branch}`, and `IMPORT_TABLE_ID = 102` slot addressing).
+  - Proved all 4 memory-loop emitters: `emit_memcpy_up`, `emit_memmove`, `emit_memset`, `emit_memcmp` (composing buffer append, label binding, branch patching, and `ResolvedWindow` into `MemLoops.antt`).
+  - Proved `copy_fixed` (both `size == 0`, `1 ≤ size ≤ 64` unrolled `load_at`/`store_at` loop with stack-store forwarding refutation via `LastStoreOk`, and `size > 64` prelude + `emit_memcpy_up` composition).
+  - Preconditions surfaced by formal proof: `copy_fixed` requires `dst, src ∉ {X9, X15}`, `src == X10 → dst != X13` (since `mov_reg(X13, X10)` runs before `dst` address setup), and `(after_label == len(words)) ∨ (frame == 0) ∨ (src != FP)` at entry so the first `load_at` cannot forward a stale store before the copy.
+  - Verified (`prove_stage2.py all`): 47 logic libraries (19.9 s cold), `arm64_access` (1.2 s + 0.4 s), `arm64_encoders` (1.6 s + 0.4 s), `arm64_buf` (2.4 s + 0.5 s) — all PROVED, TYPED, and exported as `.interface` + `.contracts`; 0 `postulate`/`sorry`/`admit`/`axiom`/`on_trust`.
+
 ## Next
 
-- **Step 3.3:** `buf.rt` memory loops (`emit_memcpy_up`, `emit_memmove`, `emit_memset`, `emit_memcmp`, `copy_fixed`).
-- **Step 3.4+:** `emit.rt` (frame & values, assignments & constants, calls & control flow), optimizers (`copies.rt`, `promote.rt`), vectors (`emit_vector`), Stage 3 (Linux & macOS).
+- **Step 3.4:** `emit.rt` frame & values (`load_word`, `store_word`, `load_128`, `store_128`, `write_operand_to`, `eval_place`).
+- **Step 3.5+:** `emit.rt` assignments/constants/calls/control flow, optimizers (`copies.rt`, `promote.rt`), vectors (`emit_vector`), Stage 3 (Linux & macOS).

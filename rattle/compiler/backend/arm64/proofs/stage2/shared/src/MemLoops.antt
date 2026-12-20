@@ -1,0 +1,1173 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- End-to-end RattleArm64 execution theorems for resolved `buf.rt` memory loops:
+-- `exec_memcpy_up_loop`, `exec_memmove_loop`, `exec_memset_loop`, `exec_memcmp_loop`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64Stage2.Exec use
+    Execs, Loaded, Reaches, and_then, arrived, exec_conseq, exec_seq, length_both, load_first,
+    load_second, word_at
+from Arm64Stage2.LoopLemmas use
+    PlainRead, PlainWrite, exec_add_sub_imm_gpr, exec_b_step, exec_bcond_step, exec_cbz_step,
+    exec_cmp_imm_step, exec_cmp_reg_step, exec_cset_step, exec_mul, exec_single_at, exec_sub_reg,
+    in_range, plain_read_prefix, plain_read_shift, plain_write_prefix, plain_write_shift,
+    write_le_copy_byte, write_le_fill_1, write_le_fill_8
+from Arm64Stage2.StepLemmas use
+    Frame, exec_add_reg_lsl, exec_add_sub_imm, exec_ldr_uoff, exec_madd, exec_movz, exec_str_uoff,
+    exec_ubfm_low, frame_refl, frame_trans, frame_weaken
+from RattleArm64.Decode use decode
+from RattleArm64.Step use Registers, all_read, all_write, read_sp, read_xzr, sp_aligned
+from RattleArm64.Syntax use
+    add_sub_imm, add_sub_shift, bitfield, branch_cond, branch_imm, compare_branch, cond_select,
+    csinc, decode_atomic_size, load_store, load_u, mov_wide, movz, mul_add_sub, store_m, ubfm,
+    unsigned_off
+from RattleArm64.Words use cc, cs, from_signed, ls, lsl, ne, read_le, trunc, write_le
+from RattleFunction.Processor use Cpu, Image, Rights
+from RattleIntegers.Integer use difference
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub diff_shift : (base target idx : ℕ)
+    → difference (base + target) (base + idx) ≡ difference target idx
+diff_shift base target idx = grind_qf
+
+in_range_zero : (d a : ℕ) → in_range d 0 a ≡ false
+in_range_zero d a = grind_qf
+
+nat_ind : (P : ℕ → Type 0) → P 0 → ((m : ℕ) → P m → P (suc m)) → (n : ℕ) → P n
+nat_ind _ base _ zero = base
+nat_ind P base step (suc m) = step m (nat_ind P base step m)
+
+fweak_rw : {mod_r : ℕ → Bool} {a b : Cpu Registers} {mx : ℕ → Bool} {ms mn mm : Bool}
+    → ((i : ℕ) → mod_r i ≡ false → mx i ≡ false)
+    → (ms ≡ false) → Frame mx ms mn mm a b → Frame mod_r false true true a b
+fweak_rw wx hms f = frame_weaken wx (λ _. hms) (λ h. absurd (grind_qf only h)) (λ h. absurd (grind_qf only h)) f
+
+fweak_ro : {mod_r : ℕ → Bool} {a b : Cpu Registers} {mx : ℕ → Bool} {ms mn mm : Bool}
+    → ((i : ℕ) → mod_r i ≡ false → mx i ≡ false)
+    → (ms ≡ false) → (mm ≡ false) → Frame mx ms mn mm a b → Frame mod_r false true false a b
+fweak_ro wx hms hmm f = frame_weaken wx (λ _. hms) (λ h. absurd (grind_qf only h)) (λ _. hmm) f
+
+pr0 : {rights : Rights} {base n : ℕ} (sz : ℕ) → sz ≤ n → PlainRead rights base n → all_read rights base sz ≡ true
+pr0 {rights} {base} sz hle pr = subst (λ a. all_read rights a sz ≡ true) {x = base + 0} {y = base} omega (pr 0 sz (omega only hle))
+
+pw0 : {rights : Rights} {base n : ℕ} (sz : ℕ) → sz ≤ n → PlainWrite rights base n → all_write rights base sz ≡ true
+pw0 {rights} {base} sz hle pw = subst (λ a. all_write rights a sz ≡ true) {x = base + 0} {y = base} omega (pw 0 sz (omega only hle))
+
+-- ---- Shared preconditions and postconditions
+
+abbrev pub MemcpyPre : (dst src count : ℕ) → Rights → Cpu Registers → Type 0
+MemcpyPre dst src count rights cpu =
+    let d = cpu.registers.x dst in
+    let s = cpu.registers.x src in
+    let n = cpu.registers.x count in
+    (d + n ≤ 2 ^ 64)
+    × (s + n ≤ 2 ^ 64)
+    × (d < 2 ^ 64)
+    × (s < 2 ^ 64)
+    × (n < 2 ^ 64)
+    × PlainRead rights s n
+    × PlainWrite rights d n
+    × ((d < s) ⊎ (s + n ≤ d))
+
+abbrev pub MemcpyPost : (dst src count : ℕ) → Cpu Registers → Cpu Registers → Type 0
+MemcpyPost dst src count before after =
+    let d = before.registers.x dst in
+    let s = before.registers.x src in
+    let n = before.registers.x count in
+    ((a : ℕ) → after.bytes a ≡ cond (in_range d n a) (before.bytes (s + (a - d)) % 256) (before.bytes a))
+    × Frame (λ i. eqb i dst || eqb i src || eqb i count || eqb i 9) false true true before after
+
+abbrev pub MemmovePre : (dst src count : ℕ) → Rights → Cpu Registers → Type 0
+MemmovePre dst src count rights cpu =
+    let d = cpu.registers.x dst in
+    let s = cpu.registers.x src in
+    let n = cpu.registers.x count in
+    (d + n ≤ 2 ^ 64)
+    × (s + n ≤ 2 ^ 64)
+    × (d < 2 ^ 64)
+    × (s < 2 ^ 64)
+    × (n < 2 ^ 64)
+    × PlainRead rights s n
+    × PlainWrite rights d n
+
+abbrev pub MemmovePost : (dst src count : ℕ) → Cpu Registers → Cpu Registers → Type 0
+MemmovePost dst src count before after =
+    let d = before.registers.x dst in
+    let s = before.registers.x src in
+    let n = before.registers.x count in
+    ((a : ℕ) → after.bytes a ≡ cond (in_range d n a) (before.bytes (s + (a - d)) % 256) (before.bytes a))
+    × Frame (λ i. eqb i dst || eqb i src || eqb i count || eqb i 9 || eqb i 14) false true true before after
+
+abbrev pub MemsetPre : (dst count : ℕ) → Rights → Cpu Registers → Type 0
+MemsetPre dst count rights cpu =
+    let d = cpu.registers.x dst in
+    let n = cpu.registers.x count in
+    (d + n ≤ 2 ^ 64)
+    × (d < 2 ^ 64)
+    × (n < 2 ^ 64)
+    × PlainWrite rights d n
+
+abbrev pub MemsetPost : (dst val count : ℕ) → Cpu Registers → Cpu Registers → Type 0
+MemsetPost dst val count before after =
+    let d = before.registers.x dst in
+    let v = before.registers.x val in
+    let n = before.registers.x count in
+    ((a : ℕ) → after.bytes a ≡ cond (in_range d n a) (v % 256) (before.bytes a))
+    × Frame (λ i. eqb i dst || eqb i count || eqb i 9 || eqb i 14) false true true before after
+
+abbrev pub memcmp_bytes : (ℕ → ℕ) → (a b n : ℕ) → ℕ
+memcmp_bytes _ _ _ zero = 0
+memcmp_bytes bytes a b (suc n) =
+    let ba = bytes a % 256 in
+    let bb = bytes b % 256 in
+    cond (eqb ba bb) (memcmp_bytes bytes (suc a) (suc b) n) (cond (ltb ba bb) 255 1)
+
+abbrev pub MemcmpPre : (a b count : ℕ) → Rights → Cpu Registers → Type 0
+MemcmpPre a b count rights cpu =
+    let pa = cpu.registers.x a in
+    let pb = cpu.registers.x b in
+    let n = cpu.registers.x count in
+    (pa + n ≤ 2 ^ 64)
+    × (pb + n ≤ 2 ^ 64)
+    × (pa < 2 ^ 64)
+    × (pb < 2 ^ 64)
+    × (n < 2 ^ 64)
+    × PlainRead rights pa n
+    × PlainRead rights pb n
+
+abbrev pub MemcmpPost : (a b count : ℕ) → Cpu Registers → Cpu Registers → Type 0
+MemcmpPost a b count before after =
+    let pa = before.registers.x a in
+    let pb = before.registers.x b in
+    let n = before.registers.x count in
+    (after.registers.x 0 ≡ memcmp_bytes before.bytes pa pb n)
+    × Frame (λ i. eqb i a || eqb i b || eqb i count || eqb i 0 || eqb i 2 || eqb i 3 || eqb i 9 || eqb i 14) false true false before after
+
+-- Helper: combining one forward chunk copy of `k` bytes with a remaining forward copy of `m` bytes.
+copy_step_combine : (d s k m a : ℕ) (b0 b1 b2 : ℕ → ℕ)
+    → (d < s) ⊎ (s + (k + m) ≤ d)
+    → ((x : ℕ) → b1 x ≡ cond (in_range d k x) (b0 (s + (x - d)) % 256) (b0 x))
+    → ((x : ℕ) → b2 x ≡ cond (in_range (d + k) m x) (b1 ((s + k) + (x - (d + k))) % 256) (b1 x))
+    → b2 a ≡ cond (in_range d (k + m) a) (b0 (s + (a - d)) % 256) (b0 a)
+copy_step_combine d s k m a b0 b1 b2 hord h1 h2 =
+    let hcase : (in_range (d + k) m a ≡ true) ⊎ (in_range (d + k) m a ≡ false) = grind_qf in
+    elim hcase [
+      | inl hin2 ↦
+          let src_x = (s + k) + (a - (d + k)) in
+          let hout1 : in_range d k src_x ≡ false = grind_qf only (hord, hin2) in
+          let hb1 : b1 src_x ≡ b0 src_x = h1 src_x ∙ grind_qf only hout1 in
+          let hin : in_range d (k + m) a ≡ true = grind_qf only hin2 in
+          let hidx : src_x ≡ s + (a - d) = grind_qf only hin2 in
+          h2 a ∙ grind_qf only (hin2, hb1, hin, hidx)
+      | inr hout2 ↦
+          let heq_rng : in_range d k a ≡ in_range d (k + m) a = grind_qf only hout2 in
+          h2 a ∙ grind_qf only (hout2, h1 a, heq_rng)
+    ]
+
+-- Helper: combining one backward 1-byte copy at `d+m, s+m` with remaining backward copy of `m` bytes.
+copy_down_combine : (d s m a : ℕ) (b0 b1 b2 : ℕ → ℕ)
+    → s ≤ d
+    → ((x : ℕ) → b1 x ≡ cond (in_range (d + m) 1 x) (b0 ((s + m) + (x - (d + m))) % 256) (b0 x))
+    → ((x : ℕ) → b2 x ≡ cond (in_range d m x) (b1 (s + (x - d)) % 256) (b1 x))
+    → b2 a ≡ cond (in_range d (suc m) a) (b0 (s + (a - d)) % 256) (b0 a)
+copy_down_combine d s m a b0 b1 b2 hle h1 h2 =
+    let hcase : (in_range d m a ≡ true) ⊎ (in_range d m a ≡ false) = grind_qf in
+    elim hcase [
+      | inl hin2 ↦
+          let src_x = s + (a - d) in
+          let hout1 : in_range (d + m) 1 src_x ≡ false = grind_qf only (hle, hin2) in
+          let hb1 : b1 src_x ≡ b0 src_x = h1 src_x ∙ grind_qf only hout1 in
+          let hin : in_range d (suc m) a ≡ true = grind_qf only hin2 in
+          h2 a ∙ grind_qf only (hin2, hb1, hin)
+      | inr hout2 ↦
+          let hcase1 : (in_range (d + m) 1 a ≡ true) ⊎ (in_range (d + m) 1 a ≡ false) = grind_qf in
+          elim hcase1 [
+            | inl hin1 ↦
+                let hin : in_range d (suc m) a ≡ true = grind_qf only hin1 in
+                let hidx : (s + m) + (a - (d + m)) ≡ s + (a - d) = grind_qf only hin1 in
+                h2 a ∙ grind_qf only (hout2, h1 a, hin1, hin, hidx)
+            | inr hout1 ↦
+                let hout : in_range d (suc m) a ≡ false = grind_qf only (hout2, hout1) in
+                h2 a ∙ grind_qf only (hout2, h1 a, hout1, hout)
+          ]
+    ]
+
+-- Helper: combining one fill chunk of `k` bytes with remaining fill of `m` bytes.
+fill_step_combine : (d v k m a : ℕ) (b0 b1 b2 : ℕ → ℕ)
+    → ((x : ℕ) → b1 x ≡ cond (in_range d k x) (v % 256) (b0 x))
+    → ((x : ℕ) → b2 x ≡ cond (in_range (d + k) m x) (v % 256) (b1 x))
+    → b2 a ≡ cond (in_range d (k + m) a) (v % 256) (b0 a)
+fill_step_combine d v k m a b0 b1 b2 h1 h2 =
+    let hcase : (in_range (d + k) m a ≡ true) ⊎ (in_range (d + k) m a ≡ false) = grind_qf in
+    elim hcase [
+      | inl hin2 ↦
+          let hin : in_range d (k + m) a ≡ true = grind_qf only hin2 in
+          h2 a ∙ grind_qf only (hin2, hin)
+      | inr hout2 ↦
+          let heq_rng : in_range d k a ≡ in_range d (k + m) a = grind_qf only hout2 in
+          h2 a ∙ grind_qf only (hout2, h1 a, heq_rng)
+    ]
+
+-- ---- 1. `emit_memcpy_up` resolved 15-word loop
+
+pub exec_memcpy_up_loop : (dst src count : ℕ)
+    (w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 : ℕ)
+    → dst < 31 → src < 31 → count < 31
+    → (dst ≡ src → ⊥) → (dst ≡ count → ⊥) → (src ≡ count → ⊥)
+    → (dst ≡ 9 → ⊥) → (src ≡ 9 → ⊥) → (count ≡ 9 → ⊥)
+    → decode w0 ≡ some (add_sub_imm 1 1 1 0 8 count 31)
+    → decode w1 ≡ some (branch_cond (from_signed 64 (difference 8 1)) cc)
+    → decode w2 ≡ some (load_store (decode_atomic_size 3) load_u (unsigned_off 0) src 9)
+    → decode w3 ≡ some (load_store (decode_atomic_size 3) store_m (unsigned_off 0) dst 9)
+    → decode w4 ≡ some (add_sub_imm 1 0 0 0 8 src src)
+    → decode w5 ≡ some (add_sub_imm 1 0 0 0 8 dst dst)
+    → decode w6 ≡ some (add_sub_imm 1 1 0 0 8 count count)
+    → decode w7 ≡ some (branch_imm false (from_signed 64 (difference 0 7)))
+    → decode w8 ≡ some (compare_branch true false (from_signed 64 (difference 15 8)) count)
+    → decode w9 ≡ some (load_store (decode_atomic_size 0) load_u (unsigned_off 0) src 9)
+    → decode w10 ≡ some (load_store (decode_atomic_size 0) store_m (unsigned_off 0) dst 9)
+    → decode w11 ≡ some (add_sub_imm 1 0 0 0 1 src src)
+    → decode w12 ≡ some (add_sub_imm 1 0 0 0 1 dst dst)
+    → decode w13 ≡ some (add_sub_imm 1 1 0 0 1 count count)
+    → decode w14 ≡ some (branch_imm false (from_signed 64 (difference 8 14)))
+    → Execs [ w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14 ]
+        (MemcpyPre dst src count) (MemcpyPost dst src count)
+exec_memcpy_up_loop dst src count w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14
+    hdst hsrc hcnt hds hdc hsc hd9 hs9 hc9
+    d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12 d13 d14 image rights cpu0 hpc0 code pre0 =
+    let ws = [ w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14 ] in
+    let pc0 = cpu0.registers.pc in
+    let mod_r : ℕ → Bool = λ i. eqb i dst || eqb i src || eqb i count || eqb i 9 in
+    let ex2 = exec_ldr_uoff w2 3 9 src 0 omega omega (omega only hsrc) d2 in
+    let ex3 = exec_str_uoff w3 3 9 dst 0 omega omega (omega only hdst) d3 in
+    let ex4 = exec_add_sub_imm_gpr w4 0 src src 8 omega hsrc hsrc omega d4 in
+    let ex5 = exec_add_sub_imm_gpr w5 0 dst dst 8 omega hdst hdst omega d5 in
+    let ex6 = exec_add_sub_imm_gpr w6 1 count count 8 omega hcnt hcnt omega d6 in
+    let ex9 = exec_ldr_uoff w9 0 9 src 0 omega omega (omega only hsrc) d9 in
+    let ex10 = exec_str_uoff w10 0 9 dst 0 omega omega (omega only hdst) d10 in
+    let ex11 = exec_add_sub_imm_gpr w11 0 src src 1 omega hsrc hsrc omega d11 in
+    let ex12 = exec_add_sub_imm_gpr w12 0 dst dst 1 omega hdst hdst omega d12 in
+    let ex13 = exec_add_sub_imm_gpr w13 1 count count 1 omega hcnt hcnt omega d13 in
+    -- 1-byte tail loop starting at index 8, proved by induction on `n`.
+    let bytes_loop : (n d s : ℕ) (c : Cpu Registers)
+        → c.registers.pc ≡ trunc 64 (pc0 + 4 * 8)
+        → c.registers.x dst ≡ trunc 64 d
+        → c.registers.x src ≡ trunc 64 s
+        → c.registers.x count ≡ n
+        → d + n ≤ 2 ^ 64 → s + n ≤ 2 ^ 64 → n < 2 ^ 64
+        → PlainRead rights s n → PlainWrite rights d n → ((d < s) ⊎ (s + n ≤ d))
+        → Reaches image rights
+            (λ after.
+              (after.registers.pc ≡ trunc 64 (pc0 + 4 * 15))
+              × (((a : ℕ) → after.bytes a ≡ cond (in_range d n a) (c.bytes (s + (a - d)) % 256) (c.bytes a))
+                × Frame mod_r false true true c after))
+            c =
+      nat_ind
+        (λ k. (d s : ℕ) (c : Cpu Registers) → c.registers.pc ≡ trunc 64 (pc0 + 4 * 8) → c.registers.x dst ≡ trunc 64 d → c.registers.x src ≡ trunc 64 s → c.registers.x count ≡ k → d + k ≤ 2 ^ 64 → s + k ≤ 2 ^ 64 → k < 2 ^ 64 → PlainRead rights s k → PlainWrite rights d k → ((d < s) ⊎ (s + k ≤ d)) → Reaches image rights (λ after. (after.registers.pc ≡ trunc 64 (pc0 + 4 * 15)) × (((a : ℕ) → after.bytes a ≡ cond (in_range d k a) (c.bytes (s + (a - d)) % 256) (c.bytes a)) × Frame mod_r false true true c after)) c)
+        (λ d s c hpc _ _ hxn _ _ _ _ _ _.
+            exec_cbz_step 8 15 w8 count hcnt code refl hpc d8 omega omega λ c1 hpc1 hf1.
+              let htk : eqb (trunc 64 (c.registers.x count)) 0 ≡ true = grind_qf only hxn in
+              let hpc_end : c1.registers.pc ≡ trunc 64 (pc0 + 4 * 15) = hpc1 ∙ grind_qf only htk in
+              let hf_end : Frame mod_r false true true c c1 = fweak_rw (λ _ _. refl) refl hf1 in
+              arrived (hpc_end, ((λ a. ap (λ f. f a) (hf1.other_mem refl) ∙ grind_qf only (in_range_zero d a)), hf_end)))
+        (λ m ih d s c hpc hxd hxs hxn hd_le hs_le hn_lt hpr hpw hord.
+            exec_cbz_step 8 15 w8 count hcnt code refl hpc d8 omega omega λ c1 hpc1 hf1.
+              let hntk : eqb (trunc 64 (c.registers.x count)) 0 ≡ false = grind_qf only (hxn, hn_lt) in
+              let hpc1' : c1.registers.pc ≡ trunc 64 (pc0 + 4 * 9) = hpc1 ∙ grind_qf only hntk in
+              let hs1 : c1.registers.x src ≡ s = hf1.other_x src refl ∙ hxs ∙ omega only hs_le in
+              let hd1 : c1.registers.x dst ≡ d = hf1.other_x dst refl ∙ hxd ∙ omega only hd_le in
+              let hc1 : c1.registers.x count ≡ suc m = hf1.other_x count refl ∙ hxn in
+              let hsp_s1 : sp_aligned c1.registers src ≡ true = grind_qf only hsrc in
+              let hea_s1 : trunc 64 (read_sp c1.registers src + 0 * 1) ≡ s =
+                grind_qf only (hsrc, hs1, hs_le) in
+              let hread1 : all_read rights (trunc 64 (read_sp c1.registers src + 0 * 1)) 1 ≡ true =
+                subst (λ addr. all_read rights addr 1 ≡ true) (sym hea_s1) (pr0 1 omega hpr) in
+              exec_single_at 9 w9 code refl hpc1' ex9 (hsp_s1, hread1) λ c2 hpc2 (hx9, hf2).
+                let hsp_d2 : sp_aligned c2.registers dst ≡ true = grind_qf only hdst in
+                let hd2 : c2.registers.x dst ≡ d = hf2.other_x dst (grind_qf only hd9) ∙ hd1 in
+                let hs2 : c2.registers.x src ≡ s = hf2.other_x src (grind_qf only hs9) ∙ hs1 in
+                let hc2 : c2.registers.x count ≡ suc m = hf2.other_x count (grind_qf only hc9) ∙ hc1 in
+                let hea_d2 : trunc 64 (read_sp c2.registers dst + 0 * 1) ≡ d =
+                  grind_qf only (hdst, hd2, hd_le) in
+                let hwrite2 : all_write rights (trunc 64 (read_sp c2.registers dst + 0 * 1)) 1 ≡ true =
+                  subst (λ addr. all_write rights addr 1 ≡ true) (sym hea_d2) (pw0 1 omega hpw) in
+                let hx9_val : c2.registers.x 9 ≡ read_le 1 c.bytes s =
+                  hx9 ∙ ap (λ bs. read_le 1 bs (trunc 64 (read_sp c1.registers src + 0 * 1))) (hf1.other_mem refl)
+                  ∙ ap (read_le 1 c.bytes) hea_s1 in
+                exec_single_at 10 w10 code refl hpc2 ex10 (hsp_d2, hwrite2) λ c3 hpc3 (hmem3, hf3).
+                  let hb3 : (a : ℕ) → c3.bytes a ≡ cond (in_range d 1 a) (c.bytes (s + (a - d)) % 256) (c.bytes a) = λ a.
+                    let hrv : trunc 32 (read_xzr c2.registers 9) ≡ read_le 1 c.bytes s =
+                      grind_qf only hx9_val in
+                    let hb2 : c2.bytes ≡ c.bytes = hf2.other_mem refl ∙ hf1.other_mem refl in
+                    ap (λ f. f a) (hmem3 ∙ ap (λ v. write_le 1 v (trunc 64 (read_sp c2.registers dst + 0 * 1)) c2.bytes) hrv
+                      ∙ ap (λ addr. write_le 1 (read_le 1 c.bytes s) addr c2.bytes) hea_d2
+                      ∙ ap (write_le 1 (read_le 1 c.bytes s) d) hb2)
+                    ∙ write_le_copy_byte 1 s d a c.bytes in
+                  let hs3 : c3.registers.x src ≡ s = hf3.other_x src refl ∙ hs2 in
+                  let hd3 : c3.registers.x dst ≡ d = hf3.other_x dst refl ∙ hd2 in
+                  let hc3 : c3.registers.x count ≡ suc m = hf3.other_x count refl ∙ hc2 in
+                  exec_single_at 11 w11 code refl hpc3 ex11 tt λ c4 hpc4 (hxs4, hf4).
+                    let hs4 : c4.registers.x src ≡ trunc 64 (s + 1) = grind_qf only (hxs4, hs3, hs_le) in
+                    let hd4 : c4.registers.x dst ≡ d = hf4.other_x dst (grind_qf only hds) ∙ hd3 in
+                    let hc4 : c4.registers.x count ≡ suc m = hf4.other_x count (grind_qf only hsc) ∙ hc3 in
+                    exec_single_at 12 w12 code refl hpc4 ex12 tt λ c5 hpc5 (hxd5, hf5).
+                      let hd5 : c5.registers.x dst ≡ trunc 64 (d + 1) = grind_qf only (hxd5, hd4, hd_le) in
+                      let hs5 : c5.registers.x src ≡ trunc 64 (s + 1) = hf5.other_x src (grind_qf only hds) ∙ hs4 in
+                      let hc5 : c5.registers.x count ≡ suc m = hf5.other_x count (grind_qf only hdc) ∙ hc4 in
+                      exec_single_at 13 w13 code refl hpc5 ex13 tt λ c6 hpc6 (hxc6, hf6).
+                        let hc6 : c6.registers.x count ≡ m = grind_qf only (hxc6, hc5, hn_lt) in
+                        let hd6 : c6.registers.x dst ≡ trunc 64 (d + 1) = hf6.other_x dst (grind_qf only hdc) ∙ hd5 in
+                        let hs6 : c6.registers.x src ≡ trunc 64 (s + 1) = hf6.other_x src (grind_qf only hsc) ∙ hs5 in
+                        exec_b_step 14 8 w14 code refl hpc6 d14 omega omega λ c7 hpc7 hf7.
+                          let hd7 : c7.registers.x dst ≡ trunc 64 (d + 1) = hf7.other_x dst refl ∙ hd6 in
+                          let hs7 : c7.registers.x src ≡ trunc 64 (s + 1) = hf7.other_x src refl ∙ hs6 in
+                          let hc7 : c7.registers.x count ≡ m = hf7.other_x count refl ∙ hc6 in
+                          let hb7 : c7.bytes ≡ c3.bytes =
+                            hf7.other_mem refl ∙ hf6.other_mem refl ∙ hf5.other_mem refl ∙ hf4.other_mem refl in
+                          let hfr_step : Frame mod_r false true true c c7 =
+                            frame_trans (fweak_rw (λ _ _. refl) refl hf1)
+                              (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf2)
+                                (frame_trans (fweak_rw (λ _ _. refl) refl hf3)
+                                  (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf4)
+                                    (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf5)
+                                      (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf6)
+                                        (fweak_rw (λ _ _. refl) refl hf7)))))) in
+                          and_then
+                            (ih (d + 1) (s + 1) c7 hpc7 hd7 hs7 hc7 (omega only hd_le) (omega only hs_le) (omega only hn_lt)
+                              (plain_read_shift omega hpr) (plain_write_shift omega hpw) (omega only hord))
+                            λ after (hpc_end, (hb_after, hfr_after)).
+                            arrived (hpc_end,
+                              ((λ a.
+                                 copy_step_combine d s 1 m a c.bytes c7.bytes after.bytes
+                                   (omega only hord) (λ x. ap (λ f. f x) hb7 ∙ hb3 x) hb_after
+                                 ∙ ap (λ nn. cond (in_range d nn a) (c.bytes (s + (a - d)) % 256) (c.bytes a)) omega),
+                               frame_trans hfr_step hfr_after))) in
+    -- 8-byte word loop starting at index 0, proved by induction on `q = n / 8`.
+    let words_loop : (q r d s : ℕ) (c : Cpu Registers)
+        → r < 8
+        → c.registers.pc ≡ trunc 64 (pc0 + 4 * 0)
+        → c.registers.x dst ≡ trunc 64 d
+        → c.registers.x src ≡ trunc 64 s
+        → c.registers.x count ≡ 8 * q + r
+        → d + (8 * q + r) ≤ 2 ^ 64 → s + (8 * q + r) ≤ 2 ^ 64 → 8 * q + r < 2 ^ 64
+        → PlainRead rights s (8 * q + r) → PlainWrite rights d (8 * q + r) → ((d < s) ⊎ (s + (8 * q + r) ≤ d))
+        → Reaches image rights
+            (λ after.
+              (after.registers.pc ≡ trunc 64 (pc0 + 4 * 15))
+              × (((a : ℕ) → after.bytes a ≡ cond (in_range d (8 * q + r) a) (c.bytes (s + (a - d)) % 256) (c.bytes a))
+                × Frame mod_r false true true c after))
+            c = λ q r d s c hr hpc hxd hxs hxn hd_le hs_le hn_lt hpr hpw hord.
+      nat_ind
+        (λ k. (d s : ℕ) (c : Cpu Registers) → c.registers.pc ≡ trunc 64 (pc0 + 4 * 0) → c.registers.x dst ≡ trunc 64 d → c.registers.x src ≡ trunc 64 s → c.registers.x count ≡ 8 * k + r → d + (8 * k + r) ≤ 2 ^ 64 → s + (8 * k + r) ≤ 2 ^ 64 → 8 * k + r < 2 ^ 64 → PlainRead rights s (8 * k + r) → PlainWrite rights d (8 * k + r) → ((d < s) ⊎ (s + (8 * k + r) ≤ d)) → Reaches image rights (λ after. (after.registers.pc ≡ trunc 64 (pc0 + 4 * 15)) × (((a : ℕ) → after.bytes a ≡ cond (in_range d (8 * k + r) a) (c.bytes (s + (a - d)) % 256) (c.bytes a)) × Frame mod_r false true true c after)) c)
+        (λ d s c hpc hxd hxs hxn hd_le hs_le hn_lt hpr hpw hord.
+            exec_cmp_imm_step 0 w0 count 8 hcnt omega code refl hpc d0 λ c1 hpc1 hc1 _ hf1.
+              let hcf : c1.registers.nzcv.c ≡ false = hc1 ∙ grind_qf only (hxn, hr) in
+              exec_bcond_step 1 8 w1 cc code refl hpc1 d1 omega omega λ c2 hpc2 hf2.
+                let hpc2' : c2.registers.pc ≡ trunc 64 (pc0 + 4 * 8) = hpc2 ∙ grind_qf only hcf in
+                let hf12 : Frame mod_r false true true c c2 =
+                  frame_trans (fweak_rw (λ _ _. refl) refl hf1) (fweak_rw (λ _ _. refl) refl hf2) in
+                let hd2 : c2.registers.x dst ≡ trunc 64 d = hf2.other_x dst refl ∙ hf1.other_x dst refl ∙ hxd in
+                let hs2 : c2.registers.x src ≡ trunc 64 s = hf2.other_x src refl ∙ hf1.other_x src refl ∙ hxs in
+                let hcnt2 : c2.registers.x count ≡ r = hf2.other_x count refl ∙ hf1.other_x count refl ∙ omega only hxn in
+                let hb2 : c2.bytes ≡ c.bytes = hf2.other_mem refl ∙ hf1.other_mem refl in
+                and_then
+                  (bytes_loop r d s c2 hpc2' hd2 hs2 hcnt2 (omega only hd_le) (omega only hs_le) (omega only hn_lt)
+                    (subst (PlainRead rights s) omega hpr) (subst (PlainWrite rights d) omega hpw) (omega only hord))
+                  λ after (hpc_end, (hb_after, hfr_after)).
+                  arrived (hpc_end,
+                    ((λ a. hb_after a ∙ ap (λ bs. cond (in_range d r a) (bs (s + (a - d)) % 256) (bs a)) hb2
+                       ∙ ap (λ nn. cond (in_range d nn a) (c.bytes (s + (a - d)) % 256) (c.bytes a)) omega),
+                     frame_trans hf12 hfr_after)))
+        (λ q' ih d s c hpc hxd hxs hxn hd_le hs_le hn_lt hpr hpw hord.
+            exec_cmp_imm_step 0 w0 count 8 hcnt omega code refl hpc d0 λ c1 hpc1 hcf1 _ hf1.
+              let hct : c1.registers.nzcv.c ≡ true = hcf1 ∙ grind_qf only (hxn, hn_lt) in
+              exec_bcond_step 1 8 w1 cc code refl hpc1 d1 omega omega λ c2 hpc2 hf2.
+                let hpc2' : c2.registers.pc ≡ trunc 64 (pc0 + 4 * 2) = hpc2 ∙ grind_qf only hct in
+                let hs2 : c2.registers.x src ≡ s = hf2.other_x src refl ∙ hf1.other_x src refl ∙ hxs ∙ omega only hs_le in
+                let hd2 : c2.registers.x dst ≡ d = hf2.other_x dst refl ∙ hf1.other_x dst refl ∙ hxd ∙ omega only hd_le in
+                let hc2 : c2.registers.x count ≡ 8 * suc q' + r = hf2.other_x count refl ∙ hf1.other_x count refl ∙ hxn in
+                let hb2 : c2.bytes ≡ c.bytes = hf2.other_mem refl ∙ hf1.other_mem refl in
+                let hsp_s2 : sp_aligned c2.registers src ≡ true = grind_qf only hsrc in
+                let hea_s2 : trunc 64 (read_sp c2.registers src + 0 * 8) ≡ s =
+                  grind_qf only (hsrc, hs2, hs_le) in
+                let hread2 : all_read rights (trunc 64 (read_sp c2.registers src + 0 * 8)) 8 ≡ true =
+                  subst (λ addr. all_read rights addr 8 ≡ true) (sym hea_s2) (pr0 8 omega hpr) in
+                exec_single_at 2 w2 code refl hpc2' ex2 (hsp_s2, hread2) λ c3 hpc3 (hx9, hf3).
+                  let hsp_d3 : sp_aligned c3.registers dst ≡ true = grind_qf only hdst in
+                  let hd3 : c3.registers.x dst ≡ d = hf3.other_x dst (grind_qf only hd9) ∙ hd2 in
+                  let hs3 : c3.registers.x src ≡ s = hf3.other_x src (grind_qf only hs9) ∙ hs2 in
+                  let hc3 : c3.registers.x count ≡ 8 * suc q' + r = hf3.other_x count (grind_qf only hc9) ∙ hc2 in
+                  let hea_d3 : trunc 64 (read_sp c3.registers dst + 0 * 8) ≡ d =
+                    grind_qf only (hdst, hd3, hd_le) in
+                  let hwrite3 : all_write rights (trunc 64 (read_sp c3.registers dst + 0 * 8)) 8 ≡ true =
+                    subst (λ addr. all_write rights addr 8 ≡ true) (sym hea_d3) (pw0 8 omega hpw) in
+                  let hx9_val : c3.registers.x 9 ≡ read_le 8 c.bytes s =
+                    hx9 ∙ ap (λ bs. read_le 8 bs (trunc 64 (read_sp c2.registers src + 0 * 8))) hb2
+                    ∙ ap (read_le 8 c.bytes) hea_s2 in
+                  exec_single_at 3 w3 code refl hpc3 ex3 (hsp_d3, hwrite3) λ c4 hpc4 (hmem4, hf4).
+                    let hb4 : (a : ℕ) → c4.bytes a ≡ cond (in_range d 8 a) (c.bytes (s + (a - d)) % 256) (c.bytes a) = λ a.
+                      let hrv : trunc 64 (read_xzr c3.registers 9) ≡ read_le 8 c.bytes s =
+                        grind_qf only hx9_val in
+                      let hb3 : c3.bytes ≡ c.bytes = hf3.other_mem refl ∙ hb2 in
+                      ap (λ f. f a) (hmem4 ∙ ap (λ v. write_le 8 v (trunc 64 (read_sp c3.registers dst + 0 * 8)) c3.bytes) hrv
+                        ∙ ap (λ addr. write_le 8 (read_le 8 c.bytes s) addr c3.bytes) hea_d3
+                        ∙ ap (write_le 8 (read_le 8 c.bytes s) d) hb3)
+                      ∙ write_le_copy_byte 8 s d a c.bytes in
+                    let hs4 : c4.registers.x src ≡ s = hf4.other_x src refl ∙ hs3 in
+                    let hd4 : c4.registers.x dst ≡ d = hf4.other_x dst refl ∙ hd3 in
+                    let hc4 : c4.registers.x count ≡ 8 * suc q' + r = hf4.other_x count refl ∙ hc3 in
+                    exec_single_at 4 w4 code refl hpc4 ex4 tt λ c5 hpc5 (hxs5, hf5).
+                      let hs5 : c5.registers.x src ≡ trunc 64 (s + 8) = grind_qf only (hxs5, hs4, hs_le) in
+                      let hd5 : c5.registers.x dst ≡ d = hf5.other_x dst (grind_qf only hds) ∙ hd4 in
+                      let hc5 : c5.registers.x count ≡ 8 * suc q' + r = hf5.other_x count (grind_qf only hsc) ∙ hc4 in
+                      exec_single_at 5 w5 code refl hpc5 ex5 tt λ c6 hpc6 (hxd6, hf6).
+                        let hd6 : c6.registers.x dst ≡ trunc 64 (d + 8) = grind_qf only (hxd6, hd5, hd_le) in
+                        let hs6 : c6.registers.x src ≡ trunc 64 (s + 8) = hf6.other_x src (grind_qf only hds) ∙ hs5 in
+                        let hc6 : c6.registers.x count ≡ 8 * suc q' + r = hf6.other_x count (grind_qf only hdc) ∙ hc5 in
+                        exec_single_at 6 w6 code refl hpc6 ex6 tt λ c7 hpc7 (hxc7, hf7).
+                          let hc7 : c7.registers.x count ≡ 8 * q' + r = grind_qf only (hxc7, hc6, hn_lt) in
+                          let hd7 : c7.registers.x dst ≡ trunc 64 (d + 8) = hf7.other_x dst (grind_qf only hdc) ∙ hd6 in
+                          let hs7 : c7.registers.x src ≡ trunc 64 (s + 8) = hf7.other_x src (grind_qf only hsc) ∙ hs6 in
+                          exec_b_step 7 0 w7 code refl hpc7 d7 omega omega λ c8 hpc8 hf8.
+                            let hd8 : c8.registers.x dst ≡ trunc 64 (d + 8) = hf8.other_x dst refl ∙ hd7 in
+                            let hs8 : c8.registers.x src ≡ trunc 64 (s + 8) = hf8.other_x src refl ∙ hs7 in
+                            let hc8 : c8.registers.x count ≡ 8 * q' + r = hf8.other_x count refl ∙ hc7 in
+                            let hb8 : c8.bytes ≡ c4.bytes =
+                              hf8.other_mem refl ∙ hf7.other_mem refl ∙ hf6.other_mem refl ∙ hf5.other_mem refl in
+                            let hfr_step : Frame mod_r false true true c c8 =
+                              frame_trans (fweak_rw (λ _ _. refl) refl hf1)
+                                (frame_trans (fweak_rw (λ _ _. refl) refl hf2)
+                                  (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf3)
+                                    (frame_trans (fweak_rw (λ _ _. refl) refl hf4)
+                                      (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf5)
+                                        (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf6)
+                                          (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf7)
+                                            (fweak_rw (λ _ _. refl) refl hf8))))))) in
+                            and_then
+                              (ih (d + 8) (s + 8) c8 hpc8 hd8 hs8 hc8 (omega only hd_le) (omega only hs_le) (omega only hn_lt)
+                                (plain_read_shift omega hpr)
+                                (plain_write_shift omega hpw)
+                                (omega only hord))
+                              λ after (hpc_end, (hb_after, hfr_after)).
+                              arrived (hpc_end,
+                                ((λ a.
+                                   copy_step_combine d s 8 (8 * q' + r) a c.bytes c8.bytes after.bytes
+                                     (omega only hord) (λ x. ap (λ f. f x) hb8 ∙ hb4 x) hb_after
+                                   ∙ ap (λ nn. cond (in_range d nn a) (c.bytes (s + (a - d)) % 256) (c.bytes a)) omega),
+                                 frame_trans hfr_step hfr_after))) q d s c hpc hxd hxs hxn hd_le hs_le hn_lt hpr hpw hord in
+    let (hd_le0, hs_le0, hd_lt0, hs_lt0, hn_lt0, hpr0, hpw0, hord0) = pre0 in
+    let d0 = cpu0.registers.x dst in
+    let s0 = cpu0.registers.x src in
+    let n0 = cpu0.registers.x count in
+    let hpc_start : cpu0.registers.pc ≡ trunc 64 (pc0 + 4 * 0) = omega only hpc0 in
+    let hdiv : n0 ≡ 8 * (n0 / 8) + n0 % 8 = omega in
+    and_then
+      (words_loop (n0 / 8) (n0 % 8) d0 s0 cpu0 omega hpc_start (omega only hd_lt0) (omega only hs_lt0) hdiv
+        (omega only (hd_le0, hdiv)) (omega only (hs_le0, hdiv)) (omega only (hn_lt0, hdiv))
+        (subst (PlainRead rights s0) hdiv hpr0) (subst (PlainWrite rights d0) hdiv hpw0)
+        (omega only (hord0, hdiv)))
+      λ after (hpc_end, (hb_after, hf_after)).
+      arrived (hpc_end, ((λ a. hb_after a ∙ ap (λ nn. cond (in_range d0 nn a) (cpu0.bytes (s0 + (a - d0)) % 256) (cpu0.bytes a)) (sym hdiv)), hf_after))
+
+-- ---- 2. `emit_memmove` resolved 28-word loop
+
+pub exec_memmove_loop : (dst src count : ℕ)
+    (w0 w1 w2 : ℕ) (ws_up : List ℕ) (w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 : ℕ)
+    → dst < 31 → src < 31 → count < 31
+    → (dst ≡ src → ⊥) → (dst ≡ count → ⊥) → (src ≡ count → ⊥)
+    → (dst ≡ 9 → ⊥) → (src ≡ 9 → ⊥) → (count ≡ 9 → ⊥)
+    → (dst ≡ 14 → ⊥) → (src ≡ 14 → ⊥) → (count ≡ 14 → ⊥)
+    → length ws_up ≡ 15
+    → decode w0 ≡ some (add_sub_shift true true false lsl src 0 dst 14)
+    → decode w1 ≡ some (add_sub_shift true true true lsl count 0 14 31)
+    → decode w2 ≡ some (branch_cond (from_signed 64 (difference 19 2)) cc)
+    → Execs ws_up (MemcpyPre dst src count) (MemcpyPost dst src count)
+    → decode w18 ≡ some (branch_imm false (from_signed 64 (difference 28 18)))
+    → decode w19 ≡ some (add_sub_shift true false false lsl count 0 dst dst)
+    → decode w20 ≡ some (add_sub_shift true false false lsl count 0 src src)
+    → decode w21 ≡ some (compare_branch true false (from_signed 64 (difference 28 21)) count)
+    → decode w22 ≡ some (add_sub_imm 1 1 0 0 1 src src)
+    → decode w23 ≡ some (add_sub_imm 1 1 0 0 1 dst dst)
+    → decode w24 ≡ some (load_store (decode_atomic_size 0) load_u (unsigned_off 0) src 9)
+    → decode w25 ≡ some (load_store (decode_atomic_size 0) store_m (unsigned_off 0) dst 9)
+    → decode w26 ≡ some (add_sub_imm 1 1 0 0 1 count count)
+    → decode w27 ≡ some (branch_imm false (from_signed 64 (difference 21 27)))
+    → Execs ([ w0, w1, w2 ] ++ ws_up ++ [ w18, w19, w20, w21, w22, w23, w24, w25, w26, w27 ])
+        (MemmovePre dst src count) (MemmovePost dst src count)
+exec_memmove_loop dst src count w0 w1 w2 ws_up w18 w19 w20 w21 w22 w23 w24 w25 w26 w27
+    hdst hsrc hcnt hds hdc hsc hd9 hs9 hc9 hd14 hs14 hc14 hlen_up
+    d0 d1 d2 ex_up d18 d19 d20 d21 d22 d23 d24 d25 d26 d27 image rights cpu0 hpc0 code pre0 =
+    let tail_ws = [ w18, w19, w20, w21, w22, w23, w24, w25, w26, w27 ] in
+    let ws_after3 = ws_up ++ tail_ws in
+    let ws = [ w0, w1, w2 ] ++ ws_after3 in
+    let pc0 = cpu0.registers.pc in
+    let mod_r : ℕ → Bool = λ i. eqb i dst || eqb i src || eqb i count || eqb i 9 || eqb i 14 in
+    let code_after3 : Loaded image (trunc 64 (pc0 + 4 * 3)) ws_after3 =
+      load_second [ w0, w1, w2 ] ws_after3 code in
+    let code_up : Loaded image (trunc 64 (pc0 + 4 * 3)) ws_up =
+      load_first ws_up tail_ws code_after3 in
+    let code_tail : Loaded image (trunc 64 (pc0 + 4 * 18)) tail_ws =
+      subst (λ p. Loaded image p tail_ws)
+        (ap (λ l. trunc 64 (trunc 64 (pc0 + 4 * 3) + 4 * l)) hlen_up ∙ omega)
+        (load_second ws_up tail_ws code_after3) in
+    let ex0 = exec_sub_reg w0 14 dst src omega hdst hsrc d0 in
+    let ex19 = exec_add_reg_lsl w19 dst dst count 0 hdst hdst hcnt omega d19 in
+    let ex20 = exec_add_reg_lsl w20 src src count 0 hsrc hsrc hcnt omega d20 in
+    let ex22 = exec_add_sub_imm_gpr w22 1 src src 1 omega hsrc hsrc omega d22 in
+    let ex23 = exec_add_sub_imm_gpr w23 1 dst dst 1 omega hdst hdst omega d23 in
+    let ex24 = exec_ldr_uoff w24 0 9 src 0 omega omega (omega only hsrc) d24 in
+    let ex25 = exec_str_uoff w25 0 9 dst 0 omega omega (omega only hdst) d25 in
+    let ex26 = exec_add_sub_imm_gpr w26 1 count count 1 omega hcnt hcnt omega d26 in
+    let hlen_all : length ws ≡ 28 =
+      let h1 : length (ws_up ++ tail_ws) ≡ length ws_up + length tail_ws =
+        sym (length_both ws_up tail_ws) in
+      omega only (h1, hlen_up) in
+    let hpc_end_eq : trunc 64 (pc0 + 4 * 28) ≡ trunc 64 (pc0 + 4 * length ws) =
+      ap (λ l. trunc 64 (pc0 + 4 * l)) (sym hlen_all) in
+    -- Backward 1-byte loop in `tail_ws` (relative indices 3..9, exit at 10 ≡ global 28).
+    let down_loop : (m d_base s_base : ℕ) (c : Cpu Registers)
+        → s_base ≤ d_base
+        → d_base + m ≤ 2 ^ 64 → s_base + m ≤ 2 ^ 64 → m < 2 ^ 64
+        → c.registers.pc ≡ trunc 64 (trunc 64 (pc0 + 4 * 18) + 4 * 3)
+        → c.registers.x dst ≡ trunc 64 (d_base + m)
+        → c.registers.x src ≡ trunc 64 (s_base + m)
+        → c.registers.x count ≡ m
+        → PlainRead rights s_base m
+        → PlainWrite rights d_base m
+        → Reaches image rights
+            (λ after.
+              (after.registers.pc ≡ trunc 64 (trunc 64 (pc0 + 4 * 18) + 4 * 10))
+              × (((a : ℕ) → after.bytes a ≡ cond (in_range d_base m a) (c.bytes (s_base + (a - d_base)) % 256) (c.bytes a))
+                × Frame mod_r false true true c after))
+            c = λ m d_base s_base c hsle hd_le hs_le hm_lt hpc hxd hxs hxc hpr hpw.
+      nat_ind
+        (λ k. (c : Cpu Registers) → d_base + k ≤ 2 ^ 64 → s_base + k ≤ 2 ^ 64 → k < 2 ^ 64 → c.registers.pc ≡ trunc 64 (trunc 64 (pc0 + 4 * 18) + 4 * 3) → c.registers.x dst ≡ trunc 64 (d_base + k) → c.registers.x src ≡ trunc 64 (s_base + k) → c.registers.x count ≡ k → PlainRead rights s_base k → PlainWrite rights d_base k → Reaches image rights (λ after. (after.registers.pc ≡ trunc 64 (trunc 64 (pc0 + 4 * 18) + 4 * 10)) × (((a : ℕ) → after.bytes a ≡ cond (in_range d_base k a) (c.bytes (s_base + (a - d_base)) % 256) (c.bytes a)) × Frame mod_r false true true c after)) c)
+        (λ c _ _ _ hpc _ _ hxc _ _.
+            let d21' : decode w21 ≡ some (compare_branch true false (from_signed 64 (difference 10 3)) count) =
+              d21 ∙ ap (λ z. some (compare_branch true false (from_signed 64 z) count)) (diff_shift 18 10 3) in
+            exec_cbz_step 3 10 w21 count hcnt code_tail refl hpc d21' omega omega λ c1 hpc1 hf1.
+              let htk : eqb (trunc 64 (c.registers.x count)) 0 ≡ true = grind_qf only hxc in
+              arrived (hpc1 ∙ grind_qf only htk,
+                ((λ a. ap (λ f. f a) (hf1.other_mem refl) ∙ grind_qf only (in_range_zero d_base a)), fweak_rw (λ _ _. refl) refl hf1)))
+        (λ k ih c hd_le hs_le hm_lt hpc hxd hxs hxc hpr hpw.
+            let d21' : decode w21 ≡ some (compare_branch true false (from_signed 64 (difference 10 3)) count) =
+              d21 ∙ ap (λ z. some (compare_branch true false (from_signed 64 z) count)) (diff_shift 18 10 3) in
+            let d27' : decode w27 ≡ some (branch_imm false (from_signed 64 (difference 3 9))) =
+              d27 ∙ ap (λ z. some (branch_imm false (from_signed 64 z))) (diff_shift 18 3 9) in
+            exec_cbz_step 3 10 w21 count hcnt code_tail refl hpc d21' omega omega λ c1 hpc1 hf1.
+              let hntk : eqb (trunc 64 (c.registers.x count)) 0 ≡ false = grind_qf only (hxc, hm_lt) in
+              let hpc1' : c1.registers.pc ≡ trunc 64 (trunc 64 (pc0 + 4 * 18) + 4 * 4) = hpc1 ∙ grind_qf only hntk in
+              let hs1 : c1.registers.x src ≡ trunc 64 (s_base + suc k) = hf1.other_x src refl ∙ hxs in
+              let hd1 : c1.registers.x dst ≡ trunc 64 (d_base + suc k) = hf1.other_x dst refl ∙ hxd in
+              let hc1 : c1.registers.x count ≡ suc k = hf1.other_x count refl ∙ hxc in
+              exec_single_at 4 w22 code_tail refl hpc1' ex22 tt λ c2 hpc2 (hxs2, hf2).
+                let hs2 : c2.registers.x src ≡ s_base + k = grind_qf only (hxs2, hsrc, hs1, hs_le) in
+                let hd2 : c2.registers.x dst ≡ trunc 64 (d_base + suc k) = hf2.other_x dst (grind_qf only hds) ∙ hd1 in
+                let hc2 : c2.registers.x count ≡ suc k = hf2.other_x count (grind_qf only hsc) ∙ hc1 in
+                exec_single_at 5 w23 code_tail refl hpc2 ex23 tt λ c3 hpc3 (hxd3, hf3).
+                  let hd3 : c3.registers.x dst ≡ d_base + k = grind_qf only (hxd3, hdst, hd2, hd_le) in
+                  let hs3 : c3.registers.x src ≡ s_base + k = hf3.other_x src (grind_qf only hds) ∙ hs2 in
+                  let hc3 : c3.registers.x count ≡ suc k = hf3.other_x count (grind_qf only hdc) ∙ hc2 in
+                  let hsp_s3 : sp_aligned c3.registers src ≡ true = grind_qf only hsrc in
+                  let hea_s3 : trunc 64 (read_sp c3.registers src + 0 * 1) ≡ s_base + k =
+                    grind_qf only (hsrc, hs3, hs_le) in
+                  let hread3 : all_read rights (trunc 64 (read_sp c3.registers src + 0 * 1)) 1 ≡ true =
+                    subst (λ addr. all_read rights addr 1 ≡ true) (sym hea_s3) (hpr k 1 omega) in
+                  exec_single_at 6 w24 code_tail refl hpc3 ex24 (hsp_s3, hread3) λ c4 hpc4 (hx9, hf4).
+                    let hsp_d4 : sp_aligned c4.registers dst ≡ true = grind_qf only hdst in
+                    let hd4 : c4.registers.x dst ≡ d_base + k = hf4.other_x dst (grind_qf only hd9) ∙ hd3 in
+                    let hs4 : c4.registers.x src ≡ s_base + k = hf4.other_x src (grind_qf only hs9) ∙ hs3 in
+                    let hc4 : c4.registers.x count ≡ suc k = hf4.other_x count (grind_qf only hc9) ∙ hc3 in
+                    let hea_d4 : trunc 64 (read_sp c4.registers dst + 0 * 1) ≡ d_base + k =
+                      grind_qf only (hdst, hd4, hd_le) in
+                    let hwrite4 : all_write rights (trunc 64 (read_sp c4.registers dst + 0 * 1)) 1 ≡ true =
+                      subst (λ addr. all_write rights addr 1 ≡ true) (sym hea_d4) (hpw k 1 omega) in
+                    let hb3 : c3.bytes ≡ c.bytes = hf3.other_mem refl ∙ hf2.other_mem refl ∙ hf1.other_mem refl in
+                    let hx9_val : c4.registers.x 9 ≡ read_le 1 c.bytes (s_base + k) =
+                      hx9 ∙ ap (λ bs. read_le 1 bs (trunc 64 (read_sp c3.registers src + 0 * 1))) hb3
+                      ∙ ap (read_le 1 c.bytes) hea_s3 in
+                    exec_single_at 7 w25 code_tail refl hpc4 ex25 (hsp_d4, hwrite4) λ c5 hpc5 (hmem5, hf5).
+                      let hb5 : (a : ℕ) → c5.bytes a ≡ cond (in_range (d_base + k) 1 a) (c.bytes ((s_base + k) + (a - (d_base + k))) % 256) (c.bytes a) = λ a.
+                        let hrv : trunc 32 (read_xzr c4.registers 9) ≡ read_le 1 c.bytes (s_base + k) =
+                          grind_qf only hx9_val in
+                        let hb4 : c4.bytes ≡ c.bytes = hf4.other_mem refl ∙ hb3 in
+                        ap (λ f. f a) (hmem5 ∙ ap (λ v. write_le 1 v (trunc 64 (read_sp c4.registers dst + 0 * 1)) c4.bytes) hrv
+                          ∙ ap (λ addr. write_le 1 (read_le 1 c.bytes (s_base + k)) addr c4.bytes) hea_d4
+                          ∙ ap (write_le 1 (read_le 1 c.bytes (s_base + k)) (d_base + k)) hb4)
+                        ∙ write_le_copy_byte 1 (s_base + k) (d_base + k) a c.bytes in
+                      let hd5 : c5.registers.x dst ≡ d_base + k = hf5.other_x dst refl ∙ hd4 in
+                      let hs5 : c5.registers.x src ≡ s_base + k = hf5.other_x src refl ∙ hs4 in
+                      let hc5 : c5.registers.x count ≡ suc k = hf5.other_x count refl ∙ hc4 in
+                      exec_single_at 8 w26 code_tail refl hpc5 ex26 tt λ c6 hpc6 (hxc6, hf6).
+                        let hc6 : c6.registers.x count ≡ k = grind_qf only (hxc6, hcnt, hc5, hm_lt) in
+                        let hd6 : c6.registers.x dst ≡ d_base + k = hf6.other_x dst (grind_qf only hdc) ∙ hd5 in
+                        let hs6 : c6.registers.x src ≡ s_base + k = hf6.other_x src (grind_qf only hsc) ∙ hs5 in
+                        exec_b_step 9 3 w27 code_tail refl hpc6 d27' omega omega λ c7 hpc7 hf7.
+                          let hd7 : c7.registers.x dst ≡ trunc 64 (d_base + k) =
+                            hf7.other_x dst refl ∙ hd6 ∙ omega only hd_le in
+                          let hs7 : c7.registers.x src ≡ trunc 64 (s_base + k) =
+                            hf7.other_x src refl ∙ hs6 ∙ omega only hs_le in
+                          let hc7 : c7.registers.x count ≡ k = hf7.other_x count refl ∙ hc6 in
+                          let hb7 : c7.bytes ≡ c5.bytes = hf7.other_mem refl ∙ hf6.other_mem refl in
+                          let hfr_step : Frame mod_r false true true c c7 =
+                            frame_trans (fweak_rw (λ _ _. refl) refl hf1)
+                              (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf2)
+                                (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf3)
+                                  (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf4)
+                                    (frame_trans (fweak_rw (λ _ _. refl) refl hf5)
+                                      (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf6)
+                                        (fweak_rw (λ _ _. refl) refl hf7)))))) in
+                          and_then
+                            (ih c7 (omega only hd_le) (omega only hs_le) (omega only hm_lt)
+                              hpc7 hd7 hs7 hc7 (plain_read_prefix omega hpr) (plain_write_prefix omega hpw))
+                            λ after (hpc_end, (hb_after, hfr_after)).
+                              arrived (hpc_end,
+                                ((λ a.
+                                   copy_down_combine d_base s_base k a c.bytes c7.bytes after.bytes hsle
+                                     (λ x. ap (λ f. f x) hb7 ∙ hb5 x) hb_after),
+                                 frame_trans hfr_step hfr_after))) m c hd_le hs_le hm_lt hpc hxd hxs hxc hpr hpw in
+    -- Entry: `sub_reg(14, dst, src); cmp_reg(14, count); b_cond(Lo, 19)`
+    let (hd_le, hs_le, hd_lt, hs_lt, hn_lt, hpr, hpw) = pre0 in
+    let d0_v = cpu0.registers.x dst in
+    let s0_v = cpu0.registers.x src in
+    let n0_v = cpu0.registers.x count in
+    let hpc_start : cpu0.registers.pc ≡ trunc 64 (pc0 + 4 * 0) = omega only hpc0 in
+    exec_single_at 0 w0 code refl hpc_start ex0 tt λ c1 hpc1 (hx14, hf1).
+      let hd1 : c1.registers.x dst ≡ d0_v = hf1.other_x dst (grind_qf only hd14) in
+      let hs1 : c1.registers.x src ≡ s0_v = hf1.other_x src (grind_qf only hs14) in
+      let hc1 : c1.registers.x count ≡ n0_v = hf1.other_x count (grind_qf only hc14) in
+      let hx14' : c1.registers.x 14 ≡ trunc 64 (d0_v + (2 ^ 64 - s0_v)) =
+        hx14 ∙ grind_qf only (hd_lt, hs_lt) in
+      exec_cmp_reg_step 1 w1 14 count omega hcnt code refl hpc1 d1 λ c2 hpc2 hcf2 _ hf2.
+        let hd2 : c2.registers.x dst ≡ d0_v = hf2.other_x dst refl ∙ hd1 in
+        let hs2 : c2.registers.x src ≡ s0_v = hf2.other_x src refl ∙ hs1 in
+        let hc2 : c2.registers.x count ≡ n0_v = hf2.other_x count refl ∙ hc1 in
+        exec_bcond_step 2 19 w2 cc code refl hpc2 d2 omega omega λ c3 hpc3 hf3.
+          let hd3 : c3.registers.x dst ≡ d0_v = hf3.other_x dst refl ∙ hd2 in
+          let hs3 : c3.registers.x src ≡ s0_v = hf3.other_x src refl ∙ hs2 in
+          let hc3 : c3.registers.x count ≡ n0_v = hf3.other_x count refl ∙ hc2 in
+          let hb3 : c3.bytes ≡ cpu0.bytes = hf3.other_mem refl ∙ hf2.other_mem refl ∙ hf1.other_mem refl in
+          let hf03 : Frame mod_r false true true cpu0 c3 =
+            frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf1)
+              (frame_trans (fweak_rw (λ _ _. refl) refl hf2) (fweak_rw (λ _ _. refl) refl hf3)) in
+          let hcmp : ((d0_v < s0_v) ⊎ (s0_v + n0_v ≤ d0_v)) ⊎ ((s0_v ≤ d0_v) × (d0_v < s0_v + n0_v)) = omega in
+          elim hcmp [
+            | inl hfwd ↦
+                let hct : c2.registers.nzcv.c ≡ true =
+                  hcf2 ∙ grind_qf only (hx14', hc1, hd_lt, hs_lt, hn_lt, hs_le, hfwd) in
+                let hpc3' : c3.registers.pc ≡ trunc 64 (pc0 + 4 * 3) = hpc3 ∙ grind_qf only hct in
+                let hpc3_lt : c3.registers.pc < 2 ^ 64 = subst (λ p. p < 2 ^ 64) (sym hpc3') omega in
+                let code_up' : Loaded image c3.registers.pc ws_up =
+                  subst (λ p. Loaded image p ws_up) (sym hpc3') code_up in
+                let hpre_up : MemcpyPre dst src count rights c3 =
+                  (omega only (hd3, hc3, hd_le),
+                   omega only (hs3, hc3, hs_le),
+                   omega only (hd3, hd_lt),
+                   omega only (hs3, hs_lt),
+                   omega only (hc3, hn_lt),
+                   subst (λ x. PlainRead rights x (c3.registers.x count)) (sym hs3)
+                     (subst (λ y. PlainRead rights s0_v y) (sym hc3) hpr),
+                   subst (λ x. PlainWrite rights x (c3.registers.x count)) (sym hd3)
+                     (subst (λ y. PlainWrite rights d0_v y) (sym hc3) hpw),
+                   omega only (hd3, hs3, hc3, hfwd)) in
+                and_then (ex_up image rights c3 hpc3_lt code_up' hpre_up) λ c4 (hpc4, (hb4, hf4)).
+                  let hpc4' : c4.registers.pc ≡ trunc 64 (trunc 64 (pc0 + 4 * 18) + 4 * 0) =
+                    hpc4 ∙ ap (λ p. trunc 64 (p + 4 * length ws_up)) hpc3'
+                    ∙ ap (λ l. trunc 64 (trunc 64 (pc0 + 4 * 3) + 4 * l)) hlen_up ∙ omega in
+                  let d18' : decode w18 ≡ some (branch_imm false (from_signed 64 (difference 10 0))) =
+                    d18 ∙ ap (λ z. some (branch_imm false (from_signed 64 z))) (diff_shift 18 10 0) in
+                  exec_b_step 0 10 w18 code_tail refl hpc4' d18' omega omega λ c5 hpc5 hf5.
+                    let hpc5' : c5.registers.pc ≡ trunc 64 (pc0 + 4 * length ws) =
+                      hpc5 ∙ omega ∙ hpc_end_eq in
+                    let hf45 : Frame mod_r false true true c3 c5 =
+                      frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf4) (fweak_rw (λ _ _. refl) refl hf5) in
+                    arrived (hpc5',
+                      ((λ a.
+                         ap (λ f. f a) (hf5.other_mem refl) ∙ hb4 a
+                         ∙ ap (λ dd. cond (in_range dd (c3.registers.x count) a) (c3.bytes (c3.registers.x src + (a - dd)) % 256) (c3.bytes a)) hd3
+                         ∙ ap (λ ss. cond (in_range d0_v (c3.registers.x count) a) (c3.bytes (ss + (a - d0_v)) % 256) (c3.bytes a)) hs3
+                         ∙ ap (λ nn. cond (in_range d0_v nn a) (c3.bytes (s0_v + (a - d0_v)) % 256) (c3.bytes a)) hc3
+                         ∙ ap (λ bs. cond (in_range d0_v n0_v a) (bs (s0_v + (a - d0_v)) % 256) (bs a)) hb3),
+                       frame_trans hf03 hf45))
+            | inr (hsle, hlt) ↦
+                let hcf : c2.registers.nzcv.c ≡ false =
+                  hcf2 ∙ grind_qf only (hx14', hc1, hd_lt, hs_lt, hn_lt, hsle, hlt) in
+                let hpc3_19 : c3.registers.pc ≡ trunc 64 (pc0 + 4 * 19) = hpc3 ∙ grind_qf only hcf in
+                let hpc3' : c3.registers.pc ≡ trunc 64 (trunc 64 (pc0 + 4 * 18) + 4 * 1) = hpc3_19 ∙ omega in
+                exec_single_at 1 w19 code_tail refl hpc3' ex19 tt λ c4 hpc4 (hxd4, hf4).
+                  let hd4 : c4.registers.x dst ≡ trunc 64 (d0_v + n0_v) = grind_qf only (hxd4, hd3, hc3) in
+                  let hs4 : c4.registers.x src ≡ s0_v = hf4.other_x src (grind_qf only hds) ∙ hs3 in
+                  let hc4 : c4.registers.x count ≡ n0_v = hf4.other_x count (grind_qf only hdc) ∙ hc3 in
+                  exec_single_at 2 w20 code_tail refl hpc4 ex20 tt λ c5 hpc5 (hxs5, hf5).
+                    let hs5 : c5.registers.x src ≡ trunc 64 (s0_v + n0_v) = grind_qf only (hxs5, hs4, hc4) in
+                    let hd5 : c5.registers.x dst ≡ trunc 64 (d0_v + n0_v) = hf5.other_x dst (grind_qf only hds) ∙ hd4 in
+                    let hc5 : c5.registers.x count ≡ n0_v = hf5.other_x count (grind_qf only hsc) ∙ hc4 in
+                    let hb5 : c5.bytes ≡ cpu0.bytes = hf5.other_mem refl ∙ hf4.other_mem refl ∙ hb3 in
+                    let hf05 : Frame mod_r false true true cpu0 c5 =
+                      frame_trans hf03
+                        (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf4)
+                          (fweak_rw (λ i hi. grind_qf only hi) refl hf5)) in
+                    and_then (down_loop n0_v d0_v s0_v c5 hsle hd_le hs_le hn_lt hpc5 hd5 hs5 hc5 hpr hpw)
+                      λ after (hpc_end, (hb_after, hfr_after)).
+                        arrived (hpc_end ∙ omega ∙ hpc_end_eq,
+                          ((λ a. hb_after a ∙ ap (λ bs. cond (in_range d0_v n0_v a) (bs (s0_v + (a - d0_v)) % 256) (bs a)) hb5),
+                           frame_trans hf05 hfr_after))
+          ]
+
+-- ---- 3. `emit_memset` resolved loop (`[w_uxt] ++ ws_load ++ [w_mul] ++ [w0..w10]`)
+
+pub exec_memset_loop : (dst val count : ℕ)
+    (w_uxt : ℕ) (ws_load : List ℕ) (w_mul w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 : ℕ)
+    → dst < 31 → val < 31 → count < 31
+    → (dst ≡ count → ⊥)
+    → (dst ≡ 9 → ⊥) → (count ≡ 9 → ⊥)
+    → (dst ≡ 14 → ⊥) → (count ≡ 14 → ⊥) → (val ≡ 14 → ⊥)
+    → decode w_uxt ≡ some (bitfield true ubfm 0 7 val 9)
+    → Execs ws_load (λ _ _. Unit)
+        (λ before after.
+          (after.registers.x 14 ≡ 0x0101010101010101)
+          × Frame (λ i. eqb i 14) false false false before after)
+    → decode w_mul ≡ some (mul_add_sub true false 14 31 9 9)
+    → decode w0 ≡ some (add_sub_imm 1 1 1 0 8 count 31)
+    → decode w1 ≡ some (branch_cond (from_signed 64 (difference 6 1)) cc)
+    → decode w2 ≡ some (load_store (decode_atomic_size 3) store_m (unsigned_off 0) dst 9)
+    → decode w3 ≡ some (add_sub_imm 1 0 0 0 8 dst dst)
+    → decode w4 ≡ some (add_sub_imm 1 1 0 0 8 count count)
+    → decode w5 ≡ some (branch_imm false (from_signed 64 (difference 0 5)))
+    → decode w6 ≡ some (compare_branch true false (from_signed 64 (difference 11 6)) count)
+    → decode w7 ≡ some (load_store (decode_atomic_size 0) store_m (unsigned_off 0) dst 9)
+    → decode w8 ≡ some (add_sub_imm 1 0 0 0 1 dst dst)
+    → decode w9 ≡ some (add_sub_imm 1 1 0 0 1 count count)
+    → decode w10 ≡ some (branch_imm false (from_signed 64 (difference 6 10)))
+    → Execs (([ w_uxt ] ++ ws_load ++ [ w_mul ]) ++ [ w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10 ])
+        (MemsetPre dst count) (MemsetPost dst val count)
+exec_memset_loop dst val count w_uxt ws_load w_mul w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10
+    hdst hval hcnt hdc hd9 hc9 hd14 hc14 hv14 d_uxt ex_load d_mul
+    d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 =
+    let mod_r : ℕ → Bool = λ i. eqb i dst || eqb i count || eqb i 9 || eqb i 14 in
+    let ex_uxt = exec_ubfm_low w_uxt 9 val 7 omega (omega only hval) omega d_uxt in
+    let ex_mul = exec_mul w_mul 9 9 14 omega omega omega d_mul in
+    let ex_pre : Execs ([ w_uxt ] ++ ws_load ++ [ w_mul ]) (MemsetPre dst count)
+        (λ before after.
+          (after.registers.x 9 ≡ (before.registers.x val % 256) * 0x0101010101010101)
+          × (after.registers.x dst ≡ before.registers.x dst)
+          × (after.registers.x count ≡ before.registers.x count)
+          × (after.bytes ≡ before.bytes)
+          × Frame mod_r false true true before after) =
+      let ex_step23 : Execs (ws_load ++ [ w_mul ]) (λ _ _. Unit)
+          (λ c1 c3.
+            (c3.registers.x 9 ≡ trunc 64 (c1.registers.x 9 * 0x0101010101010101))
+            × (c3.registers.x dst ≡ c1.registers.x dst)
+            × (c3.registers.x count ≡ c1.registers.x count)
+            × (c3.bytes ≡ c1.bytes)
+            × Frame mod_r false true true c1 c3) =
+        exec_conseq (ws_load ++ [ w_mul ]) (λ _ _ _. tt)
+          (λ c1 c3 (c2, (hx14, hf2), (hx9m, hf3)).
+            let hx9_eq : c3.registers.x 9 ≡ trunc 64 (c1.registers.x 9 * 0x0101010101010101) =
+              hx9m
+              ∙ ap (λ x. trunc 64 (x * c2.registers.x 14)) (hf2.other_x 9 refl)
+              ∙ ap (λ y. trunc 64 (c1.registers.x 9 * y)) hx14 in
+            (hx9_eq,
+             hf3.other_x dst (grind_qf only hd9) ∙ hf2.other_x dst (grind_qf only hd14),
+             hf3.other_x count (grind_qf only hc9) ∙ hf2.other_x count (grind_qf only hc14),
+             hf3.other_mem refl ∙ hf2.other_mem refl,
+             frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf2)
+               (fweak_rw (λ i hi. grind_qf only hi) refl hf3)))
+          (exec_seq ws_load [ w_mul ] ex_load (λ _ _ _ _ _. tt) ex_mul) in
+      exec_conseq ([ w_uxt ] ++ ws_load ++ [ w_mul ]) (λ _ _ _. tt)
+        (λ c0 c3 (c1, (hx9_1, hf1), (hx9_3, hd23, hc23, hb23, hf23)).
+          let hx9_2 : c1.registers.x 9 ≡ c0.registers.x val % 256 =
+            hx9_1 ∙ grind_qf only hval in
+          let hx9_val : c3.registers.x 9 ≡ (c0.registers.x val % 256) * 0x0101010101010101 =
+            hx9_3 ∙ ap (λ x. trunc 64 (x * 0x0101010101010101)) hx9_2 ∙ omega in
+          (hx9_val,
+           hd23 ∙ hf1.other_x dst (grind_qf only hd9),
+           hc23 ∙ hf1.other_x count (grind_qf only hc9),
+           hb23 ∙ hf1.other_mem refl,
+           frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf1) hf23))
+        (exec_seq [ w_uxt ] (ws_load ++ [ w_mul ]) ex_uxt (λ _ _ _ _ _. tt) ex_step23) in
+    let ex2 = exec_str_uoff w2 3 9 dst 0 omega omega (omega only hdst) d2 in
+    let ex3 = exec_add_sub_imm_gpr w3 0 dst dst 8 omega hdst hdst omega d3 in
+    let ex4 = exec_add_sub_imm_gpr w4 1 count count 8 omega hcnt hcnt omega d4 in
+    let ex7 = exec_str_uoff w7 0 9 dst 0 omega omega (omega only hdst) d7 in
+    let ex8 = exec_add_sub_imm_gpr w8 0 dst dst 1 omega hdst hdst omega d8 in
+    let ex9 = exec_add_sub_imm_gpr w9 1 count count 1 omega hcnt hcnt omega d9 in
+    let ex_loop : Execs [ w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10 ]
+        (λ rights cpu.
+          (b : ℕ) × (cpu.registers.x 9 ≡ (b % 256) * 0x0101010101010101) × MemsetPre dst count rights cpu)
+        (λ before after.
+          (b : ℕ) → before.registers.x 9 ≡ (b % 256) * 0x0101010101010101
+          → ((a : ℕ) → after.bytes a ≡ cond (in_range (before.registers.x dst) (before.registers.x count) a) (b % 256) (before.bytes a))
+            × Frame mod_r false true true before after) =
+      λ image rights cpu0 hpc0 code (b0, hb0, (hd_le0, hd_lt0, hn_lt0, hpw0)).
+        let pc0 = cpu0.registers.pc in
+        let bytes_loop : (n d : ℕ) (c : Cpu Registers)
+            → c.registers.pc ≡ trunc 64 (pc0 + 4 * 6)
+            → c.registers.x dst ≡ trunc 64 d
+            → c.registers.x count ≡ n
+            → c.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101
+            → d + n ≤ 2 ^ 64 → n < 2 ^ 64 → PlainWrite rights d n
+            → Reaches image rights
+                (λ after.
+                  (after.registers.pc ≡ trunc 64 (pc0 + 4 * 11))
+                  × (((a : ℕ) → after.bytes a ≡ cond (in_range d n a) (b0 % 256) (c.bytes a))
+                    × Frame mod_r false true true c after))
+                c =
+          nat_ind
+            (λ k. (d : ℕ) (c : Cpu Registers) → c.registers.pc ≡ trunc 64 (pc0 + 4 * 6) → c.registers.x dst ≡ trunc 64 d → c.registers.x count ≡ k → c.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101 → d + k ≤ 2 ^ 64 → k < 2 ^ 64 → PlainWrite rights d k → Reaches image rights (λ after. (after.registers.pc ≡ trunc 64 (pc0 + 4 * 11)) × (((a : ℕ) → after.bytes a ≡ cond (in_range d k a) (b0 % 256) (c.bytes a)) × Frame mod_r false true true c after)) c)
+            (λ d c hpc _ hxn _ _ _ _.
+                exec_cbz_step 6 11 w6 count hcnt code refl hpc d6 omega omega λ c1 hpc1 hf1.
+                  let htk : eqb (trunc 64 (c.registers.x count)) 0 ≡ true = grind_qf only hxn in
+                  arrived (hpc1 ∙ grind_qf only htk,
+                    ((λ a. ap (λ f. f a) (hf1.other_mem refl) ∙ grind_qf only (in_range_zero d a)), fweak_rw (λ _ _. refl) refl hf1)))
+            (λ m ih d c hpc hxd hxn hx9 hd_le hn_lt hpw.
+                exec_cbz_step 6 11 w6 count hcnt code refl hpc d6 omega omega λ c1 hpc1 hf1.
+                  let hntk : eqb (trunc 64 (c.registers.x count)) 0 ≡ false = grind_qf only (hxn, hn_lt) in
+                  let hpc1' : c1.registers.pc ≡ trunc 64 (pc0 + 4 * 7) = hpc1 ∙ grind_qf only hntk in
+                  let hd1 : c1.registers.x dst ≡ d = hf1.other_x dst refl ∙ hxd ∙ omega only hd_le in
+                  let hc1 : c1.registers.x count ≡ suc m = hf1.other_x count refl ∙ hxn in
+                  let hx9_1 : c1.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101 = hf1.other_x 9 refl ∙ hx9 in
+                  let hsp_d1 : sp_aligned c1.registers dst ≡ true = grind_qf only hdst in
+                  let hea_d1 : trunc 64 (read_sp c1.registers dst + 0 * 1) ≡ d =
+                    grind_qf only (hdst, hd1, hd_le) in
+                  let hwrite1 : all_write rights (trunc 64 (read_sp c1.registers dst + 0 * 1)) 1 ≡ true =
+                    subst (λ addr. all_write rights addr 1 ≡ true) (sym hea_d1) (pw0 1 omega hpw) in
+                  exec_single_at 7 w7 code refl hpc1' ex7 (hsp_d1, hwrite1) λ c2 hpc2 (hmem2, hf2).
+                    let hb2 : (a : ℕ) → c2.bytes a ≡ cond (in_range d 1 a) (b0 % 256) (c.bytes a) = λ a.
+                      let hrv : trunc 32 (read_xzr c1.registers 9) % 256 ≡ ((b0 % 256) * 0x0101010101010101) % 256 =
+                        grind_qf only hx9_1 in
+                      ap (λ f. f a) (hmem2 ∙ ap (λ addr. write_le 1 (trunc 32 (read_xzr c1.registers 9)) addr c1.bytes) hea_d1
+                        ∙ ap (write_le 1 (trunc 32 (read_xzr c1.registers 9)) d) (hf1.other_mem refl))
+                      ∙ grind_qf only hrv ∙ write_le_fill_1 b0 d a c.bytes in
+                    let hd2 : c2.registers.x dst ≡ d = hf2.other_x dst refl ∙ hd1 in
+                    let hc2 : c2.registers.x count ≡ suc m = hf2.other_x count refl ∙ hc1 in
+                    let hx9_2 : c2.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101 = hf2.other_x 9 refl ∙ hx9_1 in
+                    exec_single_at 8 w8 code refl hpc2 ex8 tt λ c3 hpc3 (hxd3, hf3).
+                      let hd3 : c3.registers.x dst ≡ trunc 64 (d + 1) = grind_qf only (hxd3, hd2, hd_le) in
+                      let hc3 : c3.registers.x count ≡ suc m = hf3.other_x count (grind_qf only hdc) ∙ hc2 in
+                      let hx9_3 : c3.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101 = hf3.other_x 9 (grind_qf only hd9) ∙ hx9_2 in
+                      exec_single_at 9 w9 code refl hpc3 ex9 tt λ c4 hpc4 (hxc4, hf4).
+                        let hc4 : c4.registers.x count ≡ m = grind_qf only (hxc4, hc3, hn_lt) in
+                        let hd4 : c4.registers.x dst ≡ trunc 64 (d + 1) = hf4.other_x dst (grind_qf only hdc) ∙ hd3 in
+                        let hx9_4 : c4.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101 = hf4.other_x 9 (grind_qf only hc9) ∙ hx9_3 in
+                        exec_b_step 10 6 w10 code refl hpc4 d10 omega omega λ c5 hpc5 hf5.
+                          let hd5 : c5.registers.x dst ≡ trunc 64 (d + 1) = hf5.other_x dst refl ∙ hd4 in
+                          let hc5 : c5.registers.x count ≡ m = hf5.other_x count refl ∙ hc4 in
+                          let hx9_5 : c5.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101 = hf5.other_x 9 refl ∙ hx9_4 in
+                          let hb5 : c5.bytes ≡ c2.bytes = hf5.other_mem refl ∙ hf4.other_mem refl ∙ hf3.other_mem refl in
+                          let hfr_step : Frame mod_r false true true c c5 =
+                            frame_trans (fweak_rw (λ _ _. refl) refl hf1)
+                              (frame_trans (fweak_rw (λ _ _. refl) refl hf2)
+                                (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf3)
+                                  (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf4)
+                                    (fweak_rw (λ _ _. refl) refl hf5)))) in
+                          and_then (ih (d + 1) c5 hpc5 hd5 hc5 hx9_5 (omega only hd_le) (omega only hn_lt) (plain_write_shift omega hpw))
+                            λ after (hpc_end, (hb_after, hfr_after)).
+                            arrived (hpc_end,
+                              ((λ a.
+                                 fill_step_combine d b0 1 m a c.bytes c5.bytes after.bytes
+                                   (λ x. ap (λ f. f x) hb5 ∙ hb2 x) hb_after
+                                 ∙ ap (λ nn. cond (in_range d nn a) (b0 % 256) (c.bytes a)) omega),
+                               frame_trans hfr_step hfr_after))) in
+        let words_loop : (q r d : ℕ) (c : Cpu Registers)
+            → r < 8
+            → c.registers.pc ≡ trunc 64 (pc0 + 4 * 0)
+            → c.registers.x dst ≡ trunc 64 d
+            → c.registers.x count ≡ 8 * q + r
+            → c.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101
+            → d + (8 * q + r) ≤ 2 ^ 64 → 8 * q + r < 2 ^ 64 → PlainWrite rights d (8 * q + r)
+            → Reaches image rights
+                (λ after.
+                  (after.registers.pc ≡ trunc 64 (pc0 + 4 * 11))
+                  × (((a : ℕ) → after.bytes a ≡ cond (in_range d (8 * q + r) a) (b0 % 256) (c.bytes a))
+                    × Frame mod_r false true true c after))
+                c = λ q r d c hr hpc hxd hxn hx9 hd_le hn_lt hpw.
+          nat_ind
+            (λ k. (d : ℕ) (c : Cpu Registers) → c.registers.pc ≡ trunc 64 (pc0 + 4 * 0) → c.registers.x dst ≡ trunc 64 d → c.registers.x count ≡ 8 * k + r → c.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101 → d + (8 * k + r) ≤ 2 ^ 64 → 8 * k + r < 2 ^ 64 → PlainWrite rights d (8 * k + r) → Reaches image rights (λ after. (after.registers.pc ≡ trunc 64 (pc0 + 4 * 11)) × (((a : ℕ) → after.bytes a ≡ cond (in_range d (8 * k + r) a) (b0 % 256) (c.bytes a)) × Frame mod_r false true true c after)) c)
+            (λ d c hpc hxd hxn hx9 hd_le hn_lt hpw.
+                exec_cmp_imm_step 0 w0 count 8 hcnt omega code refl hpc d0 λ c1 hpc1 hcf1 _ hf1.
+                  let hcf : c1.registers.nzcv.c ≡ false = hcf1 ∙ grind_qf only (hxn, hr) in
+                  exec_bcond_step 1 6 w1 cc code refl hpc1 d1 omega omega λ c2 hpc2 hf2.
+                    let hpc2' : c2.registers.pc ≡ trunc 64 (pc0 + 4 * 6) = hpc2 ∙ grind_qf only hcf in
+                    let hd2 : c2.registers.x dst ≡ trunc 64 d = hf2.other_x dst refl ∙ hf1.other_x dst refl ∙ hxd in
+                    let hc2 : c2.registers.x count ≡ r = hf2.other_x count refl ∙ hf1.other_x count refl ∙ omega only hxn in
+                    let hx9_2 : c2.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101 = hf2.other_x 9 refl ∙ hf1.other_x 9 refl ∙ hx9 in
+                    let hb2 : c2.bytes ≡ c.bytes = hf2.other_mem refl ∙ hf1.other_mem refl in
+                    let hf12 : Frame mod_r false true true c c2 =
+                      frame_trans (fweak_rw (λ _ _. refl) refl hf1) (fweak_rw (λ _ _. refl) refl hf2) in
+                    and_then (bytes_loop r d c2 hpc2' hd2 hc2 hx9_2 (omega only hd_le) (omega only hn_lt) (subst (PlainWrite rights d) omega hpw))
+                      λ after (hpc_end, (hb_after, hfr_after)).
+                      arrived (hpc_end,
+                        ((λ a. hb_after a ∙ ap (λ bs. cond (in_range d r a) (b0 % 256) (bs a)) hb2
+                           ∙ ap (λ nn. cond (in_range d nn a) (b0 % 256) (c.bytes a)) omega),
+                         frame_trans hf12 hfr_after)))
+            (λ q' ih d c hpc hxd hxn hx9 hd_le hn_lt hpw.
+                exec_cmp_imm_step 0 w0 count 8 hcnt omega code refl hpc d0 λ c1 hpc1 hcf1 _ hf1.
+                  let hct : c1.registers.nzcv.c ≡ true = hcf1 ∙ grind_qf only (hxn, hn_lt) in
+                  exec_bcond_step 1 6 w1 cc code refl hpc1 d1 omega omega λ c2 hpc2 hf2.
+                    let hpc2' : c2.registers.pc ≡ trunc 64 (pc0 + 4 * 2) = hpc2 ∙ grind_qf only hct in
+                    let hd2 : c2.registers.x dst ≡ d = hf2.other_x dst refl ∙ hf1.other_x dst refl ∙ hxd ∙ omega only hd_le in
+                    let hc2 : c2.registers.x count ≡ 8 * suc q' + r = hf2.other_x count refl ∙ hf1.other_x count refl ∙ hxn in
+                    let hx9_2 : c2.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101 = hf2.other_x 9 refl ∙ hf1.other_x 9 refl ∙ hx9 in
+                    let hb2 : c2.bytes ≡ c.bytes = hf2.other_mem refl ∙ hf1.other_mem refl in
+                    let hsp_d2 : sp_aligned c2.registers dst ≡ true = grind_qf only hdst in
+                    let hea_d2 : trunc 64 (read_sp c2.registers dst + 0 * 8) ≡ d =
+                      grind_qf only (hdst, hd2, hd_le) in
+                    let hwrite2 : all_write rights (trunc 64 (read_sp c2.registers dst + 0 * 8)) 8 ≡ true =
+                      subst (λ addr. all_write rights addr 8 ≡ true) (sym hea_d2) (pw0 8 omega hpw) in
+                    exec_single_at 2 w2 code refl hpc2' ex2 (hsp_d2, hwrite2) λ c3 hpc3 (hmem3, hf3).
+                      let hb3 : (a : ℕ) → c3.bytes a ≡ cond (in_range d 8 a) (b0 % 256) (c.bytes a) = λ a.
+                        let hrv : trunc 64 (read_xzr c2.registers 9) ≡ (b0 % 256) * 0x0101010101010101 =
+                          grind_qf only hx9_2 in
+                        ap (λ f. f a) (hmem3 ∙ ap (λ v. write_le 8 v (trunc 64 (read_sp c2.registers dst + 0 * 8)) c2.bytes) hrv
+                          ∙ ap (λ addr. write_le 8 ((b0 % 256) * 0x0101010101010101) addr c2.bytes) hea_d2
+                          ∙ ap (write_le 8 ((b0 % 256) * 0x0101010101010101) d) hb2)
+                        ∙ write_le_fill_8 b0 d a c.bytes in
+                      let hd3 : c3.registers.x dst ≡ d = hf3.other_x dst refl ∙ hd2 in
+                      let hc3 : c3.registers.x count ≡ 8 * suc q' + r = hf3.other_x count refl ∙ hc2 in
+                      let hx9_3 : c3.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101 = hf3.other_x 9 refl ∙ hx9_2 in
+                      exec_single_at 3 w3 code refl hpc3 ex3 tt λ c4 hpc4 (hxd4, hf4).
+                        let hd4 : c4.registers.x dst ≡ trunc 64 (d + 8) = grind_qf only (hxd4, hd3, hd_le) in
+                        let hc4 : c4.registers.x count ≡ 8 * suc q' + r = hf4.other_x count (grind_qf only hdc) ∙ hc3 in
+                        let hx9_4 : c4.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101 = hf4.other_x 9 (grind_qf only hd9) ∙ hx9_3 in
+                        exec_single_at 4 w4 code refl hpc4 ex4 tt λ c5 hpc5 (hxc5, hf5).
+                          let hc5 : c5.registers.x count ≡ 8 * q' + r = grind_qf only (hxc5, hc4, hn_lt) in
+                          let hd5 : c5.registers.x dst ≡ trunc 64 (d + 8) = hf5.other_x dst (grind_qf only hdc) ∙ hd4 in
+                          let hx9_5 : c5.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101 = hf5.other_x 9 (grind_qf only hc9) ∙ hx9_4 in
+                          exec_b_step 5 0 w5 code refl hpc5 d5 omega omega λ c6 hpc6 hf6.
+                            let hd6 : c6.registers.x dst ≡ trunc 64 (d + 8) = hf6.other_x dst refl ∙ hd5 in
+                            let hc6 : c6.registers.x count ≡ 8 * q' + r = hf6.other_x count refl ∙ hc5 in
+                            let hx9_6 : c6.registers.x 9 ≡ (b0 % 256) * 0x0101010101010101 = hf6.other_x 9 refl ∙ hx9_5 in
+                            let hb6 : c6.bytes ≡ c3.bytes = hf6.other_mem refl ∙ hf5.other_mem refl ∙ hf4.other_mem refl in
+                            let hfr_step : Frame mod_r false true true c c6 =
+                              frame_trans (fweak_rw (λ _ _. refl) refl hf1)
+                                (frame_trans (fweak_rw (λ _ _. refl) refl hf2)
+                                  (frame_trans (fweak_rw (λ _ _. refl) refl hf3)
+                                    (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf4)
+                                      (frame_trans (fweak_rw (λ i hi. grind_qf only hi) refl hf5)
+                                        (fweak_rw (λ _ _. refl) refl hf6))))) in
+                            and_then
+                              (ih (d + 8) c6 hpc6 hd6 hc6 hx9_6 (omega only hd_le) (omega only hn_lt)
+                                (plain_write_shift omega hpw))
+                              λ after (hpc_end, (hb_after, hfr_after)).
+                              arrived (hpc_end,
+                                ((λ a.
+                                   fill_step_combine d b0 8 (8 * q' + r) a c.bytes c6.bytes after.bytes
+                                     (λ x. ap (λ f. f x) hb6 ∙ hb3 x) hb_after
+                                   ∙ ap (λ nn. cond (in_range d nn a) (b0 % 256) (c.bytes a)) omega),
+                                 frame_trans hfr_step hfr_after))) q d c hpc hxd hxn hx9 hd_le hn_lt hpw in
+        let d0 = cpu0.registers.x dst in
+        let n0 = cpu0.registers.x count in
+        let hpc_start : cpu0.registers.pc ≡ trunc 64 (pc0 + 4 * 0) = omega only hpc0 in
+        let hdiv : n0 ≡ 8 * (n0 / 8) + n0 % 8 = omega in
+        and_then
+          (words_loop (n0 / 8) (n0 % 8) d0 cpu0 omega hpc_start (omega only hd_lt0) hdiv hb0
+            (omega only (hd_le0, hdiv)) (omega only (hn_lt0, hdiv)) (subst (PlainWrite rights d0) hdiv hpw0))
+          λ after (hpc_end, (hb_after, hfr_after)).
+          arrived (hpc_end, λ b hb.
+            let hbmod : b % 256 ≡ b0 % 256 = omega only (hb, hb0) in
+            ((λ a. hb_after a ∙ ap (λ nn. cond (in_range d0 nn a) (b0 % 256) (cpu0.bytes a)) (sym hdiv)
+               ∙ ap (λ m. cond (in_range d0 n0 a) m (cpu0.bytes a)) (sym hbmod)),
+             hfr_after)) in
+    -- Compose `ex_pre` (`uxt`, `load_imm`, `mul`) with `ex_loop`!
+    exec_conseq (([ w_uxt ] ++ ws_load ++ [ w_mul ]) ++ [ w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10 ])
+      (λ _ _ p. p)
+      (λ c0 c2 (c1, (hx9, hd1, hc1, hb1, hf1), hloop).
+        let (hb2, hf2) = hloop (c0.registers.x val) hx9 in
+        ((λ a. hb2 a ∙ ap (λ dd. cond (in_range dd (c1.registers.x count) a) (c0.registers.x val % 256) (c1.bytes a)) hd1
+           ∙ ap (λ nn. cond (in_range (c0.registers.x dst) nn a) (c0.registers.x val % 256) (c1.bytes a)) hc1
+           ∙ ap (λ bs. cond (in_range (c0.registers.x dst) (c0.registers.x count) a) (c0.registers.x val % 256) (bs a)) hb1),
+         frame_trans hf1 hf2))
+      (exec_seq ([ w_uxt ] ++ ws_load ++ [ w_mul ]) [ w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10 ]
+        ex_pre
+        (λ rights c0 c1 (hd_le, hd_lt, hn_lt, hpw) (hx9, hd1, hc1, _, _).
+          (c0.registers.x val, hx9,
+           (omega only (hd1, hc1, hd_le),
+            omega only (hd1, hd_lt),
+            omega only (hc1, hn_lt),
+            subst (λ x. PlainWrite rights x (c1.registers.x count)) (sym hd1)
+              (subst (λ y. PlainWrite rights (c0.registers.x dst) y) (sym hc1) hpw))))
+        ex_loop)
+
+-- ---- 4. `emit_memcmp` resolved 15-word loop
+
+pub exec_memcmp_loop : (a b count : ℕ)
+    (w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 : ℕ)
+    → a < 31 → b < 31 → count < 31
+    → (a ≡ b → ⊥) → (a ≡ count → ⊥) → (b ≡ count → ⊥)
+    → (a ≡ 9 → ⊥) → (b ≡ 9 → ⊥) → (count ≡ 9 → ⊥)
+    → (a ≡ 14 → ⊥) → (b ≡ 14 → ⊥) → (count ≡ 14 → ⊥)
+    → decode w0 ≡ some (compare_branch true false (from_signed 64 (difference 14 0)) count)
+    → decode w1 ≡ some (load_store (decode_atomic_size 0) load_u (unsigned_off 0) a 9)
+    → decode w2 ≡ some (load_store (decode_atomic_size 0) load_u (unsigned_off 0) b 14)
+    → decode w3 ≡ some (add_sub_shift true true true lsl 14 0 9 31)
+    → decode w4 ≡ some (branch_cond (from_signed 64 (difference 9 4)) ne)
+    → decode w5 ≡ some (add_sub_imm 1 0 0 0 1 a a)
+    → decode w6 ≡ some (add_sub_imm 1 0 0 0 1 b b)
+    → decode w7 ≡ some (add_sub_imm 1 1 0 0 1 count count)
+    → decode w8 ≡ some (branch_imm false (from_signed 64 (difference 0 8)))
+    → decode w9 ≡ some (cond_select true csinc 31 ls 31 2)
+    → decode w10 ≡ some (cond_select true csinc 31 cs 31 3)
+    → decode w11 ≡ some (add_sub_shift true true false lsl 3 0 2 0)
+    → decode w12 ≡ some (bitfield true ubfm 0 7 0 0)
+    → decode w13 ≡ some (branch_imm false (from_signed 64 (difference 15 13)))
+    → decode w14 ≡ some (mov_wide true movz 0 0 0)
+    → Execs [ w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14 ]
+        (MemcmpPre a b count) (MemcmpPost a b count)
+exec_memcmp_loop a b count w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14
+    ha hb hcnt hab hac hbc ha9 hb9 hc9 ha14 hb14 hc14
+    d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12 d13 d14 image rights cpu0 hpc0 code pre0 =
+    let pc0 = cpu0.registers.pc in
+    let mod_r : ℕ → Bool = λ i. eqb i a || eqb i b || eqb i count || eqb i 0 || eqb i 2 || eqb i 3 || eqb i 9 || eqb i 14 in
+    let ex1 = exec_ldr_uoff w1 0 9 a 0 omega omega (omega only ha) d1 in
+    let ex2 = exec_ldr_uoff w2 0 14 b 0 omega omega (omega only hb) d2 in
+    let ex5 = exec_add_sub_imm_gpr w5 0 a a 1 omega ha ha omega d5 in
+    let ex6 = exec_add_sub_imm_gpr w6 0 b b 1 omega hb hb omega d6 in
+    let ex7 = exec_add_sub_imm_gpr w7 1 count count 1 omega hcnt hcnt omega d7 in
+    let ex11 = exec_sub_reg w11 0 2 3 omega omega omega d11 in
+    let ex12 = exec_ubfm_low w12 0 0 7 omega omega omega d12 in
+    let ex14 = exec_movz w14 0 0 0 omega omega omega d14 in
+    let cmp_loop : (n pa pb : ℕ) (c : Cpu Registers)
+        → c.registers.pc ≡ trunc 64 (pc0 + 4 * 0)
+        → c.registers.x a ≡ trunc 64 pa
+        → c.registers.x b ≡ trunc 64 pb
+        → c.registers.x count ≡ n
+        → pa + n ≤ 2 ^ 64 → pb + n ≤ 2 ^ 64 → n < 2 ^ 64
+        → PlainRead rights pa n → PlainRead rights pb n
+        → Reaches image rights
+            (λ after.
+              (after.registers.pc ≡ trunc 64 (pc0 + 4 * 15))
+              × ((after.registers.x 0 ≡ memcmp_bytes c.bytes pa pb n)
+                × Frame mod_r false true false c after))
+            c =
+      nat_ind
+        (λ k. (pa pb : ℕ) (c : Cpu Registers) → c.registers.pc ≡ trunc 64 (pc0 + 4 * 0) → c.registers.x a ≡ trunc 64 pa → c.registers.x b ≡ trunc 64 pb → c.registers.x count ≡ k → pa + k ≤ 2 ^ 64 → pb + k ≤ 2 ^ 64 → k < 2 ^ 64 → PlainRead rights pa k → PlainRead rights pb k → Reaches image rights (λ after. (after.registers.pc ≡ trunc 64 (pc0 + 4 * 15)) × ((after.registers.x 0 ≡ memcmp_bytes c.bytes pa pb k) × Frame mod_r false true false c after)) c)
+        (λ pa pb c hpc _ _ hxn _ _ _ _ _.
+            exec_cbz_step 0 14 w0 count hcnt code refl hpc d0 omega omega λ c1 hpc1 hf1.
+              let htk : eqb (trunc 64 (c.registers.x count)) 0 ≡ true = grind_qf only hxn in
+              let hpc1' : c1.registers.pc ≡ trunc 64 (pc0 + 4 * 14) = hpc1 ∙ grind_qf only htk in
+              exec_single_at 14 w14 code refl hpc1' ex14 tt λ c2 hpc2 (hx0, hf2).
+                arrived (hpc2,
+                  (hx0,
+                   frame_trans (fweak_ro (λ _ _. refl) refl refl hf1)
+                     (fweak_ro (λ i hi. grind_qf only hi) refl refl hf2))))
+        (λ m ih pa pb c hpc hxa hxb hxn ha_le hb_le hn_lt hpra hprb.
+            exec_cbz_step 0 14 w0 count hcnt code refl hpc d0 omega omega λ c1 hpc1 hf1.
+              let hntk : eqb (trunc 64 (c.registers.x count)) 0 ≡ false = grind_qf only (hxn, hn_lt) in
+              let hpc1' : c1.registers.pc ≡ trunc 64 (pc0 + 4 * 1) = hpc1 ∙ grind_qf only hntk in
+              let ha1 : c1.registers.x a ≡ pa = hf1.other_x a refl ∙ hxa ∙ omega only ha_le in
+              let hb1 : c1.registers.x b ≡ pb = hf1.other_x b refl ∙ hxb ∙ omega only hb_le in
+              let hc1 : c1.registers.x count ≡ suc m = hf1.other_x count refl ∙ hxn in
+              let hsp_a1 : sp_aligned c1.registers a ≡ true = grind_qf only ha in
+              let hea_a1 : trunc 64 (read_sp c1.registers a + 0 * 1) ≡ pa = grind_qf only (ha, ha1, ha_le) in
+              let hread_a1 : all_read rights (trunc 64 (read_sp c1.registers a + 0 * 1)) 1 ≡ true =
+                subst (λ addr. all_read rights addr 1 ≡ true) (sym hea_a1) (pr0 1 omega hpra) in
+              exec_single_at 1 w1 code refl hpc1' ex1 (hsp_a1, hread_a1) λ c2 hpc2 (hx9, hf2).
+                let ha2 : c2.registers.x a ≡ pa = hf2.other_x a (grind_qf only ha9) ∙ ha1 in
+                let hb2 : c2.registers.x b ≡ pb = hf2.other_x b (grind_qf only hb9) ∙ hb1 in
+                let hc2 : c2.registers.x count ≡ suc m = hf2.other_x count (grind_qf only hc9) ∙ hc1 in
+                let hx9_2 : c2.registers.x 9 ≡ c.bytes pa % 256 =
+                  hx9 ∙ ap (λ bs. read_le 1 bs (trunc 64 (read_sp c1.registers a + 0 * 1))) (hf1.other_mem refl)
+                  ∙ ap (read_le 1 c.bytes) hea_a1 ∙ omega in
+                let hsp_b2 : sp_aligned c2.registers b ≡ true = grind_qf only hb in
+                let hea_b2 : trunc 64 (read_sp c2.registers b + 0 * 1) ≡ pb = grind_qf only (hb, hb2, hb_le) in
+                let hread_b2 : all_read rights (trunc 64 (read_sp c2.registers b + 0 * 1)) 1 ≡ true =
+                  subst (λ addr. all_read rights addr 1 ≡ true) (sym hea_b2) (pr0 1 omega hprb) in
+                exec_single_at 2 w2 code refl hpc2 ex2 (hsp_b2, hread_b2) λ c3 hpc3 (hx14, hf3).
+                  let ha3 : c3.registers.x a ≡ pa = hf3.other_x a (grind_qf only ha14) ∙ ha2 in
+                  let hb3 : c3.registers.x b ≡ pb = hf3.other_x b (grind_qf only hb14) ∙ hb2 in
+                  let hc3 : c3.registers.x count ≡ suc m = hf3.other_x count (grind_qf only hc14) ∙ hc2 in
+                  let hx9_3 : c3.registers.x 9 ≡ c.bytes pa % 256 = hf3.other_x 9 refl ∙ hx9_2 in
+                  let hx14_3 : c3.registers.x 14 ≡ c.bytes pb % 256 =
+                    hx14 ∙ ap (λ bs. read_le 1 bs (trunc 64 (read_sp c2.registers b + 0 * 1))) (hf2.other_mem refl ∙ hf1.other_mem refl)
+                    ∙ ap (read_le 1 c.bytes) hea_b2 ∙ omega in
+                  exec_cmp_reg_step 3 w3 9 14 omega omega code refl hpc3 d3 λ c4 hpc4 hcf4 hzf4 hf4.
+                    let ha4 : c4.registers.x a ≡ pa = hf4.other_x a refl ∙ ha3 in
+                    let hb4 : c4.registers.x b ≡ pb = hf4.other_x b refl ∙ hb3 in
+                    let hc4 : c4.registers.x count ≡ suc m = hf4.other_x count refl ∙ hc3 in
+                    let ba = c.bytes pa % 256 in
+                    let bb = c.bytes pb % 256 in
+                    let hcf4' : c4.registers.nzcv.c ≡ leb bb ba = hcf4 ∙ grind_qf only (hx9_3, hx14_3) in
+                    let hzf4' : c4.registers.nzcv.z ≡ eqb ba bb = hzf4 ∙ grind_qf only (hx9_3, hx14_3) in
+                    exec_bcond_step 4 9 w4 ne code refl hpc4 d4 omega omega λ c5 hpc5 hf5.
+                      let hf05 : Frame mod_r false true false c c5 =
+                        frame_trans (fweak_ro (λ _ _. refl) refl refl hf1)
+                          (frame_trans (fweak_ro (λ i hi. grind_qf only hi) refl refl hf2)
+                            (frame_trans (fweak_ro (λ i hi. grind_qf only hi) refl refl hf3)
+                              (frame_trans (fweak_ro (λ _ _. refl) refl refl hf4)
+                                (fweak_ro (λ _ _. refl) refl refl hf5)))) in
+                      let hcmp_b : (ba ≡ bb) ⊎ (ba ≡ bb → ⊥) = omega in
+                      elim hcmp_b [
+                        | inl heq_b ↦
+                            let hzt : c4.registers.nzcv.z ≡ true = hzf4' ∙ grind_qf only heq_b in
+                            let hpc5' : c5.registers.pc ≡ trunc 64 (pc0 + 4 * 5) = hpc5 ∙ grind_qf only hzt in
+                            let ha5 : c5.registers.x a ≡ pa = hf5.other_x a refl ∙ ha4 in
+                            let hb5 : c5.registers.x b ≡ pb = hf5.other_x b refl ∙ hb4 in
+                            let hc5 : c5.registers.x count ≡ suc m = hf5.other_x count refl ∙ hc4 in
+                            exec_single_at 5 w5 code refl hpc5' ex5 tt λ c6 hpc6 (hxa6, hf6).
+                              let ha6 : c6.registers.x a ≡ trunc 64 (pa + 1) = grind_qf only (hxa6, ha5, ha_le) in
+                              let hb6 : c6.registers.x b ≡ pb = hf6.other_x b (grind_qf only hab) ∙ hb5 in
+                              let hc6 : c6.registers.x count ≡ suc m = hf6.other_x count (grind_qf only hac) ∙ hc5 in
+                              exec_single_at 6 w6 code refl hpc6 ex6 tt λ c7 hpc7 (hxb7, hf7).
+                                let hb7 : c7.registers.x b ≡ trunc 64 (pb + 1) = grind_qf only (hxb7, hb6, hb_le) in
+                                let ha7 : c7.registers.x a ≡ trunc 64 (pa + 1) = hf7.other_x a (grind_qf only hab) ∙ ha6 in
+                                let hc7 : c7.registers.x count ≡ suc m = hf7.other_x count (grind_qf only hbc) ∙ hc6 in
+                                exec_single_at 7 w7 code refl hpc7 ex7 tt λ c8 hpc8 (hxc8, hf8).
+                                  let hc8 : c8.registers.x count ≡ m = grind_qf only (hxc8, hc7, hn_lt) in
+                                  let ha8 : c8.registers.x a ≡ trunc 64 (pa + 1) = hf8.other_x a (grind_qf only hac) ∙ ha7 in
+                                  let hb8 : c8.registers.x b ≡ trunc 64 (pb + 1) = hf8.other_x b (grind_qf only hbc) ∙ hb7 in
+                                  exec_b_step 8 0 w8 code refl hpc8 d8 omega omega λ c9 hpc9 hf9.
+                                    let ha9' : c9.registers.x a ≡ trunc 64 (pa + 1) = hf9.other_x a refl ∙ ha8 in
+                                    let hb9' : c9.registers.x b ≡ trunc 64 (pb + 1) = hf9.other_x b refl ∙ hb8 in
+                                    let hc9' : c9.registers.x count ≡ m = hf9.other_x count refl ∙ hc8 in
+                                    let hf59 : Frame mod_r false true false c5 c9 =
+                                      frame_trans (fweak_ro (λ i hi. grind_qf only hi) refl refl hf6)
+                                        (frame_trans (fweak_ro (λ i hi. grind_qf only hi) refl refl hf7)
+                                          (frame_trans (fweak_ro (λ i hi. grind_qf only hi) refl refl hf8)
+                                            (fweak_ro (λ _ _. refl) refl refl hf9))) in
+                                    let hf09 : Frame mod_r false true false c c9 = frame_trans hf05 hf59 in
+                                    and_then
+                                      (ih (pa + 1) (pb + 1) c9 hpc9 ha9' hb9' hc9'
+                                        (omega only ha_le) (omega only hb_le) (omega only hn_lt)
+                                        (plain_read_shift omega hpra) (plain_read_shift omega hprb))
+                                      λ after (hpc_end, (hx0_after, hf_after)).
+                                      let hx0_eq : after.registers.x 0 ≡ memcmp_bytes c.bytes pa pb (suc m) =
+                                        hx0_after
+                                        ∙ ap (λ bs. memcmp_bytes bs (pa + 1) (pb + 1) m) (hf09.other_mem refl)
+                                        ∙ grind_qf only heq_b in
+                                      arrived (hpc_end, (hx0_eq, frame_trans hf09 hf_after))
+                        | inr hne_b ↦
+                            let hzf : c4.registers.nzcv.z ≡ false = hzf4' ∙ grind_qf only hne_b in
+                            let hpc5' : c5.registers.pc ≡ trunc 64 (pc0 + 4 * 9) = hpc5 ∙ grind_qf only hzf in
+                            let hfl5 : c5.registers.nzcv ≡ c4.registers.nzcv = hf5.other_nzcv refl in
+                            exec_cset_step 9 w9 2 ls omega code refl hpc5' d9 λ c6 hpc6 hx2 hf6.
+                              let hfl6 : c6.registers.nzcv ≡ c4.registers.nzcv = hf6.other_nzcv refl ∙ hfl5 in
+                              exec_cset_step 10 w10 3 cs omega code refl hpc6 d10 λ c7 hpc7 hx3 hf7.
+                                let hx2_7 : c7.registers.x 2 ≡ cond (ltb bb ba) 1 0 =
+                                  hf7.other_x 2 refl ∙ hx2 ∙ grind_qf only (hfl5, hcf4', hzf, hne_b) in
+                                let hx3_7 : c7.registers.x 3 ≡ cond (ltb ba bb) 1 0 =
+                                  hx3 ∙ grind_qf only (hfl6, hcf4', hzf, hne_b) in
+                                exec_single_at 11 w11 code refl hpc7 ex11 tt λ c8 hpc8 (hx0_8, hf8).
+                                  exec_single_at 12 w12 code refl hpc8 ex12 tt λ c9 hpc9 (hx0_9, hf9).
+                                    exec_b_step 13 15 w13 code refl hpc9 d13 omega omega λ c10 hpc10 hf10.
+                                      let hx0_10 : c10.registers.x 0 ≡ memcmp_bytes c.bytes pa pb (suc m) =
+                                        hf10.other_x 0 refl ∙ hx0_9 ∙ grind_qf only (hx0_8, hx2_7, hx3_7, hne_b) in
+                                      let hf510 : Frame mod_r false true false c5 c10 =
+                                        frame_trans (fweak_ro (λ i hi. grind_qf only hi) refl refl hf6)
+                                          (frame_trans (fweak_ro (λ i hi. grind_qf only hi) refl refl hf7)
+                                            (frame_trans (fweak_ro (λ i hi. grind_qf only hi) refl refl hf8)
+                                              (frame_trans (fweak_ro (λ i hi. grind_qf only hi) refl refl hf9)
+                                                (fweak_ro (λ _ _. refl) refl refl hf10)))) in
+                                      arrived (hpc10, (hx0_10, frame_trans hf05 hf510))
+                      ]) in
+    let (ha_le0, hb_le0, ha_lt0, hb_lt0, hn_lt0, hpra0, hprb0) = pre0 in
+    let hpc_start : cpu0.registers.pc ≡ trunc 64 (pc0 + 4 * 0) = omega only hpc0 in
+    cmp_loop (cpu0.registers.x count) (cpu0.registers.x a) (cpu0.registers.x b) cpu0 hpc_start
+      (omega only ha_lt0) (omega only hb_lt0) refl ha_le0 hb_le0 hn_lt0 hpra0 hprb0

@@ -4,16 +4,21 @@
 -- Specifications for verbatim `CodeBuf` methods from `rattle/compiler/backend/arm64/src/buf.rt`.
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Arm64Stage2.Exec use Execs
+from Arm64Stage2.Exec use Execs, word_at
+from Arm64Stage2.LoopLemmas use PlainRead, PlainWrite, in_range
+from Arm64Stage2.MemLoops use
+    MemcmpPost, MemcmpPre, MemcpyPost, MemcpyPre, MemmovePost, MemmovePre, MemsetPost, MemsetPre
 from Arm64Stage2.StepLemmas use Frame
-from Rattle.arm64_buf.types use BranchKind, BranchPatch, CodeBuf
+from Rattle.arm64_buf.types use BranchKind, BranchPatch, CodeBuf, Fixup, FixupKind, ItemKey
 from Rattle.arm64_encoders.specs use cond_code, width_bits, width_bytes
 from Rattle.arm64_encoders.types use Width
 from RattleArm64.Decode use decode
-from RattleArm64.Step use Registers, all_read, all_write, read_sp, read_xzr, sp_aligned
+from RattleArm64.Step use Registers, addr_of_mode, all_read, all_write, read_sp, read_xzr, sp_aligned
 from RattleArm64.Syntax use
-    Instr, adr, branch_cond, branch_imm, compare_branch
-from RattleArm64.Words use cond_decode, from_signed, read_le, trunc, write_le
+    AddrMode, Instr, add_sub_shift, adr, atomic_size_bytes, blr, br, branch_cond, branch_imm,
+    branch_reg, compare_branch, decode_atomic_size, load_store, load_u, mov_wide, movk, movz,
+    store_m, unsigned_off
+from RattleArm64.Words use cond_decode, from_signed, lsl, read_le, trunc, write_le
 from RattleFunction.Processor use Cpu, Rights
 from RattleIntegers.Integer use difference, pos, ℤ, ◌*ℤ◌
 from native.Bool use eqb
@@ -38,6 +43,8 @@ EmittedBranch old new label kind =
     × (new.labels ≡ old.labels)
     × (new.frame ≡ old.frame)
     × (new.after_label ≡ old.after_label)
+    × (new.fixups ≡ old.fixups)
+    × (new.short_branches ≡ old.short_branches)
 
 -- `load_imm(rd, val)`: appends instructions that set `X[rd] = val` and preserve all other state.
 abbrev pub EmitsLoadImm : CodeBuf → CodeBuf → (rd val : ℕ) → Type 0
@@ -46,6 +53,10 @@ EmitsLoadImm old new rd val =
     × (new.words ≡ old.words ++ added)
     × (new.frame ≡ old.frame)
     × (new.after_label ≡ old.after_label)
+    × (new.labels ≡ old.labels)
+    × (new.patches ≡ old.patches)
+    × (new.fixups ≡ old.fixups)
+    × (new.short_branches ≡ old.short_branches)
     × Execs added (λ _ _. Unit)
         (λ before after.
           (after.registers.x rd ≡ val)
@@ -58,9 +69,14 @@ EmitsAddConst old new rd rn n =
     × (new.words ≡ old.words ++ added)
     × (new.frame ≡ old.frame)
     × (new.after_label ≡ old.after_label)
+    × (new.labels ≡ old.labels)
+    × (new.patches ≡ old.patches)
+    × (new.fixups ≡ old.fixups)
+    × (new.short_branches ≡ old.short_branches)
     × Execs added (λ _ _. Unit)
         (λ before after.
           (read_sp after.registers rd ≡ trunc 64 (read_sp before.registers rn + n))
+          × (rd < 31 → (rn < 31 → before.registers.x rn < 2 ^ 64) → after.registers.x rd ≡ trunc 64 (read_sp before.registers rn + n))
           × Frame (λ i. eqb i rd || eqb i 15) (eqb rd 31) false false before after)
 
 -- `sub_const(rd, rn, n)`: appends instructions that set `reg_sp[rd] = trunc 64 (reg_sp[rn] - n mod 2^64)`.
@@ -70,9 +86,14 @@ EmitsSubConst old new rd rn n =
     × (new.words ≡ old.words ++ added)
     × (new.frame ≡ old.frame)
     × (new.after_label ≡ old.after_label)
+    × (new.labels ≡ old.labels)
+    × (new.patches ≡ old.patches)
+    × (new.fixups ≡ old.fixups)
+    × (new.short_branches ≡ old.short_branches)
     × Execs added (λ _ _. Unit)
         (λ before after.
           (read_sp after.registers rd ≡ trunc 64 (read_sp before.registers rn + (2 ^ 64 - n)))
+          × (rd < 31 → (rn < 31 → before.registers.x rn < 2 ^ 64) → after.registers.x rd ≡ trunc 64 (read_sp before.registers rn + (2 ^ 64 - n)))
           × Frame (λ i. eqb i rd || eqb i 15) (eqb rd 31) false false before after)
 
 -- `add_index(base, index, stride)`: appends instructions computing `X[base] += X[index] * stride (mod 2^64)`.
@@ -115,6 +136,10 @@ ForwardedOk old new store w rt true =
     × (new.words ≡ old.words ++ added)
     × (new.frame ≡ old.frame)
     × (new.after_label ≡ old.after_label)
+    × (new.labels ≡ old.labels)
+    × (new.patches ≡ old.patches)
+    × (new.fixups ≡ old.fixups)
+    × (new.short_branches ≡ old.short_branches)
     × Execs added (λ _ _. Unit)
         (λ before after.
           (read_xzr after.registers rt ≡ trunc (8 * width_bytes w) (read_xzr before.registers (last % 32)))
@@ -130,6 +155,10 @@ abbrev pub EmitsLoadAt : CodeBuf → CodeBuf → Width → (rt base : ℕ) → �
 EmitsLoadAt old new w rt base off =
     (new.frame ≡ old.frame)
     × (new.after_label ≡ old.after_label)
+    × (new.labels ≡ old.labels)
+    × (new.patches ≡ old.patches)
+    × (new.fixups ≡ old.fixups)
+    × (new.short_branches ≡ old.short_branches)
     × (
       ((added : List ℕ)
         × (new.words ≡ old.words ++ added)
@@ -150,6 +179,7 @@ EmitsLoadAt old new w rt base off =
         × (base ≡ 29)
         × ((r : Registers) → HasFrame old.frame r
             → (mode : RattleArm64.Syntax.AddrMode) × (rn : ℕ)
+              × ((rn ≡ 29) ⊎ (rn ≡ 31))
               × (RattleArm64.Decode.decode last ≡ some (RattleArm64.Syntax.load_store (RattleArm64.Syntax.decode_atomic_size (width_bits w)) RattleArm64.Syntax.store_m mode rn (last % 32)))
               × ((RattleArm64.Step.addr_of_mode (width_bytes w) mode r rn).0 ≡ eff_addr r base off))
         × Execs added (λ _ _. Unit)
@@ -158,13 +188,25 @@ EmitsLoadAt old new w rt base off =
               × Frame (λ i. eqb i rt) false false false before after))
     )
 
--- `store_at(w, rt, base, off)`: appends instructions storing `rt` to `[base + off]`.
+-- `store_at(w, rt, base, off)`: appends instructions storing `rt` to `[base + off]`,
+-- and its last emitted word (if it uses FP or SP) addresses `eff_addr r base off`.
 abbrev pub EmitsStoreAt : CodeBuf → CodeBuf → Width → (rt base : ℕ) → ℤ → Type 0
 EmitsStoreAt old new w rt base off =
     (added : List ℕ)
     × (new.words ≡ old.words ++ added)
     × (new.frame ≡ old.frame)
     × (new.after_label ≡ old.after_label)
+    × (new.labels ≡ old.labels)
+    × (new.patches ≡ old.patches)
+    × (new.fixups ≡ old.fixups)
+    × (new.short_branches ≡ old.short_branches)
+    × ((last : ℕ)
+        × (get_elem? new.words (length new.words - 1) ≡ some last)
+        × ((sz : ℕ) (mode : AddrMode) (rn rt' : ℕ)
+            → ((rn ≡ 29) ⊎ (rn ≡ 31))
+            → decode last ≡ some (load_store (decode_atomic_size sz) store_m mode rn rt')
+            → (r : Registers) → HasFrame old.frame r
+            → (addr_of_mode (atomic_size_bytes (decode_atomic_size sz)) mode r rn).0 ≡ eff_addr r base off))
     × Execs added
         (λ rights cpu.
           HasFrame old.frame cpu.registers
@@ -230,4 +272,165 @@ LabelsResolved old new =
     × (new.labels ≡ old.labels)
     × (new.frame ≡ old.frame)
     × (new.after_label ≡ old.after_label)
+    × (new.fixups ≡ old.fixups)
+    × (new.short_branches ≡ old.short_branches)
     × ResolvedPrefix old (length old.patches) new.words
+
+-- ---- Link-time relocation helpers (`load_item_offset`, `load_item_addr`, `branch_to`, `call_import`)
+
+abbrev pub EmitsLoadItemOffset : CodeBuf → CodeBuf → (rd : ℕ) → ItemKey → (addend : ℕ) → Type 0
+EmitsLoadItemOffset old new rd target addend =
+    (w0 w1 : ℕ)
+    × (new.words ≡ old.words ++ [ w0, w1 ])
+    × (decode w0 ≡ some (mov_wide true movz 0 0 rd))
+    × (decode w1 ≡ some (mov_wide true movk 1 0 rd))
+    × (new.fixups ≡ old.fixups ++ [ record { word_idx = length old.words; target = target; kind = FixupKind.U32Offset rd addend } ])
+    × (new.labels ≡ old.labels)
+    × (new.patches ≡ old.patches)
+    × (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+    × (new.short_branches ≡ old.short_branches)
+
+abbrev pub EmitsLoadItemAddr : CodeBuf → CodeBuf → (rd : ℕ) → ItemKey → (addend : ℕ) → Type 0
+EmitsLoadItemAddr old new rd target addend =
+    (w0 w1 w2 : ℕ)
+    × (new.words ≡ old.words ++ [ w0, w1, w2 ])
+    × (decode w0 ≡ some (mov_wide true movz 0 0 rd))
+    × (decode w1 ≡ some (mov_wide true movk 1 0 rd))
+    × (decode w2 ≡ some (add_sub_shift true false false lsl rd 0 27 rd))
+    × (new.fixups ≡ old.fixups ++ [ record { word_idx = length old.words; target = target; kind = FixupKind.U32Offset rd addend } ])
+    × (new.labels ≡ old.labels)
+    × (new.patches ≡ old.patches)
+    × (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+    × (new.short_branches ≡ old.short_branches)
+
+abbrev pub EmitsBranchTo : CodeBuf → CodeBuf → ItemKey → Bool → Type 0
+EmitsBranchTo old new target link =
+    (new.labels ≡ old.labels)
+    × (new.patches ≡ old.patches)
+    × (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+    × (new.short_branches ≡ old.short_branches)
+    × cond old.short_branches
+        ((new.words ≡ old.words ++ [ 0 ])
+         × (new.fixups ≡ old.fixups ++ [ record { word_idx = length old.words; target = target; kind = FixupKind.Branch link } ]))
+        ((w0 w1 w2 w3 : ℕ)
+         × (new.words ≡ old.words ++ [ w0, w1, w2, w3 ])
+         × (decode w0 ≡ some (mov_wide true movz 0 0 16))
+         × (decode w1 ≡ some (mov_wide true movk 1 0 16))
+         × (decode w2 ≡ some (add_sub_shift true false false lsl 16 0 27 16))
+         × (decode w3 ≡ some (branch_reg (cond link blr br) 16))
+         × (new.fixups ≡ old.fixups ++ [ record { word_idx = length old.words; target = target; kind = FixupKind.U32Offset 16 0 } ]))
+
+abbrev pub EmitsCallImport : CodeBuf → CodeBuf → (slot : ℕ) → Type 0
+EmitsCallImport old new slot =
+    (w0 w1 w2 w3 w4 : ℕ)
+    × (new.words ≡ old.words ++ [ w0, w1, w2, w3, w4 ])
+    × (decode w0 ≡ some (mov_wide true movz 0 0 16))
+    × (decode w1 ≡ some (mov_wide true movk 1 0 16))
+    × (decode w2 ≡ some (add_sub_shift true false false lsl 16 0 27 16))
+    × (decode w3 ≡ some (load_store (decode_atomic_size 3) load_u (unsigned_off 0) 16 16))
+    × (decode w4 ≡ some (branch_reg blr 16))
+    × (new.fixups ≡ old.fixups ++ [ record { word_idx = length old.words; target = record { kind = 6; id = 102; extra = 0 }; kind = FixupKind.U32Offset 16 ((slot * 8) % 2 ^ 64) } ])
+    × (new.labels ≡ old.labels)
+    × (new.patches ≡ old.patches)
+    × (new.frame ≡ old.frame)
+    × (new.after_label ≡ old.after_label)
+    × (new.short_branches ≡ old.short_branches)
+
+-- ---- Resolved-window execution specs for `buf.rt` memory loops & `copy_fixed`
+
+-- Standard `CodeBuf` invariant: all recorded branch patches point within the already-emitted words.
+abbrev pub PatchesInBounds : CodeBuf → Type 0
+PatchesInBounds buf =
+    (j : ℕ) (p : BranchPatch) → get_elem? buf.patches j ≡ some p → p.word_idx < length buf.words
+
+-- A slice `resolved` of length `len` matching `buf` over `[start, start + len)` after `resolve_labels`.
+abbrev pub ResolvedWindow : CodeBuf → (start len : ℕ) → List ℕ → Type 0
+ResolvedWindow buf start len resolved =
+    (length resolved ≡ len)
+    × ((k : ℕ) → k < len →
+        ((p : BranchPatch) (t : ℕ)
+          → ((j : ℕ) × (get_elem? buf.patches j ≡ some p) × (p.word_idx ≡ start + k)
+             × (get_elem? buf.labels p.label ≡ some (some t)))
+          → (w : ℕ) × (word_at resolved k ≡ some w)
+            × (decode w ≡ some (patch_instr p.kind (difference t (start + k)))))
+        × (((j : ℕ) (p : BranchPatch) (t : ℕ) → get_elem? buf.patches j ≡ some p
+            → p.word_idx ≡ start + k → get_elem? buf.labels p.label ≡ some (some t) → ⊥)
+          → word_at resolved k ≡ get_elem? buf.words (start + k)))
+
+-- Structural append preservation for multi-instruction / looping emitters.
+abbrev pub BufAppended : CodeBuf → CodeBuf → (added_words : ℕ) → Type 0
+BufAppended old new added_words =
+    (length new.words ≡ length old.words + added_words)
+    × ((k : ℕ) → k < length old.words → get_elem? new.words k ≡ get_elem? old.words k)
+    × (length old.labels ≤ length new.labels)
+    × ((i : ℕ) → i < length old.labels → get_elem? new.labels i ≡ get_elem? old.labels i)
+    × (length old.patches ≤ length new.patches)
+    × ((j : ℕ) → j < length old.patches → get_elem? new.patches j ≡ get_elem? old.patches j)
+    × ((j : ℕ) (p : BranchPatch) → length old.patches ≤ j → get_elem? new.patches j ≡ some p
+        → (length old.words ≤ p.word_idx) × (p.word_idx < length new.words))
+    × (new.frame ≡ old.frame)
+    × (new.fixups ≡ old.fixups)
+    × (new.short_branches ≡ old.short_branches)
+
+abbrev pub EmitsMemcpyUp : CodeBuf → CodeBuf → (dst src count : ℕ) → Type 0
+EmitsMemcpyUp old new dst src count =
+    BufAppended old new 15
+    × (new.after_label ≡ length new.words)
+    × ((j : ℕ) (p : BranchPatch) → length old.patches ≤ j → get_elem? new.patches j ≡ some p
+        → (t : ℕ) × (get_elem? new.labels p.label ≡ some (some t)))
+    × ((resolved : List ℕ) → ResolvedWindow new (length old.words) 15 resolved
+        → Execs resolved (MemcpyPre dst src count) (MemcpyPost dst src count))
+
+abbrev pub EmitsMemmove : CodeBuf → CodeBuf → (dst src count : ℕ) → Type 0
+EmitsMemmove old new dst src count =
+    BufAppended old new 28
+    × (new.after_label ≡ length new.words)
+    × ((resolved : List ℕ) → ResolvedWindow new (length old.words) 28 resolved
+        → Execs resolved (MemmovePre dst src count) (MemmovePost dst src count))
+
+abbrev pub EmitsMemset : CodeBuf → CodeBuf → (dst val count : ℕ) → Type 0
+EmitsMemset old new dst val count =
+    (nwords : ℕ)
+    × BufAppended old new nwords
+    × (new.after_label ≡ length new.words)
+    × ((resolved : List ℕ) → ResolvedWindow new (length old.words) nwords resolved
+        → Execs resolved (MemsetPre dst count) (MemsetPost dst val count))
+
+abbrev pub EmitsMemcmp : CodeBuf → CodeBuf → (a b count : ℕ) → Type 0
+EmitsMemcmp old new a b count =
+    BufAppended old new 15
+    × (new.after_label ≡ length new.words)
+    × ((resolved : List ℕ) → ResolvedWindow new (length old.words) 15 resolved
+        → Execs resolved (MemcmpPre a b count) (MemcmpPost a b count))
+
+abbrev pub CopyFixedPre : (frame dst : ℕ) → ℤ → (src : ℕ) → ℤ → (size : ℕ) → Rights → Cpu Registers → Type 0
+CopyFixedPre frame dst dst_off src src_off size rights cpu =
+    let d = eff_addr cpu.registers dst dst_off in
+    let s = eff_addr cpu.registers src src_off in
+    HasFrame frame cpu.registers
+    × (sp_aligned cpu.registers dst ≡ true)
+    × (sp_aligned cpu.registers src ≡ true)
+    × (dst < 31 → cpu.registers.x dst < 2 ^ 64)
+    × (src < 31 → cpu.registers.x src < 2 ^ 64)
+    × (d + size ≤ 2 ^ 64)
+    × (s + size ≤ 2 ^ 64)
+    × PlainRead rights s size
+    × PlainWrite rights d size
+    × ((d < s) ⊎ (s + size ≤ d))
+
+abbrev pub CopyFixedPost : (dst : ℕ) → ℤ → (src : ℕ) → ℤ → (size : ℕ) → Cpu Registers → Cpu Registers → Type 0
+CopyFixedPost dst dst_off src src_off size before after =
+    let d = eff_addr before.registers dst dst_off in
+    let s = eff_addr before.registers src src_off in
+    ((a : ℕ) → after.bytes a ≡ cond (in_range d size a) (before.bytes (s + (a - d)) % 256) (before.bytes a))
+    × Frame (λ i. eqb i 9 || eqb i 10 || eqb i 11 || eqb i 12 || eqb i 13 || eqb i 15) false true true before after
+
+abbrev pub EmitsCopyFixed : CodeBuf → CodeBuf → (dst : ℕ) → ℤ → (src : ℕ) → ℤ → (size : ℕ) → Type 0
+EmitsCopyFixed old new dst dst_off src src_off size =
+    (nwords : ℕ)
+    × BufAppended old new nwords
+    × ((resolved : List ℕ) → ResolvedWindow new (length old.words) nwords resolved
+        → Execs resolved (CopyFixedPre old.frame dst dst_off src src_off size) (CopyFixedPost dst dst_off src src_off size))
