@@ -284,7 +284,9 @@ def float_edges(t):
     one = emax << prec - 1
     positive = [0, 1, 2, (1 << prec - 1) - 1, 1 << prec - 1, one - 1, one, one + 1, one + (1 << prec - 2), one + (1 << prec - 1),
                 encode(t, 0, Fraction(1, 2)), encode(t, 0, Fraction(5, 2)), encode(t, 0, Fraction(3)), encode(t, 0, Fraction(10) ** 17),
-                encode(t, 0, Fraction(2) ** 31), encode(t, 0, Fraction(2) ** 63), encode(t, 0, Fraction(2) ** 64), encode(t, 0, Fraction(255)),
+                encode(t, 0, Fraction(2) ** 31), encode(t, 0, Fraction(2) ** 63), encode(t, 0, Fraction(2) ** 64), encode(t, 0, Fraction(2) ** 126),
+                encode(t, 0, Fraction(2) ** 127) - 1, encode(t, 0, Fraction(2) ** 127), encode(t, 0, Fraction(2) ** 127) + 1,
+                encode(t, 0, Fraction(2) ** 128) - 1, encode(t, 0, Fraction(3) * Fraction(2) ** 126), encode(t, 0, Fraction(255)),
                 special(t, "inf") - 1, special(t, "inf"), special(t, "inf") + 1, special(t, "nan"), special(t, "nan") + 5]
     return positive + [n | 1 << w - 1 for n in positive]
 
@@ -368,6 +370,21 @@ def wide_cases(name, t, count):
         yield registers, [(n % (1 << w), M64), None, (second, M64)]
 
 
+def sizes(a, w):
+    """The registers that hold a number of `w` bits: one, with anything above it, or two halves."""
+    return halves(a) if w == 128 else [junk(a, w)]
+
+
+def ties(prec, count):
+    """Numbers of 128 bits that are halfway to the next float, or one off it."""
+    for _ in range(count):
+        k = random.randint(0, 127 - prec)
+        m = random.getrandbits(prec) | (1 << prec - 1)
+        half = 1 << k
+        extra = random.choice((0, 1, half - 1, half, half + 1, half | 1))
+        yield (m << k + 1) + extra if k + 1 + prec <= 128 else m << (128 - prec)
+
+
 def cast_cases(name, source, target, count):
     saturating = name == "saturating_cast"
     if source == "bool":
@@ -376,12 +393,17 @@ def cast_cases(name, source, target, count):
         return
     if source in INTS:
         w = INTS[source][0]
-        for a in edges(source) + [some(source) for _ in range(count)]:
+        more = []
+        if w == 128 and target in FORMATS:
+            more = [n for p in (FORMATS[target][1], 24, 53) for n in ties(p, count // 4)]
+            more += [-n for n in more[:count // 4]]
+        for a in edges(source) + [some(source) for _ in range(count)] + [wrap(source, n) for n in more]:
             if target in INTS:
                 r = clamp(target, a) if saturating else wrap(target, a)
-                yield [junk(a, w)], [(r % (1 << INTS[target][0]), M64)]
+                tw = INTS[target][0]
+                yield sizes(a, w), list(zip(halves(r), (M64, M64))) if tw == 128 else [(r % (1 << tw), M64)]
             else:
-                yield [junk(a, w)], [(encode(target, int(a < 0), Fraction(abs(a))), (1 << FORMATS[target][0]) - 1, target)]
+                yield sizes(a, w), [(encode(target, int(a < 0), Fraction(abs(a))), (1 << FORMATS[target][0]) - 1, target)]
         return
     w = FORMATS[source][0]
     for a in float_edges(source) + [some_float(source) for _ in range(count)]:
@@ -399,7 +421,8 @@ def cast_cases(name, source, target, count):
             n = round_to(x[2], "toward_zero") * (-1 if x[1] else 1)
             n = clamp(target, n) if saturating else n if low <= n <= high else None
         if n is not None:
-            yield [junk(a, w)], [(n % (1 << INTS[target][0]), M64)]
+            tw = INTS[target][0]
+            yield [junk(a, w)], list(zip(halves(n), (M64, M64))) if tw == 128 else [(n % (1 << tw), M64)]
 
 
 def atomic_cases(op, t, count):

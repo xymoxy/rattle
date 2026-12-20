@@ -36,6 +36,8 @@ const INTEGERS: [(&str, IntTy); 8] = [
     ("i64", IntTy::I64),
 ];
 
+const BIGS: [(&str, IntTy); 2] = [("u128", IntTy::U128), ("i128", IntTy::I128)];
+
 const FLOATS: [(&str, Format); 2] = [("f32", Format::Binary32), ("f64", Format::Binary64)];
 
 fn show_unary(name: &str, op: UnaryOp) {
@@ -88,6 +90,31 @@ fn show_cast(from_name: &str, from: Ty, to_name: &str, to: Ty) {
         let mut b = CodeBuf::new();
         ops::emit_cast_scalar(&mut b, from, to, saturating);
         print(name, &format!("{}_{}", from_name, to_name), b);
+    }
+}
+
+fn show_cast_128(from_name: &str, from: Ty, to_name: &str, to: Ty) {
+    for (name, saturating) in [("cast", false), ("saturating_cast", true)] {
+        let mut b = CodeBuf::new();
+        ops::emit_cast_128(&mut b, from, to, saturating);
+        print(name, &format!("{}_{}", from_name, to_name), b);
+    }
+}
+
+fn show_casts_128() {
+    for (big_name, big) in BIGS {
+        for (to_name, to) in INTEGERS.iter().chain(BIGS.iter()) {
+            show_cast_128(big_name, Ty::Int(big), to_name, Ty::Int(*to));
+        }
+        for (to_name, to) in FLOATS {
+            show_cast_128(big_name, Ty::Int(big), to_name, Ty::Float(to));
+        }
+        for (from_name, from) in INTEGERS {
+            show_cast_128(from_name, Ty::Int(from), big_name, Ty::Int(big));
+        }
+        for (from_name, from) in FLOATS {
+            show_cast_128(from_name, Ty::Float(from), big_name, Ty::Int(big));
+        }
     }
 }
 
@@ -262,5 +289,6 @@ fn main() {
     show_float("ge", BinaryOp::Ge);
 
     show_casts();
+    show_casts_128();
     show_atomics();
 }

@@ -206,3 +206,30 @@ CorrectCarryless ty words =
     → Computes words is_scratch 0
         (λ cpu. Holds ty (x cpu 0) a × Holds ty (x cpu 1) b)
         (TwoResults first second)
+
+-- ---- Casts with a 128-bit side. `op` is the cast, from the type of the operand to a fixed one.
+
+-- A 128-bit integer in X0 and X1, cast to one of at most 64 bits, which is the whole of X0.
+abbrev pub CorrectLongToWord : (IntTy → ℤ → Option Value) → IntTy → List ℕ → Type 0
+CorrectLongToWord op ty words =
+    (a : ℤ) (v : Value)
+    → fits ty a ≡ true
+    → op ty a ≡ some v
+    → Computes words is_wide_scratch 0 (λ cpu. HoldsLong ty (x cpu 0) (x cpu 1) a)
+        (λ after. x after 0 % 2 ^ 64 ≡ encoded v)
+
+-- A 128-bit integer in X0 and X1, cast to one of the same size.
+abbrev pub CorrectLongToLong : (IntTy → ℤ → Option Value) → IntTy → List ℕ → Type 0
+CorrectLongToLong op ty words =
+    (a : ℤ) (v : Value)
+    → fits ty a ≡ true
+    → op ty a ≡ some v
+    → Computes words is_wide_scratch 0 (λ cpu. HoldsLong ty (x cpu 0) (x cpu 1) a) (LongResult v)
+
+-- An integer of at most 64 bits in X0, cast to one of 128 bits, which is in X0 and X1.
+abbrev pub CorrectWordToLong : (IntTy → ℤ → Option Value) → IntTy → List ℕ → Type 0
+CorrectWordToLong op ty words =
+    (a : ℤ) (v : Value)
+    → fits ty a ≡ true
+    → op ty a ≡ some v
+    → Computes words is_wide_scratch 0 (λ cpu. Holds ty (x cpu 0) a) (LongResult v)
