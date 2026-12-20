@@ -63,6 +63,33 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, none-ne-some, some, some_inj
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
+from Arm64Stage2.LoopLemmas use exec_b_step, exec_bcond_step, exec_cmp_reg_step, exec_sub_at
+from Arm64Stage2.StepLemmas use exec_mov_reg
+from Rattle.arm64_buf.specs use LabelBound, patch_instr
+from Rattle.arm64_buf.types use BranchKind
+from Rattle.arm64_encoders.types use Cond
+from Rattle.arm64_emit.specs use
+    BufExtends, EmitsReadVariant, ReadVariantPre, ShapeTagOk, drop, eval_read_variant,
+    eval_variant_of_shape, is_identity_tags, shape_is_identity, shape_tag_of, shape_tags,
+    shape_tags_from, shape_vc, unwrap_u32, variant_of_tags
+from Rattle.layout.specs.Errors use to_maybe
+from Rattle.layout.specs.Types.Shape use Shape
+from Rattle.layout.specs.Shape use tags_in
+from RattleArm64.Words use cond_holds, ne
+from RattleLanguage.Options use bind
+from native.Bool use leb
+from std.Bool use ◌&&◌
+from std.List use map
+from Rattle.arm64_emit.crate.needs use
+    impl-FnCtx-a-b-emit_read_variant-loop-vi-2-preserved-goal,
+    impl-FnCtx-a-b-emit_read_variant-loop-vi-3-init-goal,
+    impl-FnCtx-a-b-emit_read_variant-loop-vi-3-preserved-goal,
+    impl-FnCtx-a-b-emit_read_variant-loop-vi-preserved-goal,
+    impl-FnCtx-a-b-emit_read_variant-returns-else-try_shape-goal,
+    impl-FnCtx-a-b-emit_read_variant-returns-goal,
+    impl-FnCtx-a-b-emit_read_variant-returns-then-is_identity-goal,
+    impl-FnCtx-a-b-emit_read_variant-returns-then-tag_sz-eq0-goal
+
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 -- ---- Basic list, option, and CodeBuf helpers
@@ -2567,3 +2594,975 @@ mod _ where
                 subst LastNotStore (sym hb) hlns2,
                 run_all))
       ]
+
+-- ---- `emit_read_variant` helpers (`BufExtends`, `drop`, `win_sub_unpatched`, `win_patch_at`)
+
+get_some_of_lt : {A : Type 0} (xs : List A) (i : ℕ) → i < length xs → (v : A) × (get_elem? xs i ≡ some v)
+get_some_of_lt [] _ h = absurd (omega only h)
+get_some_of_lt (x ∷ _) zero _ = (x, refl)
+get_some_of_lt (_ ∷ xs) (suc i) h = get_some_of_lt xs i (omega only h)
+
+drop_step : {A : Type 0} (xs : List A) (i : ℕ) (v : A)
+    → get_elem? xs i ≡ some v → drop i xs ≡ v ∷ drop (suc i) xs
+drop_step [] _ v h = absurd (none-ne-some v h)
+drop_step (x ∷ xs) zero v h = ap (λ a. a ∷ xs) (some_inj.0 h)
+drop_step (_ ∷ xs) (suc i) v h = drop_step xs i v h
+
+drop_ge : {A : Type 0} (xs : List A) (i : ℕ) → length xs ≤ i → drop i xs ≡ []
+drop_ge [] zero _ = refl
+drop_ge [] (suc _) _ = refl
+drop_ge (_ ∷ _) zero h = absurd (omega only h)
+drop_ge (_ ∷ xs) (suc i) h = drop_ge xs i (omega only h)
+
+map_snoc : {A B : Type 0} (f : A → B) (xs : List A) (x : A)
+    → map f (xs ++ [ x ]) ≡ map f xs ++ [ f x ]
+map_snoc _ [] _ = refl
+map_snoc f (y ∷ xs) x = ap (λ t. f y ∷ t) (map_snoc f xs x)
+
+map_len : {A B : Type 0} (f : A → B) (xs : List A) → length (map f xs) ≡ length xs
+map_len _ [] = refl
+map_len f (_ ∷ xs) = omega only (map_len f xs)
+
+map_get : {A B : Type 0} (f : A → B) (xs : List A) (i : ℕ)
+    → get_elem? (map f xs) i ≡ elim (get_elem? xs i) [ | some a ↦ some (f a) | none ↦ none ]
+map_get _ [] zero = refl
+map_get _ [] (suc _) = refl
+map_get _ (_ ∷ _) zero = refl
+map_get f (_ ∷ xs) (suc i) = map_get f xs i
+
+buf_app_refl : (a : CodeBuf) → BufAppended a a 0
+buf_app_refl a =
+    (omega, λ _ _. refl, omega, λ _ _. refl, omega, λ _ _. refl,
+     λ j p hge hget. absurd (grind_qf only (get_none_of_ge a.patches j hge, hget)),
+     refl, refl, refl)
+
+buf_app_trans : (a b c : CodeBuf) {n1 n2 : ℕ}
+    → BufAppended a b n1 → BufAppended b c n2 → BufAppended a c (n1 + n2)
+buf_app_trans a b c {n1} {n2}
+    (hw1, hwg1, hll1, hlg1, hpl1, hpg1, hpn1, hfr1, hfx1, hsb1)
+    (hw2, hwg2, hll2, hlg2, hpl2, hpg2, hpn2, hfr2, hfx2, hsb2) =
+    (hw2 ∙ ap (λ x. x + n2) hw1 ∙ omega,
+     λ k hk. hwg2 k (omega only (hk, hw1)) ∙ hwg1 k hk,
+     omega only (hll1, hll2),
+     λ i hi. hlg2 i (omega only (hi, hll1)) ∙ hlg1 i hi,
+     omega only (hpl1, hpl2),
+     λ j hj. hpg2 j (omega only (hj, hpl1)) ∙ hpg1 j hj,
+     λ j p hge hget.
+       let hsp : (j < length b.patches) ⊎ (length b.patches ≤ j) = omega in
+       elim hsp [
+         | inl hlt ↦
+             let hgb : get_elem? b.patches j ≡ some p = sym (hpg2 j hlt) ∙ hget in
+             let (hlo, hhi) = hpn1 j p hge hgb in
+             (hlo, omega only (hhi, hw2))
+         | inr hge2 ↦
+             let (hlo, hhi) = hpn2 j p hge2 hget in
+             (omega only (hlo, hw1), hhi)
+       ],
+     hfr2 ∙ hfr1, hfx2 ∙ hfx1, hsb2 ∙ hsb1)
+
+buf_app_of_new_label : (old new : CodeBuf)
+    → new.labels ≡ old.labels ++ [ none ]
+    → new.words ≡ old.words → new.patches ≡ old.patches
+    → new.frame ≡ old.frame → new.fixups ≡ old.fixups → new.short_branches ≡ old.short_branches
+    → BufAppended old new 0
+buf_app_of_new_label old new hlb hw hpa hfr hfx hsb =
+    (omega only (ap length hw),
+     λ k _. ap (λ xs. get_elem? xs k) hw,
+     omega only (ap length hlb, len_app old.labels [ none ]),
+     λ i hi. ap (λ xs. get_elem? xs i) hlb ∙ get_app_left old.labels [ none ] i hi,
+     omega only (ap length hpa),
+     λ j _. ap (λ xs. get_elem? xs j) hpa,
+     λ j p hge hget. absurd (grind_qf only (get_none_of_ge old.patches j hge, ap (λ xs. get_elem? xs j) (sym hpa) ∙ hget)),
+     hfr, hfx, hsb)
+
+buf_app_of_branch : (old new : CodeBuf) (lbl : ℕ) (knd : BranchKind)
+    → new.words ≡ old.words ++ [ 0xd503201f ]
+    → new.patches ≡ old.patches ++ [ record { word_idx = length old.words; label = lbl; kind = knd } ]
+    → new.labels ≡ old.labels → new.frame ≡ old.frame → new.fixups ≡ old.fixups → new.short_branches ≡ old.short_branches
+    → BufAppended old new 1
+buf_app_of_branch old new lbl knd hw hpa hlb hfr hfx hsb =
+    let p0 : BranchPatch = record { word_idx = length old.words; label = lbl; kind = knd } in
+    (ap length hw ∙ len_app old.words [ 0xd503201f ],
+     λ k hk. ap (λ xs. get_elem? xs k) hw ∙ get_app_left old.words [ 0xd503201f ] k hk,
+     omega only (ap length hlb),
+     λ i _. ap (λ xs. get_elem? xs i) hlb,
+     omega only (ap length hpa, len_app old.patches [ p0 ]),
+     λ j hj. ap (λ xs. get_elem? xs j) hpa ∙ get_app_left old.patches [ p0 ] j hj,
+     λ j p hge hget.
+       let hsp : (j ≡ length old.patches) ⊎ (length old.patches + 1 ≤ j) = omega only hge in
+       elim hsp [
+         | inl ej ↦
+             let hgp : get_elem? new.patches j ≡ some p0 =
+               ap (λ xs. get_elem? xs j) hpa ∙ ap (get_elem? (old.patches ++ [ p0 ])) (ej ∙ omega) ∙ get_app_right old.patches [ p0 ] 0 in
+             let hp : p ≡ p0 = some_inj.0 (sym hget ∙ hgp) in
+             (omega only (ap (λ x. x.word_idx) hp), omega only (ap (λ x. x.word_idx) hp, ap length hw, len_app old.words [ 0xd503201f ]))
+         | inr hgt ↦
+             let hnone : get_elem? new.patches j ≡ none =
+               get_none_of_ge new.patches j (omega only (hgt, ap length hpa, len_app old.patches [ p0 ])) in
+             absurd (grind_qf only (hnone, hget))
+       ],
+     hfr, hfx, hsb)
+
+buf_ext_of_app : (a b : CodeBuf) {n : ℕ} → BufAppended a b n → BufExtends a b n
+buf_ext_of_app a b (hw, hwg, hll, hlg, hpl, hpg, hpn, hfr, hfx, hsb) =
+    (hw, hwg, hll,
+     λ i t hget.
+       let hi_lt : i < length a.labels = get_some_lt a.labels i (some t) hget in
+       hlg i hi_lt ∙ hget,
+     hpl, hpg, hpn, hfr, hfx, hsb)
+
+buf_ext_trans : (a b c : CodeBuf) {n1 n2 : ℕ}
+    → BufExtends a b n1 → BufExtends b c n2 → BufExtends a c (n1 + n2)
+buf_ext_trans a b c {n1} {n2}
+    (hw1, hwg1, hll1, hlg1, hpl1, hpg1, hpn1, hfr1, hfx1, hsb1)
+    (hw2, hwg2, hll2, hlg2, hpl2, hpg2, hpn2, hfr2, hfx2, hsb2) =
+    (hw2 ∙ ap (λ x. x + n2) hw1 ∙ omega,
+     λ k hk. hwg2 k (omega only (hk, hw1)) ∙ hwg1 k hk,
+     omega only (hll1, hll2),
+     λ i t hget. hlg2 i t (hlg1 i t hget),
+     omega only (hpl1, hpl2),
+     λ j hj. hpg2 j (omega only (hj, hpl1)) ∙ hpg1 j hj,
+     λ j p hge hget.
+       let hsp : (j < length b.patches) ⊎ (length b.patches ≤ j) = omega in
+       elim hsp [
+         | inl hlt ↦
+             let hgb : get_elem? b.patches j ≡ some p = sym (hpg2 j hlt) ∙ hget in
+             let (hlo, hhi) = hpn1 j p hge hgb in
+             (hlo, omega only (hhi, hw2))
+         | inr hge2 ↦
+             let (hlo, hhi) = hpn2 j p hge2 hget in
+             (omega only (hlo, hw1), hhi)
+       ],
+     hfr2 ∙ hfr1, hfx2 ∙ hfx1, hsb2 ∙ hsb1)
+
+buf_ext_of_bind : (old new : CodeBuf) (lbl : ℕ)
+    → get_elem? old.labels lbl ≡ some none
+    → LabelBound old.labels lbl (length old.words) new.labels
+    → new.words ≡ old.words → new.patches ≡ old.patches
+    → new.frame ≡ old.frame → new.fixups ≡ old.fixups → new.short_branches ≡ old.short_branches
+    → BufExtends old new 0
+buf_ext_of_bind old new lbl hunb (hll, hget_l) hw hpa hfr hfx hsb =
+    (omega only (ap length hw),
+     λ k _. ap (λ xs. get_elem? xs k) hw,
+     omega only hll,
+     λ i t hi.
+       let hi_lt : i < length old.labels = get_some_lt old.labels i (some t) hi in
+       let hsp : (i ≡ lbl) ⊎ (i ≡ lbl → ⊥) = omega in
+       elim hsp [
+         | inl ei ↦
+             let hno : get_elem? old.labels i ≡ some none = ap (get_elem? old.labels) ei ∙ hunb in
+             absurd (grind_qf only (hno, hi))
+         | inr hne ↦ hget_l i hi_lt ∙ grind_qf only hne ∙ hi
+       ],
+     omega only (ap length hpa),
+     λ j _. ap (λ xs. get_elem? xs j) hpa,
+     λ j p hge hget. absurd (grind_qf only (get_none_of_ge old.patches j hge, ap (λ xs. get_elem? xs j) (sym hpa) ∙ hget)),
+     hfr, hfx, hsb)
+
+buf_app_bind_fresh : (a b c : CodeBuf) {n : ℕ} (lbl : ℕ)
+    → BufAppended a b n
+    → length a.labels ≤ lbl
+    → LabelBound b.labels lbl (length b.words) c.labels
+    → c.words ≡ b.words → c.patches ≡ b.patches
+    → c.frame ≡ b.frame → c.fixups ≡ b.fixups → c.short_branches ≡ b.short_branches
+    → BufAppended a c n
+buf_app_bind_fresh a b c {n} lbl (hw, hwg, hll, hlg, hpl, hpg, hpn, hfr, hfx, hsb) hge (hcl, hget_l) hcw hcp hcf hcx hcs =
+    (ap length hcw ∙ hw,
+     λ k hk. ap (λ xs. get_elem? xs k) hcw ∙ hwg k hk,
+     omega only (hll, hcl),
+     λ i hi.
+       let hne : (i ≡ lbl) → ⊥ = λ e. omega only (hi, hge, e) in
+       hget_l i (omega only (hi, hll)) ∙ grind_qf only hne ∙ hlg i hi,
+     omega only (hpl, ap length hcp),
+     λ j hj. ap (λ xs. get_elem? xs j) hcp ∙ hpg j hj,
+     λ j p hj hgp.
+       let (hlo, hhi) = hpn j p hj (ap (λ xs. get_elem? xs j) (sym hcp) ∙ hgp) in
+       (hlo, omega only (hhi, ap length hcw)),
+     hcf ∙ hfr, hcx ∙ hfx, hcs ∙ hsb)
+
+buf_app_patches_in_bounds : (a b : CodeBuf) {n : ℕ}
+    → PatchesInBounds a → BufAppended a b n → PatchesInBounds b
+buf_app_patches_in_bounds a b hpib (hw, _, _, _, _, hpg, hpn, _, _, _) j p hget =
+    let hsp : (j < length a.patches) ⊎ (length a.patches ≤ j) = omega in
+    elim hsp [
+      | inl hlt ↦ omega only (hpib j p (sym (hpg j hlt) ∙ hget), hw)
+      | inr hge ↦ (hpn j p hge hget).1
+    ]
+
+buf_ext_patches_in_bounds : (a b : CodeBuf) {n : ℕ}
+    → PatchesInBounds a → BufExtends a b n → PatchesInBounds b
+buf_ext_patches_in_bounds a b hpib (hw, _, _, _, _, hpg, hpn, _, _, _) j p hget =
+    let hsp : (j < length a.patches) ⊎ (length a.patches ≤ j) = omega in
+    elim hsp [
+      | inl hlt ↦ omega only (hpib j p (sym (hpg j hlt) ∙ hget), hw)
+      | inr hge ↦ (hpn j p hge hget).1
+    ]
+
+win_sub_unpatched : (b0 b1 final_b : CodeBuf) (sub resolved : List ℕ) {base len off tail : ℕ}
+    → PatchesInBounds b0
+    → b1.words ≡ b0.words ++ sub
+    → b1.patches ≡ b0.patches
+    → BufExtends b1 final_b tail
+    → length b0.words ≡ base + off
+    → off + length sub ≤ len
+    → ResolvedWindow final_b base len resolved
+    → (k w : ℕ) → word_at sub k ≡ some w → word_at resolved (off + k) ≡ some w
+win_sub_unpatched b0 b1 final_b sub resolved {base} {len} {off} hpib hw1 hpa1 (hwf, hwgf, _, _, _, hpgf, hpnf, _, _, _) hlen0 hbound (_, hrget) k w hwk =
+    let hk_lt : k < length sub =
+      let hsp : (k < length sub) ⊎ (length sub ≤ k) = omega in
+      elim hsp [
+        | inl hlt ↦ hlt
+        | inr hge ↦ absurd (grind_qf only (word_at_eq_get sub k, get_none_of_ge sub k hge, hwk))
+      ] in
+    let hok_lt : off + k < len = omega only (hk_lt, hbound) in
+    let hno_patch : (j : ℕ) (p : BranchPatch) (t : ℕ) → get_elem? final_b.patches j ≡ some p
+        → p.word_idx ≡ base + (off + k) → get_elem? final_b.labels p.label ≡ some (some t) → ⊥ =
+      λ j p _ hgp hwi _.
+        let hsp : (j < length b1.patches) ⊎ (length b1.patches ≤ j) = omega in
+        elim hsp [
+          | inl hlt ↦
+              let hgb0 : get_elem? b0.patches j ≡ some p =
+                ap (λ xs. get_elem? xs j) (sym hpa1) ∙ sym (hpgf j hlt) ∙ hgp in
+              omega only (hpib j p hgb0, hlen0, hwi)
+          | inr hge ↦
+              let (hlo, _) = hpnf j p hge hgp in
+              omega only (hlo, ap length hw1, len_app b0.words sub, hlen0, hk_lt, hwi)
+        ] in
+    let hget_b1 : get_elem? b1.words (base + (off + k)) ≡ some w =
+      ap (λ x. get_elem? b1.words x) (omega only hlen0)
+      ∙ ap (λ xs. get_elem? xs (length b0.words + k)) hw1
+      ∙ get_app_right b0.words sub k
+      ∙ sym (word_at_eq_get sub k) ∙ hwk in
+    word_at_eq_get resolved (off + k)
+    ∙ (hrget (off + k) hok_lt).1 hno_patch
+    ∙ hwgf (base + (off + k)) (omega only (ap length hw1, len_app b0.words sub, hlen0, hk_lt))
+    ∙ hget_b1
+
+diff_shift : (base target k : ℕ) → difference (base + target) (base + k) ≡ difference target k
+diff_shift base target k =
+    let hsp : (k ≤ target) ⊎ (target < k) = omega in
+    elim hsp [ | inl h ↦ grind_qf only h | inr h ↦ grind_qf only h ]
+
+win_patch_at : (final_b : CodeBuf) {base len : ℕ} (resolved : List ℕ)
+    (k target j : ℕ) (p : BranchPatch)
+    → ResolvedWindow final_b base len resolved
+    → k < len
+    → get_elem? final_b.patches j ≡ some p
+    → p.word_idx ≡ base + k
+    → get_elem? final_b.labels p.label ≡ some (some (base + target))
+    → (w : ℕ) × (word_at resolved k ≡ some w) × (decode w ≡ some (patch_instr p.kind (difference target k)))
+win_patch_at final_b {base} resolved k target j p (_, hrget) hk hgp hwi hgl =
+    let (w, hgw, hdec, _) = (hrget k hk).0 p (base + target) (j, hgp, hwi, hgl) in
+    (w, word_at_eq_get resolved k ∙ hgw, hdec ∙ ap (λ d. some (patch_instr p.kind d)) (diff_shift base target k))
+
+opt_flatten_to_maybe : (o : Option (RattleGenerated.Prelude.Option ℕ))
+    → elim o [ | some inner ↦ to_maybe inner | none ↦ none ] ≡ bind o to_maybe
+opt_flatten_to_maybe (some _) = refl
+opt_flatten_to_maybe none = refl
+
+abbrev rv_goal_body : Known → CodeBuf → CodeBuf → Concrete → (base : ℕ) → ℤ → Type 0
+rv_goal_body k old_b new_b ty base base_off =
+    elim (shape_in k ty) [
+      | none ↦
+          (nwords : ℕ)
+          × BufAppended old_b new_b nwords
+          × (new_b.fixups ≡ old_b.fixups)
+          × (length new_b.words < 2 ^ 18
+              → (resolved : List ℕ)
+              → ResolvedWindow new_b (length old_b.words) nwords resolved
+              → Execs resolved (ReadVariantPre old_b.frame k ty base base_off)
+                  (λ before after.
+                    (after.registers.x 0 ≡ 0)
+                    × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before after))
+      | some sh ↦
+          ShapeTagOk sh
+          → (nwords : ℕ)
+          × BufAppended old_b new_b nwords
+          × (new_b.fixups ≡ old_b.fixups)
+          × (length new_b.words < 2 ^ 18
+              → (resolved : List ℕ)
+              → ResolvedWindow new_b (length old_b.words) nwords resolved
+              → Execs resolved (ReadVariantPre old_b.frame k ty base base_off)
+                  (λ before after.
+                    (after.registers.x 0 ≡ eval_read_variant k ty base base_off before)
+                    × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before after))
+    ]
+
+mod _ where
+  pub impl-FnCtx-a-b-emit_read_variant-returns-else-try_shape {𝓁} : impl-FnCtx-a-b-emit_read_variant-returns-else-try_shape-goal {𝓁}
+  impl-FnCtx-a-b-emit_read_variant-returns-else-try_shape known =
+      let (_, _, hpib0, _, _) = known.requires in
+      let s0 = known.args.self.old in
+      let s1 = known.args.self.new in
+      let k1 = known.borrow-layout.new in
+      let hg : Grows s0.types.old k1 = learns_grows known.layout.ensures.value in
+      let hsh_none : shape_in k1 known.args.ty ≡ none =
+        sym known.try_shape-shape.ensures.kept ∙ ap (λ o. elim o [ | some r ↦ some r.now | none ↦ none ]) known.in-None.is in
+      let (hw, hfr, hal, hlb, hpa, hfx, hsb) = known.emit.ensures.value in
+      let hb_eq : s1.b ≡ known.borrow-emit.new = ap (λ s. s.b) known.end-self in
+      let ht_eq : s1.types.old ≡ k1 = ap (λ s. s.types.old) known.end-self in
+      let hw1 : s1.b.words ≡ s0.b.words ++ [ known.movz.result ] = ap (λ b. b.words) hb_eq ∙ hw in
+      let hpa1 : s1.b.patches ≡ s0.b.patches = ap (λ b. b.patches) hb_eq ∙ hpa in
+      let hbuf = buf_app_of_words s0.b s1.b [ known.movz.result ] hw1
+          (ap (λ b. b.labels) hb_eq ∙ hlb) hpa1 (ap (λ b. b.frame) hb_eq ∙ hfr)
+          (ap (λ b. b.fixups) hb_eq ∙ hfx) (ap (λ b. b.short_branches) hb_eq ∙ hsb) in
+      let run_m = exec_movz known.movz.result 0 0 0 omega omega omega known.movz.ensures.value in
+      let body : rv_goal_body k1 s0.b s1.b known.args.ty known.args.base known.args.base_off =
+        subst (λ o. elim o [
+          | none ↦
+              (nwords : ℕ)
+              × BufAppended s0.b s1.b nwords
+              × (s1.b.fixups ≡ s0.b.fixups)
+              × (length s1.b.words < 2 ^ 18
+                  → (resolved : List ℕ)
+                  → ResolvedWindow s1.b (length s0.b.words) nwords resolved
+                  → Execs resolved (ReadVariantPre s0.b.frame k1 known.args.ty known.args.base known.args.base_off)
+                      (λ before after.
+                        (after.registers.x 0 ≡ 0)
+                        × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before after))
+          | some sh ↦
+              ShapeTagOk sh
+              → (nwords : ℕ)
+              × BufAppended s0.b s1.b nwords
+              × (s1.b.fixups ≡ s0.b.fixups)
+              × (length s1.b.words < 2 ^ 18
+                  → (resolved : List ℕ)
+                  → ResolvedWindow s1.b (length s0.b.words) nwords resolved
+                  → Execs resolved (ReadVariantPre s0.b.frame k1 known.args.ty known.args.base known.args.base_off)
+                      (λ before after.
+                        (after.registers.x 0 ≡ eval_read_variant k1 known.args.ty known.args.base known.args.base_off before)
+                        × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before after))
+        ]) (sym hsh_none)
+          (1, hbuf, ap (λ b. b.fixups) hb_eq ∙ hfx,
+           λ _ resolved hwin image rights before start code hpre.
+             let hslice = win_sub_unpatched s0.b s1.b s1.b [ known.movz.result ] resolved {off = 0} hpib0 hw1 hpa1 (buf_ext_of_app s1.b s1.b (buf_app_refl s1.b)) omega omega hwin in
+             exec_sub_at 0 [ known.movz.result ] code hslice (sym (mod-eq_of_lt start) ∙ grind_qf) run_m tt
+               (λ after hpc (hv, fr).
+                 arrived (hpc ∙ grind_qf,
+                   (hv,
+                    frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr)))) in
+      (ap (λ s. s.homes) known.end-self,
+       subst (Grows s0.types.old) (sym ht_eq) hg,
+       ap (λ s. s.env) known.end-self,
+       ap (λ s. s.interner) known.end-self,
+       ap (λ s. s.foreign_adapters) known.end-self,
+       subst (λ k. rv_goal_body k s0.b s1.b known.args.ty known.args.base known.args.base_off) (sym ht_eq) body)
+
+  pub impl-FnCtx-a-b-emit_read_variant-loop-vi-preserved {𝓁} : impl-FnCtx-a-b-emit_read_variant-loop-vi-preserved-goal {𝓁}
+  impl-FnCtx-a-b-emit_read_variant-loop-vi-preserved known =
+      let sh = known.in-Some.field-0.now in
+      let (hle, happ) = known.loop-vi.invariant in
+      let hlt : known.loop-vi.vi < shape_vc sh = omega only (known.loop-vi-test.is, known.variant_count-vc.ensures.value) in
+      let hvi1 : known.wrapping_add-vi.result ≡ suc known.loop-vi.vi =
+        known.wrapping_add-vi.ensures.value ∙ mod-eq_of_lt (omega only (hlt, known.variant_count-vc.range, known.variant_count-vc.ensures.value)) ∙ omega in
+      let hsub : shape_vc sh - known.loop-vi.vi ≡ suc (shape_vc sh - suc known.loop-vi.vi) = omega only hlt in
+      (omega only (hlt, hvi1),
+       ap (λ xs. xs ++ shape_tags_from sh known.wrapping_add-vi.result (shape_vc sh - known.wrapping_add-vi.result))
+         (ap (map to_maybe) known.push.ensures.value ∙ map_snoc to_maybe known.loop-vi.ts known.tag_of_variant.result)
+       ∙ ap (λ n. (map to_maybe known.loop-vi.ts ++ [ to_maybe known.tag_of_variant.result ]) ++ shape_tags_from sh n (shape_vc sh - n)) hvi1
+       ∙ app_assoc (map to_maybe known.loop-vi.ts) [ to_maybe known.tag_of_variant.result ] (shape_tags_from sh (suc known.loop-vi.vi) (shape_vc sh - suc known.loop-vi.vi))
+       ∙ ap (λ t. map to_maybe known.loop-vi.ts ++ (t ∷ shape_tags_from sh (suc known.loop-vi.vi) (shape_vc sh - suc known.loop-vi.vi))) known.tag_of_variant.ensures.value
+       ∙ ap (λ k. map to_maybe known.loop-vi.ts ++ shape_tags_from sh known.loop-vi.vi k) (sym hsub)
+       ∙ happ)
+
+  pub impl-FnCtx-a-b-emit_read_variant-returns-then-tag_sz-eq0 {𝓁} : impl-FnCtx-a-b-emit_read_variant-returns-then-tag_sz-eq0-goal {𝓁}
+  impl-FnCtx-a-b-emit_read_variant-returns-then-tag_sz-eq0 known =
+      let (_, _, hpib0, _, _) = known.requires in
+      let s0 = known.args.self.old in
+      let s1 = known.args.self.new in
+      let k1 = known.borrow-layout.new in
+      let sh = known.in-Some.field-0.now in
+      let hg : Grows s0.types.old k1 = learns_grows known.layout.ensures.value in
+      let hsh_some : shape_in k1 known.args.ty ≡ some sh =
+        sym known.try_shape-shape.ensures.kept ∙ ap (λ o. elim o [ | some r ↦ some r.now | none ↦ none ]) known.in-Some.is in
+      let hcond : (leb (shape_vc sh) 1 || eqb sh.tag.size 0) ≡ true =
+        elim known.after-if-vcount-le1-2.branch [
+          | inl w ↦ grind_qf only (w.if-vcount-le1.is, known.variant_count-vc.ensures.value)
+          | inr w ↦ grind_qf only (w.if-tag_sz-eq0.is, known.size.ensures.value, known.tag-t.ensures.value)
+        ] in
+      let (added, hw, hfr, hal, hlb, hpa, hfx, hsb, _, run_imm) = known.load_imm.ensures.value in
+      let hb_eq : s1.b ≡ known.borrow-load_imm.new = ap (λ s. s.b) known.end-self in
+      let ht_eq : s1.types.old ≡ k1 = ap (λ s. s.types.old) known.end-self in
+      let hw1 = ap (λ b. b.words) hb_eq ∙ hw in
+      let hpa1 = ap (λ b. b.patches) hb_eq ∙ hpa in
+      let hbuf = buf_app_of_words s0.b s1.b added hw1 (ap (λ b. b.labels) hb_eq ∙ hlb) hpa1
+          (ap (λ b. b.frame) hb_eq ∙ hfr) (ap (λ b. b.fixups) hb_eq ∙ hfx) (ap (λ b. b.short_branches) hb_eq ∙ hsb) in
+      let huw : known.unwrap_or.result ≡ unwrap_u32 (to_maybe sh.untagged) =
+        let hch : known.unwrap_or.result ≡ unwrap_u32 (to_maybe known.untagged.result) =
+          known.unwrap_or.ensures.chooses ∙ elim known.untagged.result as (λ o. unwrap_u32 o ≡ unwrap_u32 (to_maybe o)) [ | some _ ↦ refl | none ↦ refl ] in
+        hch ∙ ap (λ u. unwrap_u32 (to_maybe u)) known.untagged.ensures.value in
+      let body : rv_goal_body k1 s0.b s1.b known.args.ty known.args.base known.args.base_off =
+        subst (λ o. elim o [
+          | none ↦
+              (nwords : ℕ) × BufAppended s0.b s1.b nwords × (s1.b.fixups ≡ s0.b.fixups)
+              × (length s1.b.words < 2 ^ 18 → (resolved : List ℕ) → ResolvedWindow s1.b (length s0.b.words) nwords resolved
+                  → Execs resolved (ReadVariantPre s0.b.frame k1 known.args.ty known.args.base known.args.base_off)
+                      (λ before after. (after.registers.x 0 ≡ 0) × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before after))
+          | some s ↦
+              ShapeTagOk s
+              → (nwords : ℕ) × BufAppended s0.b s1.b nwords × (s1.b.fixups ≡ s0.b.fixups)
+              × (length s1.b.words < 2 ^ 18 → (resolved : List ℕ) → ResolvedWindow s1.b (length s0.b.words) nwords resolved
+                  → Execs resolved (ReadVariantPre s0.b.frame k1 known.args.ty known.args.base known.args.base_off)
+                      (λ before after. (after.registers.x 0 ≡ eval_read_variant k1 known.args.ty known.args.base known.args.base_off before) × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before after))
+        ]) (sym hsh_some)
+          (λ _.
+            (length added, hbuf, ap (λ b. b.fixups) hb_eq ∙ hfx,
+             λ _ resolved hwin image rights before start code hpre.
+               let hslice = win_sub_unpatched s0.b s1.b s1.b added resolved {off = 0} hpib0 hw1 hpa1 (buf_ext_of_app s1.b s1.b (buf_app_refl s1.b)) omega omega hwin in
+               exec_sub_at 0 added code hslice (sym (mod-eq_of_lt start) ∙ grind_qf) run_imm tt
+                 (λ after hpc (hv, fr).
+                   arrived (hpc ∙ grind_qf only (hwin.0),
+                     (hv ∙ huw ∙ grind_qf only (hsh_some, hcond),
+                      frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr))))) in
+      (ap (λ s. s.homes) known.end-self,
+       subst (Grows s0.types.old) (sym ht_eq) hg,
+       ap (λ s. s.env) known.end-self,
+       ap (λ s. s.interner) known.end-self,
+       ap (λ s. s.foreign_adapters) known.end-self,
+       subst (λ k. rv_goal_body k s0.b s1.b known.args.ty known.args.base known.args.base_off) (sym ht_eq) body)
+
+  pub impl-FnCtx-a-b-emit_read_variant-loop-vi-2-preserved {𝓁} : impl-FnCtx-a-b-emit_read_variant-loop-vi-2-preserved-goal {𝓁}
+  impl-FnCtx-a-b-emit_read_variant-loop-vi-2-preserved known =
+      let tags = map to_maybe known.loop-vi.ts in
+      let (hle, hid) = known.loop-vi-2.invariant in
+      let hlt_raw : known.loop-vi-2.vi < length known.loop-vi.ts = omega only (known.loop-vi-2-test.is, known.len.ensures.value) in
+      let hlt : known.loop-vi-2.vi < length tags = subst (λ n. known.loop-vi-2.vi < n) (sym (map_len to_maybe known.loop-vi.ts)) hlt_raw in
+      let hvi1 : known.wrapping_add-vi-2.result ≡ suc known.loop-vi-2.vi =
+        known.wrapping_add-vi-2.ensures.value ∙ mod-eq_of_lt (omega only (hlt_raw, known.deref.range-length, ap length known.deref.ensures.value, known.target-width)) ∙ omega in
+      let (raw_e, hraw_e) = get_some_of_lt known.loop-vi.ts known.loop-vi-2.vi hlt_raw in
+      let helem : get_elem? tags known.loop-vi-2.vi ≡ some (to_maybe raw_e) =
+        map_get to_maybe known.loop-vi.ts known.loop-vi-2.vi ∙ ap (λ o. elim o [ | some a ↦ some (to_maybe a) | none ↦ none ]) hraw_e in
+      let hfl : to_maybe known.flatten.result ≡ to_maybe raw_e =
+        let hf1 : to_maybe known.flatten.result ≡ to_maybe (elim known.copied.result [ | none ↦ RattleGenerated.Prelude.None | some inner ↦ inner ]) =
+          ap to_maybe known.flatten.ensures.value in
+        hf1
+        ∙ ap (λ o. to_maybe (elim o [ | none ↦ RattleGenerated.Prelude.None | some inner ↦ inner ]))
+            (known.copied.ensures.value ∙ slice_get_eq known.deref.result.now known.loop-vi-2.vi known.get.result known.get.ensures.value ∙ ap (λ xs. get_elem? xs known.loop-vi-2.vi) known.deref.ensures.value ∙ hraw_e) in
+      let heq_opt : to_maybe raw_e ≡ some known.loop-vi-2.vi =
+        grind_qf only (hfl, known.eq.ensures.value, known.if-not-eq.is) in
+      let hdrop : drop known.loop-vi-2.vi tags ≡ some known.loop-vi-2.vi ∷ drop (suc known.loop-vi-2.vi) tags =
+        drop_step tags known.loop-vi-2.vi (to_maybe raw_e) helem ∙ ap (λ x. x ∷ drop (suc known.loop-vi-2.vi) tags) heq_opt in
+      (omega only (hlt, hvi1),
+       ap (λ n. is_identity_tags (drop n tags) n) hvi1
+       ∙ sym (ap (λ xs. is_identity_tags xs known.loop-vi-2.vi) hdrop ∙ grind_qf)
+       ∙ hid)
+
+  pub impl-FnCtx-a-b-emit_read_variant-returns-then-is_identity {𝓁} : impl-FnCtx-a-b-emit_read_variant-returns-then-is_identity-goal {𝓁}
+  impl-FnCtx-a-b-emit_read_variant-returns-then-is_identity known =
+      let (_, _, hpib0, hlns0, _) = known.requires in
+      let s0 = known.args.self.old in
+      let s1 = known.args.self.new in
+      let k1 = known.borrow-layout.new in
+      let sh = known.in-Some.field-0.now in
+      let tags = map to_maybe known.loop-vi.ts in
+      let hg : Grows s0.types.old k1 = learns_grows known.layout.ensures.value in
+      let hsh_some : shape_in k1 known.args.ty ≡ some sh =
+        sym known.try_shape-shape.ensures.kept ∙ ap (λ o. elim o [ | some r ↦ some r.now | none ↦ none ]) known.in-Some.is in
+      let hts_eq : tags ≡ shape_tags sh =
+        let (hvi_le, happ) = known.loop-vi.invariant in
+        let hvi_eq : known.loop-vi.vi ≡ shape_vc sh = omega only (hvi_le, known.loop-vi-test.is, known.variant_count-vc.ensures.value) in
+        let hzero : 0 ≡ shape_vc sh - known.loop-vi.vi = omega only hvi_eq in
+        sym (app_nil tags)
+        ∙ ap (λ k. tags ++ shape_tags_from sh known.loop-vi.vi k) hzero
+        ∙ happ in
+      let hcond_f : (leb (shape_vc sh) 1 || eqb sh.tag.size 0) ≡ false =
+        grind_qf only (known.if-vcount-le1.is, known.variant_count-vc.ensures.value, known.if-tag_sz-eq0.is, known.size.ensures.value, known.tag-t.ensures.value) in
+      let hge_end : length tags ≤ known.loop-vi-2.vi =
+        elim known.after-loop-vi-2.branch [
+          | inl w ↦ absurd (grind_qf only (w.is_identity-is, known.if-is_identity.is))
+          | inr w ↦ subst (λ n. n ≤ known.loop-vi-2.vi) (sym (map_len to_maybe known.loop-vi.ts)) (omega only (w.loop-vi-2-test.is, known.len.ensures.value))
+        ] in
+      let hid_all : is_identity_tags (shape_tags sh) 0 ≡ true =
+        let (_, hid) = known.loop-vi-2.invariant in
+        ap (λ xs. is_identity_tags xs 0) (sym hts_eq)
+        ∙ sym hid
+        ∙ ap (λ xs. is_identity_tags xs known.loop-vi-2.vi) (drop_ge tags known.loop-vi-2.vi hge_end) in
+      let hident_t : shape_is_identity sh ≡ true =
+        let hnone : to_maybe sh.untagged ≡ none =
+          elim known.after-loop-vi-2.branch [
+            | inl w ↦ absurd (grind_qf only (w.is_identity-is, known.if-is_identity.is))
+            | inr w ↦
+                let h1 : elim known.untagged.result [ | some _ ↦ false | none ↦ true ] ≡ true =
+                  sym known.is_none-is_identity.ensures.value ∙ sym w.is_identity-is ∙ known.if-is_identity.is in
+                let h2 : to_maybe known.untagged.result ≡ none =
+                  elim known.untagged.result as (λ o. elim o [ | some _ ↦ false | none ↦ true ] ≡ true → to_maybe o ≡ none) [
+                    | some _ ↦ λ h. absurd (std.Bool.false≢true h)
+                    | none ↦ λ _. refl
+                  ] h1 in
+                ap to_maybe (sym known.untagged.ensures.value) ∙ h2
+          ] in
+        ap (λ o. elim o [ | some _ ↦ false | none ↦ is_identity_tags (shape_tags sh) 0 ]) hnone ∙ hid_all in
+      let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) =
+        load_at_unforwarded s0.b known.borrow-load_at.new hlns0 known.load_at.ensures.value in
+      let (hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2) = known.emit-then-is_identity.ensures.value in
+      let hb_eq : s1.b ≡ known.borrow-emit-then-is_identity.new = ap (λ s. s.b) known.end-self in
+      let ht_eq : s1.types.old ≡ k1 = ap (λ s. s.types.old) known.end-self in
+      let added = ws1 ++ [ known.mov_reg.result ] in
+      let hw_all = ap (λ b. b.words) hb_eq ∙ hw2 ∙ ap (λ xs. xs ++ [ known.mov_reg.result ]) hw1 ∙ app_assoc s0.b.words ws1 [ known.mov_reg.result ] in
+      let hpa_all = ap (λ b. b.patches) hb_eq ∙ hpa2 ∙ hpa1 in
+      let hbuf = buf_app_of_words s0.b s1.b added hw_all (ap (λ b. b.labels) hb_eq ∙ hlb2 ∙ hlb1) hpa_all
+          (ap (λ b. b.frame) hb_eq ∙ hfr2 ∙ hfr1) (ap (λ b. b.fixups) hb_eq ∙ hfx2 ∙ hfx1) (ap (λ b. b.short_branches) hb_eq ∙ hsb2 ∙ hsb1) in
+      let body : rv_goal_body k1 s0.b s1.b known.args.ty known.args.base known.args.base_off =
+        subst (λ o. elim o [
+          | none ↦
+              (nwords : ℕ) × BufAppended s0.b s1.b nwords × (s1.b.fixups ≡ s0.b.fixups)
+              × (length s1.b.words < 2 ^ 18 → (resolved : List ℕ) → ResolvedWindow s1.b (length s0.b.words) nwords resolved
+                  → Execs resolved (ReadVariantPre s0.b.frame k1 known.args.ty known.args.base known.args.base_off)
+                      (λ before after. (after.registers.x 0 ≡ 0) × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before after))
+          | some s ↦
+              ShapeTagOk s
+              → (nwords : ℕ) × BufAppended s0.b s1.b nwords × (s1.b.fixups ≡ s0.b.fixups)
+              × (length s1.b.words < 2 ^ 18 → (resolved : List ℕ) → ResolvedWindow s1.b (length s0.b.words) nwords resolved
+                  → Execs resolved (ReadVariantPre s0.b.frame k1 known.args.ty known.args.base known.args.base_off)
+                      (λ before after. (after.registers.x 0 ≡ eval_read_variant k1 known.args.ty known.args.base known.args.base_off before) × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before after))
+        ]) (sym hsh_some)
+          (λ hsz_ok.
+            let hsz_nz : (sh.tag.size ≡ 1) ⊎ (sh.tag.size ≡ 2) ⊎ (sh.tag.size ≡ 4) ⊎ (sh.tag.size ≡ 8) =
+              elim hsz_ok [ | inl e0 ↦ absurd (known.if-tag_sz-eq0.is (known.size.ensures.value ∙ ap (λ t. t.size) known.tag-t.ensures.value ∙ e0)) | inr rest ↦ rest ] in
+            let hw_eq : width_bytes known.from_bytes-w.result ≡ sh.tag.size =
+              from_bytes_exact sh.tag.size known.from_bytes-w.result hsz_nz
+                (subst (λ n. FromBytesOk n known.from_bytes-w.result) (known.size.ensures.value ∙ ap (λ t. t.size) known.tag-t.ensures.value) known.from_bytes-w.ensures.value) in
+            let run2 = exec_mov_reg known.mov_reg.result 0 9 omega omega known.mov_reg.ensures.value in
+            let run_12 : Execs added (ReadVariantPre s0.b.frame k1 known.args.ty known.args.base known.args.base_off)
+                (λ before after. (after.registers.x 0 ≡ eval_read_variant k1 known.args.ty known.args.base known.args.base_off before) × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before after) =
+              exec_conseq added (λ _ _ p. p)
+                (λ before after (mid, (hv1, fr1), (hv2, fr2)).
+                  let hea : eff_addr before.registers known.args.base known.wrapping_add.result ≡ trunc 64 (eff_addr before.registers known.args.base known.args.base_off + sh.tag.offset) =
+                    ap (eff_addr before.registers known.args.base) (known.wrapping_add.ensures.value ∙ ap (λ z. Rattle.core.specs.Numbers.Int.wrapped 64 (known.args.base_off +ℤ z)) known.cast_signed.ensures.value)
+                    ∙ eff_addr_wrap_add_signed before.registers known.args.base known.args.base_off known.offset.result known.offset.range
+                    ∙ ap (λ x. trunc 64 (eff_addr before.registers known.args.base known.args.base_off + x)) (known.offset.ensures.value ∙ ap (λ t. t.offset) known.tag-t.ensures.value) in
+                  let hraw_lt : read_le sh.tag.size before.bytes (trunc 64 (eff_addr before.registers known.args.base known.args.base_off + sh.tag.offset)) < 2 ^ 64 =
+                    elim hsz_nz [ | inl e ↦ grind_qf only e | inr (inl e) ↦ grind_qf only e | inr (inr (inl e)) ↦ grind_qf only e | inr (inr (inr e)) ↦ grind_qf only e ] in
+                  let hv0 : after.registers.x 0 ≡ eval_read_variant k1 known.args.ty known.args.base known.args.base_off before =
+                    hv2 ∙ ap (trunc 64) (hv1 ∙ ap (λ n. read_le n before.bytes (eff_addr before.registers known.args.base known.wrapping_add.result)) hw_eq ∙ ap (read_le sh.tag.size before.bytes) hea)
+                    ∙ mod-eq_of_lt hraw_lt ∙ grind_qf only (hsh_some, hcond_f, hident_t) in
+                  let fr1' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr1 in
+                  let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr2 in
+                  (hv0, frame_trans fr1' fr2'))
+                (exec_seq ws1 [ known.mov_reg.result ]
+                  (exec_conseq ws1 {P' = ReadVariantPre s0.b.frame k1 known.args.ty known.args.base known.args.base_off}
+                    (λ r b hpre.
+                      let (hfr_b, hsp_b, hrd_b) =
+                        subst (λ c. cond c Unit (HasFrame s0.b.frame b.registers × (sp_aligned b.registers known.args.base ≡ true) × (all_read r (trunc 64 (eff_addr b.registers known.args.base known.args.base_off + sh.tag.offset)) sh.tag.size ≡ true))) hcond_f
+                          (subst (λ o. elim o [ | none ↦ Unit | some s ↦ cond (leb (shape_vc s) 1 || eqb s.tag.size 0) Unit (HasFrame s0.b.frame b.registers × (sp_aligned b.registers known.args.base ≡ true) × (all_read r (trunc 64 (eff_addr b.registers known.args.base known.args.base_off + s.tag.offset)) s.tag.size ≡ true)) ]) hsh_some hpre) in
+                      let hea : eff_addr b.registers known.args.base known.wrapping_add.result ≡ trunc 64 (eff_addr b.registers known.args.base known.args.base_off + sh.tag.offset) =
+                        ap (eff_addr b.registers known.args.base) (known.wrapping_add.ensures.value ∙ ap (λ z. Rattle.core.specs.Numbers.Int.wrapped 64 (known.args.base_off +ℤ z)) known.cast_signed.ensures.value)
+                        ∙ eff_addr_wrap_add_signed b.registers known.args.base known.args.base_off known.offset.result known.offset.range
+                        ∙ ap (λ x. trunc 64 (eff_addr b.registers known.args.base known.args.base_off + x)) (known.offset.ensures.value ∙ ap (λ t. t.offset) known.tag-t.ensures.value) in
+                      (hfr_b, hsp_b, subst (λ a. all_read r a (width_bytes known.from_bytes-w.result) ≡ true) (sym hea) (subst (λ n. all_read r (trunc 64 (eff_addr b.registers known.args.base known.args.base_off + sh.tag.offset)) n ≡ true) (sym hw_eq) hrd_b)))
+                    (λ _ _ q. q) run1)
+                  (λ _ _ _ _ _. tt) run2) in
+            (length added, hbuf, ap (λ b. b.fixups) hb_eq ∙ hfx2 ∙ hfx1,
+             λ _ resolved hwin image rights before start code hpre.
+               let hslice = win_sub_unpatched s0.b s1.b s1.b added resolved {off = 0} hpib0 hw_all hpa_all (buf_ext_of_app s1.b s1.b (buf_app_refl s1.b)) omega omega hwin in
+               exec_sub_at 0 added code hslice (sym (mod-eq_of_lt start) ∙ grind_qf) run_12 hpre
+                 (λ after hpc hpost. arrived (hpc ∙ grind_qf only (hwin.0), hpost)))) in
+      (ap (λ s. s.homes) known.end-self,
+       subst (Grows s0.types.old) (sym ht_eq) hg,
+       ap (λ s. s.env) known.end-self,
+       ap (λ s. s.interner) known.end-self,
+       ap (λ s. s.foreign_adapters) known.end-self,
+       subst (λ k. rv_goal_body k s0.b s1.b known.args.ty known.args.base known.args.base_off) (sym ht_eq) body)
+
+  pub impl-FnCtx-a-b-emit_read_variant-loop-vi-3-init {𝓁} : impl-FnCtx-a-b-emit_read_variant-loop-vi-3-init-goal {𝓁}
+  impl-FnCtx-a-b-emit_read_variant-loop-vi-3-init known =
+      let (_, _, hpib0, hlns0, _) = known.requires in
+      let s0 = known.args.self.old in
+      let k1 = known.borrow-layout.new in
+      let sh = known.in-Some.field-0.now in
+      let tags = map to_maybe known.loop-vi.ts in
+      let hsh_some : shape_in k1 known.args.ty ≡ some sh =
+        sym known.try_shape-shape.ensures.kept ∙ ap (λ o. elim o [ | some r ↦ some r.now | none ↦ none ]) known.in-Some.is in
+      let hcond_f : (leb (shape_vc sh) 1 || eqb sh.tag.size 0) ≡ false =
+        grind_qf only (known.if-vcount-le1.is, known.variant_count-vc.ensures.value, known.if-tag_sz-eq0.is, known.size.ensures.value, known.tag-t.ensures.value) in
+      let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) =
+        load_at_unforwarded s0.b known.borrow-load_at.new hlns0 known.load_at.ensures.value in
+      let (hd_id, hlb_d, hw_d, hpa_d, hfr_d, _, hfx_d, hsb_d) = known.new_label-done.ensures.value in
+      let (ws2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, _, run2) = known.load_imm-2.ensures.value in
+      let b1 = known.borrow-load_at.new in
+      let b2 = known.borrow-new_label.new in
+      let b3 = known.borrow-load_imm-2.new in
+      let hbuf1 = buf_app_of_words s0.b b1 ws1 hw1 hlb1 hpa1 hfr1 hfx1 hsb1 in
+      let hbuf2 = buf_app_of_new_label b1 b2 hlb_d hw_d hpa_d hfr_d hfx_d hsb_d in
+      let hbuf3 = buf_app_of_words b2 b3 ws2 hw2 hlb2 hpa2 hfr2 hfx2 hsb2 in
+      let hbuf_123 : BufAppended s0.b b3 (length ws1 + 0 + length ws2) =
+        buf_app_trans s0.b b2 b3 (buf_app_trans s0.b b1 b2 hbuf1 hbuf2) hbuf3 in
+      let hbuf_all : BufAppended s0.b b3 (length (ws1 ++ ws2)) =
+        subst (BufAppended s0.b b3) (omega only (len_app ws1 ws2)) hbuf_123 in
+      let hpib3 = buf_app_patches_in_bounds s0.b b3 hpib0 hbuf_all in
+      let hdone_ge_old : length s0.b.labels ≤ known.new_label-done.result =
+        omega only (hd_id, ap length hlb1) in
+      let hdone_lt : known.new_label-done.result < length b3.labels =
+        omega only (hd_id, ap length hlb2, ap length hlb_d, len_app b1.labels [ none ]) in
+      let hdone_none : get_elem? b3.labels known.new_label-done.result ≡ some none =
+        ap (λ xs. get_elem? xs known.new_label-done.result) (hlb2 ∙ hlb_d)
+        ∙ ap (get_elem? (b1.labels ++ [ none ])) (hd_id ∙ omega)
+        ∙ get_app_right b1.labels [ none ] 0 in
+      let hw12 : b3.words ≡ s0.b.words ++ (ws1 ++ ws2) =
+        hw2 ∙ ap (λ xs. xs ++ ws2) (hw_d ∙ hw1) ∙ app_assoc s0.b.words ws1 ws2 in
+      let hpa12 : b3.patches ≡ s0.b.patches = hpa2 ∙ hpa_d ∙ hpa1 in
+      let hoff_eq : known.offset.result ≡ sh.tag.offset = known.offset.ensures.value ∙ ap (λ t. t.offset) known.tag-t.ensures.value in
+      let hsz_eq : known.size.result ≡ sh.tag.size = known.size.ensures.value ∙ ap (λ t. t.size) known.tag-t.ensures.value in
+      let hun_eq : known.unwrap_or-2.result ≡ unwrap_u32 (to_maybe known.untagged.result) =
+        known.unwrap_or-2.ensures.chooses ∙ elim known.untagged.result as (λ o. unwrap_u32 o ≡ unwrap_u32 (to_maybe o)) [ | some _ ↦ refl | none ↦ refl ] in
+      (omega, length (ws1 ++ ws2), hbuf_all, hfx2 ∙ hfx_d ∙ hfx1, hpib3, hdone_ge_old, hdone_lt, hdone_none,
+       λ hsz_ok_r final_b tail_n resolved htail _ _ hwin image rights before pc0 hpc0 code hpre.
+         let hsz_ok : WordSizeOk sh.tag.size = subst WordSizeOk hsz_eq hsz_ok_r in
+         let hsz_nz : (sh.tag.size ≡ 1) ⊎ (sh.tag.size ≡ 2) ⊎ (sh.tag.size ≡ 4) ⊎ (sh.tag.size ≡ 8) =
+           elim hsz_ok [ | inl e0 ↦ absurd (known.if-tag_sz-eq0.is (known.size.ensures.value ∙ ap (λ t. t.size) known.tag-t.ensures.value ∙ e0)) | inr rest ↦ rest ] in
+         let hw_eq : width_bytes known.from_bytes-w.result ≡ sh.tag.size =
+           from_bytes_exact sh.tag.size known.from_bytes-w.result hsz_nz
+             (subst (λ n. FromBytesOk n known.from_bytes-w.result) (known.size.ensures.value ∙ ap (λ t. t.size) known.tag-t.ensures.value) known.from_bytes-w.ensures.value) in
+         let hslice = win_sub_unpatched s0.b b3 final_b (ws1 ++ ws2) resolved {off = 0} hpib0 hw12 hpa12 htail omega omega hwin in
+         let run12 = exec_seq ws1 ws2
+           (exec_conseq ws1 {P' = ReadVariantPre s0.b.frame k1 known.args.ty known.args.base known.args.base_off}
+             (λ r b hp.
+               let (hfr_b, hsp_b, hrd_b) =
+                 subst (λ c. cond c Unit (HasFrame s0.b.frame b.registers × (sp_aligned b.registers known.args.base ≡ true) × (all_read r (trunc 64 (eff_addr b.registers known.args.base known.args.base_off + sh.tag.offset)) sh.tag.size ≡ true))) hcond_f
+                   (subst (λ o. elim o [ | none ↦ Unit | some s ↦ cond (leb (shape_vc s) 1 || eqb s.tag.size 0) Unit (HasFrame s0.b.frame b.registers × (sp_aligned b.registers known.args.base ≡ true) × (all_read r (trunc 64 (eff_addr b.registers known.args.base known.args.base_off + s.tag.offset)) s.tag.size ≡ true)) ]) hsh_some hp) in
+               let hea : eff_addr b.registers known.args.base known.wrapping_add.result ≡ trunc 64 (eff_addr b.registers known.args.base known.args.base_off + sh.tag.offset) =
+                 ap (eff_addr b.registers known.args.base) (known.wrapping_add.ensures.value ∙ ap (λ z. Rattle.core.specs.Numbers.Int.wrapped 64 (known.args.base_off +ℤ z)) known.cast_signed.ensures.value)
+                 ∙ eff_addr_wrap_add_signed b.registers known.args.base known.args.base_off known.offset.result known.offset.range
+                 ∙ ap (λ x. trunc 64 (eff_addr b.registers known.args.base known.args.base_off + x)) hoff_eq in
+               (hfr_b, hsp_b, subst (λ a. all_read r a (width_bytes known.from_bytes-w.result) ≡ true) (sym hea) (subst (λ n. all_read r (trunc 64 (eff_addr b.registers known.args.base known.args.base_off + sh.tag.offset)) n ≡ true) (sym hw_eq) hrd_b)))
+             (λ _ _ q. q) run1)
+           (λ _ _ _ _ _. tt) run2 in
+         exec_sub_at 0 (ws1 ++ ws2) code hslice (hpc0 ∙ grind_qf) run12 hpre
+           (λ mid hpc_m (m1, (hv1, fr1), (hv2, fr2)).
+             let hea : eff_addr before.registers known.args.base known.wrapping_add.result ≡ trunc 64 (eff_addr before.registers known.args.base known.args.base_off + known.offset.result) =
+               ap (eff_addr before.registers known.args.base) (known.wrapping_add.ensures.value ∙ ap (λ z. Rattle.core.specs.Numbers.Int.wrapped 64 (known.args.base_off +ℤ z)) known.cast_signed.ensures.value)
+               ∙ eff_addr_wrap_add_signed before.registers known.args.base known.args.base_off known.offset.result known.offset.range in
+             let hx9 : mid.registers.x 9 ≡ read_le known.size.result before.bytes (trunc 64 (eff_addr before.registers known.args.base known.args.base_off + known.offset.result)) =
+               fr2.other_x 9 refl ∙ hv1
+               ∙ ap (λ n. read_le n before.bytes (eff_addr before.registers known.args.base known.wrapping_add.result)) (hw_eq ∙ sym hsz_eq)
+               ∙ ap (read_le known.size.result before.bytes) hea in
+             let fr1' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr1 in
+             let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr2 in
+             arrived (inl (refl, hpc_m ∙ grind_qf, hv2 ∙ hun_eq, hx9, frame_trans fr1' fr2'))))
+
+  pub impl-FnCtx-a-b-emit_read_variant-loop-vi-3-preserved {𝓁} : impl-FnCtx-a-b-emit_read_variant-loop-vi-3-preserved-goal {𝓁}
+  impl-FnCtx-a-b-emit_read_variant-loop-vi-3-preserved known =
+      let s0 = known.args.self.old in
+      let old_b = s0.b in
+      let cur_b = known.loop-vi-3.self-b in
+      let tags = map to_maybe known.loop-vi.ts in
+      let vi = known.loop-vi-3.vi in
+      let done_lbl = known.new_label-done.result in
+      let def_v = unwrap_u32 (to_maybe known.untagged.result) in
+      let (hvi_le, n_so_far, hbuf_cur, hfx_cur, hpib_cur, hdone_ge_old, hdone_lt, hdone_none, hreach_cur) = known.loop-vi-3.invariant in
+      let hlt_raw : vi < length known.loop-vi.ts = omega only (known.loop-vi-3-test.is, known.len-2.ensures.value) in
+      let hlt : vi < length tags = subst (λ n. vi < n) (sym (map_len to_maybe known.loop-vi.ts)) hlt_raw in
+      let hvi1 : known.wrapping_add-vi-3.result ≡ suc vi =
+        known.wrapping_add-vi-3.ensures.value ∙ mod-eq_of_lt (omega only (hlt_raw, known.deref-2.range-length, ap length known.deref-2.ensures.value, known.target-width)) ∙ omega in
+      let (raw_e, hraw_e) = get_some_of_lt known.loop-vi.ts vi hlt_raw in
+      let helem : get_elem? tags vi ≡ some (to_maybe raw_e) =
+        map_get to_maybe known.loop-vi.ts vi ∙ ap (λ o. elim o [ | some a ↦ some (to_maybe a) | none ↦ none ]) hraw_e in
+      let hcopied_raw : known.copied-2.result ≡ some raw_e =
+        known.copied-2.ensures.value ∙ slice_get_eq known.deref-2.result.now vi known.get-2.result known.get-2.ensures.value ∙ ap (λ xs. get_elem? xs vi) known.deref-2.ensures.value ∙ hraw_e in
+      elim known.after-match-copied.branch [
+        | inl ws ↦
+            let tv = ws.in-Some-copied-2.field-0 in
+            let hget_tv : get_elem? tags vi ≡ some (some tv) =
+              helem ∙ ap some (ap to_maybe (some_inj.0 (sym hcopied_raw ∙ ws.in-Some-copied.is)) ∙ ap to_maybe ws.in-Some-copied-2.is) in
+            let hdrop : drop vi tags ≡ some tv ∷ drop (suc vi) tags = drop_step tags vi (some tv) hget_tv in
+            let b1 = ws.borrow-new_label-in-Some.new in
+            let b2 = ws.borrow-load_imm-in-Some.new in
+            let b3 = ws.borrow-emit-in-Some.new in
+            let b4 = ws.borrow-b_cond.new in
+            let b5 = ws.borrow-load_imm-in-Some-2.new in
+            let b6 = ws.borrow-b.new in
+            let b7 = ws.borrow-bind.new in
+            let (hnx_id, hlb1, hw1, hpa1, hfr1, _, hfx1, hsb1) = ws.new_label-next.ensures.value in
+            let (ws_tv, hw2, hfr2, _, hlb2, hpa2, hfx2, hsb2, _, run_tv) = ws.load_imm-in-Some.ensures.value in
+            let (hw3, hfr3, _, hlb3, hpa3, hfx3, hsb3) = ws.emit-in-Some.ensures.value in
+            let (hw4, hpa4, hlb4, hfr4, _, hfx4, hsb4) = ws.b_cond.ensures.value in
+            let (ws_vi, hw5, hfr5, _, hlb5, hpa5, hfx5, hsb5, _, run_vi) = ws.load_imm-in-Some-2.ensures.value in
+            let (hw6, hpa6, hlb6, hfr6, _, hfx6, hsb6) = ws.b.ensures.value in
+            let (hw7, _, hpa7, hfr7, hfx7, hsb7, hbind7) = ws.bind.ensures.value in
+            let ba1 = buf_app_of_new_label cur_b b1 hlb1 hw1 hpa1 hfr1 hfx1 hsb1 in
+            let ba2 = buf_app_of_words b1 b2 ws_tv hw2 hlb2 hpa2 hfr2 hfx2 hsb2 in
+            let ba3 = buf_app_of_words b2 b3 [ ws.cmp_reg.result ] hw3 hlb3 hpa3 hfr3 hfx3 hsb3 in
+            let ba4 = buf_app_of_branch b3 b4 ws.new_label-next.result (BranchKind.Cond Cond.Ne) hw4 hpa4 hlb4 hfr4 hfx4 hsb4 in
+            let ba5 = buf_app_of_words b4 b5 ws_vi hw5 hlb5 hpa5 hfr5 hfx5 hsb5 in
+            let ba6 = buf_app_of_branch b5 b6 done_lbl BranchKind.B hw6 hpa6 hlb6 hfr6 hfx6 hsb6 in
+            let hnx_unb : get_elem? b6.labels ws.new_label-next.result ≡ some none =
+              ap (λ xs. get_elem? xs ws.new_label-next.result) (hlb6 ∙ hlb5 ∙ hlb4 ∙ hlb3 ∙ hlb2 ∙ hlb1)
+              ∙ ap (get_elem? (cur_b.labels ++ [ none ])) (hnx_id ∙ omega)
+              ∙ get_app_right cur_b.labels [ none ] 0 in
+            let ba_16_raw = buf_app_trans cur_b b5 b6 (buf_app_trans cur_b b4 b5 (buf_app_trans cur_b b3 b4 (buf_app_trans cur_b b2 b3 (buf_app_trans cur_b b1 b2 ba1 ba2) ba3) ba4) ba5) ba6 in
+            let step_n = length ws_tv + 1 + 1 + length ws_vi + 1 in
+            let ba_16 : BufAppended cur_b b6 step_n = subst (BufAppended cur_b b6) omega ba_16_raw in
+            let ba_old_b6 : BufAppended old_b b6 (n_so_far + step_n) = buf_app_trans old_b cur_b b6 hbuf_cur ba_16 in
+            let ba_old_b7 : BufAppended old_b b7 (n_so_far + step_n) =
+              buf_app_bind_fresh old_b b6 b7 ws.new_label-next.result ba_old_b6 (omega only (hbuf_cur.2, hnx_id)) hbind7 hw7 hpa7 hfr7 hfx7 hsb7 in
+            let ba_next : BufAppended old_b known.after-match-copied.self-b (n_so_far + step_n) =
+              subst (λ b. BufAppended old_b b (n_so_far + step_n)) (sym ws.self-b-is) ba_old_b7 in
+            let be7 = buf_ext_of_bind b6 b7 ws.new_label-next.result hnx_unb hbind7 hw7 hpa7 hfr7 hfx7 hsb7 in
+            let be_step_raw = buf_ext_trans cur_b b6 b7 (buf_ext_of_app cur_b b6 ba_16) be7 in
+            let be_step : BufExtends cur_b b7 step_n = subst (BufExtends cur_b b7) omega be_step_raw in
+            let hpib_next = buf_ext_patches_in_bounds cur_b known.after-match-copied.self-b hpib_cur (subst (λ b. BufExtends cur_b b step_n) (sym ws.self-b-is) be_step) in
+            let hdone_ne_nx : (done_lbl ≡ ws.new_label-next.result) → ⊥ = λ e. omega only (hdone_lt, hnx_id, e) in
+            let hdone_lt_next : done_lbl < length known.after-match-copied.self-b.labels =
+              omega only (hdone_lt, ap length (ap (λ b. b.labels) ws.self-b-is), hbind7.0, ap length (hlb6 ∙ hlb5 ∙ hlb4 ∙ hlb3 ∙ hlb2 ∙ hlb1), len_app cur_b.labels [ none ]) in
+            let hdone_none_next : get_elem? known.after-match-copied.self-b.labels done_lbl ≡ some none =
+              let hdone_lt6 : done_lbl < length b6.labels =
+                omega only (hdone_lt, ap length (hlb6 ∙ hlb5 ∙ hlb4 ∙ hlb3 ∙ hlb2 ∙ hlb1), len_app cur_b.labels [ none ]) in
+              ap (λ b. get_elem? b.labels done_lbl) ws.self-b-is
+              ∙ hbind7.1 done_lbl hdone_lt6
+              ∙ grind_qf only hdone_ne_nx
+              ∙ ap (λ xs. get_elem? xs done_lbl) (hlb6 ∙ hlb5 ∙ hlb4 ∙ hlb3 ∙ hlb2 ∙ hlb1)
+              ∙ get_app_left cur_b.labels [ none ] done_lbl hdone_lt ∙ hdone_none in
+            let hfx_next : known.after-match-copied.self-b.fixups ≡ old_b.fixups =
+              ap (λ b. b.fixups) ws.self-b-is ∙ hfx7 ∙ hfx6 ∙ hfx5 ∙ hfx4 ∙ hfx3 ∙ hfx2 ∙ hfx1 ∙ hfx_cur in
+            let hpib1 = buf_app_patches_in_bounds cur_b b1 hpib_cur ba1 in
+            let hpib2 = buf_app_patches_in_bounds b1 b2 hpib1 ba2 in
+            let hpib4 = buf_app_patches_in_bounds b2 b4 hpib2 (buf_app_trans b2 b3 b4 ba3 ba4) in
+            (omega only (hlt, hvi1), n_so_far + step_n, ba_next, hfx_next, hpib_next, hdone_ge_old, hdone_lt_next, hdone_none_next,
+             λ hsz_ok final_b tail_n resolved htail_next hdone_fin hfin_lt hwin_next image rights before pc0 hpc0 code hpre.
+               let htail_b7 : BufExtends b7 final_b tail_n = subst (λ b. BufExtends b final_b tail_n) ws.self-b-is htail_next in
+               let htail_cur : BufExtends cur_b final_b (step_n + tail_n) = buf_ext_trans cur_b b7 final_b be_step htail_b7 in
+               let hwin_cur : ResolvedWindow final_b (length old_b.words) (n_so_far + (step_n + tail_n)) resolved =
+                 subst (λ n. ResolvedWindow final_b (length old_b.words) n resolved) omega hwin_next in
+               let hreach0 = hreach_cur hsz_ok final_b (step_n + tail_n) resolved htail_cur hdone_fin hfin_lt hwin_cur image rights before pc0 hpc0 code hpre in
+               let raw = read_le known.size.result before.bytes (trunc 64 (eff_addr before.registers known.args.base known.args.base_off + known.offset.result)) in
+               let v_all = variant_of_tags tags raw def_v 0 in
+               let v_rem1 = variant_of_tags (drop known.wrapping_add-vi-3.result tags) raw def_v known.wrapping_add-vi-3.result in
+               let hrem_eq : variant_of_tags (drop vi tags) raw def_v vi ≡ cond (eqb raw tv) vi v_rem1 =
+                 ap (λ xs. variant_of_tags xs raw def_v vi) hdrop ∙ ap (λ n. cond (eqb raw tv) vi (variant_of_tags (drop n tags) raw def_v n)) (sym hvi1) in
+               let hlen_cur : length cur_b.words ≡ length old_b.words + n_so_far = hbuf_cur.0 in
+               let hlen_b1 : length b1.words ≡ length old_b.words + n_so_far = ap length hw1 ∙ hlen_cur in
+               let hlen_b2 : length b2.words ≡ length old_b.words + (n_so_far + length ws_tv) =
+                 ap length hw2 ∙ len_app b1.words ws_tv ∙ omega only hlen_b1 in
+               let hlen_b3 : length b3.words ≡ length old_b.words + (n_so_far + length ws_tv + 1) =
+                 ap length hw3 ∙ len_app b2.words [ ws.cmp_reg.result ] ∙ omega only hlen_b2 in
+               let hlen_b4 : length b4.words ≡ length old_b.words + (n_so_far + length ws_tv + 2) =
+                 ap length hw4 ∙ len_app b3.words [ 0xd503201f ] ∙ omega only hlen_b3 in
+               let hlen_b5 : length b5.words ≡ length old_b.words + (n_so_far + length ws_tv + 2 + length ws_vi) =
+                 ap length hw5 ∙ len_app b4.words ws_vi ∙ omega only hlen_b4 in
+               let hlen_b6 : length b6.words ≡ length old_b.words + (n_so_far + step_n) =
+                 ap length hw6 ∙ len_app b5.words [ 0xd503201f ] ∙ omega only hlen_b5 in
+               let htail_b2 = buf_ext_trans b2 b7 final_b (buf_ext_trans b2 b6 b7 (buf_ext_of_app b2 b6 (buf_app_trans b2 b5 b6 (buf_app_trans b2 b4 b5 (buf_app_trans b2 b3 b4 ba3 ba4) ba5) ba6)) be7) htail_b7 in
+               let htail_b3 = buf_ext_trans b3 b7 final_b (buf_ext_trans b3 b6 b7 (buf_ext_of_app b3 b6 (buf_app_trans b3 b5 b6 (buf_app_trans b3 b4 b5 ba4 ba5) ba6)) be7) htail_b7 in
+               let htail_b5 = buf_ext_trans b5 b7 final_b (buf_ext_trans b5 b6 b7 (buf_ext_of_app b5 b6 ba6) be7) htail_b7 in
+               let hslice_tv = win_sub_unpatched b1 b2 final_b ws_tv resolved {off = n_so_far} hpib1 hw2 hpa2 htail_b2 hlen_b1 omega hwin_next in
+               let hslice_cmp = win_sub_unpatched b2 b3 final_b [ ws.cmp_reg.result ] resolved {off = n_so_far + length ws_tv} hpib2 hw3 hpa3 htail_b3 hlen_b2 omega hwin_next in
+               let hslice_vi = win_sub_unpatched b4 b5 final_b ws_vi resolved {off = n_so_far + length ws_tv + 2} hpib4 hw5 hpa5 htail_b5 hlen_b4 omega hwin_next in
+               let k_bc = n_so_far + length ws_tv + 1 in
+               let p_bc : BranchPatch = record { word_idx = length b3.words; label = ws.new_label-next.result; kind = BranchKind.Cond Cond.Ne } in
+               let hgp_bc_b4 : get_elem? b4.patches (length b3.patches) ≡ some p_bc =
+                 ap (λ xs. get_elem? xs (length b3.patches)) hpa4 ∙ ap (get_elem? (b3.patches ++ [ p_bc ])) omega ∙ get_app_right b3.patches [ p_bc ] 0 in
+               let htail_b4 = buf_ext_trans b4 b7 final_b (buf_ext_trans b4 b6 b7 (buf_ext_of_app b4 b6 (buf_app_trans b4 b5 b6 ba5 ba6)) be7) htail_b7 in
+               let hgp_bc : get_elem? final_b.patches (length b3.patches) ≡ some p_bc =
+                 htail_b4.5 (length b3.patches) (omega only (ap length hpa4, len_app b3.patches [ p_bc ])) ∙ hgp_bc_b4 in
+               let hnx_lt6 : ws.new_label-next.result < length b6.labels =
+                 omega only (hnx_id, ap length (hlb6 ∙ hlb5 ∙ hlb4 ∙ hlb3 ∙ hlb2 ∙ hlb1), len_app cur_b.labels [ none ]) in
+               let hgl_nx_b7 : get_elem? b7.labels ws.new_label-next.result ≡ some (some (length old_b.words + (n_so_far + step_n))) =
+                 hbind7.1 ws.new_label-next.result hnx_lt6 ∙ grind_qf ∙ ap (λ x. some (some x)) hlen_b6 in
+               let hgl_nx : get_elem? final_b.labels ws.new_label-next.result ≡ some (some (length old_b.words + (n_so_far + step_n))) =
+                 htail_b7.3 ws.new_label-next.result (length old_b.words + (n_so_far + step_n)) hgl_nx_b7 in
+               let (w_bc, hwa_bc, hdec_bc) = win_patch_at final_b resolved k_bc (n_so_far + step_n) (length b3.patches) p_bc hwin_next omega hgp_bc hlen_b3 hgl_nx in
+               let k_b = n_so_far + length ws_tv + 2 + length ws_vi in
+               let p_b : BranchPatch = record { word_idx = length b5.words; label = done_lbl; kind = BranchKind.B } in
+               let hgp_b_b6 : get_elem? b6.patches (length b5.patches) ≡ some p_b =
+                 ap (λ xs. get_elem? xs (length b5.patches)) hpa6 ∙ ap (get_elem? (b5.patches ++ [ p_b ])) omega ∙ get_app_right b5.patches [ p_b ] 0 in
+               let htail_b6 = buf_ext_trans b6 b7 final_b be7 htail_b7 in
+               let hgp_b : get_elem? final_b.patches (length b5.patches) ≡ some p_b =
+                 htail_b6.5 (length b5.patches) (omega only (ap length hpa6, len_app b5.patches [ p_b ])) ∙ hgp_b_b6 in
+               let hlen_fin : length final_b.words ≡ length old_b.words + (n_so_far + step_n + tail_n) =
+                 htail_b7.0 ∙ ap (λ x. x + tail_n) (ap length hw7 ∙ hlen_b6) ∙ omega in
+               let hgl_done : get_elem? final_b.labels done_lbl ≡ some (some (length old_b.words + (n_so_far + step_n + tail_n))) =
+                 hdone_fin ∙ ap (λ x. some (some x)) hlen_fin in
+               let (w_b, hwa_b, hdec_b) = win_patch_at final_b resolved k_b (n_so_far + step_n + tail_n) (length b5.patches) p_b hwin_next omega hgp_b hlen_b5 hgl_done in
+               and_then hreach0 λ mid hmid.
+                 elim hmid [
+                   | inr (hpc_e, hv0, fr0) ↦
+                       arrived (inr (hpc_e ∙ grind_qf, hv0, fr0))
+                   | inl (hveq, hpc_m, hx0_m, hx9_m, fr0) ↦
+                       exec_sub_at n_so_far ws_tv code hslice_tv hpc_m run_tv tt
+                         (λ m1 hpc1 (hx11_1, fr1).
+                           let fr1' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr1 in
+                           let hx0_1 : m1.registers.x 0 ≡ def_v = fr1.other_x 0 refl ∙ hx0_m in
+                           let hx9_1 : m1.registers.x 9 ≡ raw = fr1.other_x 9 refl ∙ hx9_m in
+                           exec_cmp_reg_step (n_so_far + length ws_tv) ws.cmp_reg.result 9 11 omega omega code
+                             (let hidx : n_so_far + length ws_tv ≡ n_so_far + length ws_tv + 0 = omega in
+                              ap (word_at resolved) hidx ∙ hslice_cmp 0 ws.cmp_reg.result refl) hpc1 ws.cmp_reg.ensures.value
+                             (λ m2 hpc2 _ hz2 fr2.
+                               let fr2' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. h) (λ h. h) fr2 in
+                               let hx0_2 : m2.registers.x 0 ≡ def_v = fr2.other_x 0 refl ∙ hx0_1 in
+                               let hx9_2 : m2.registers.x 9 ≡ raw = fr2.other_x 9 refl ∙ hx9_1 in
+                               let hraw_lt : raw < 2 ^ 64 =
+                                 let hsz_eq : known.size.result ≡ known.in-Some.field-0.now.tag.size = known.size.ensures.value ∙ ap (λ t. t.size) known.tag-t.ensures.value in
+                                 elim hsz_ok [
+                                   | inl e ↦ grind_qf only e
+                                   | inr (inl e) ↦ grind_qf only e
+                                   | inr (inr (inl e)) ↦ grind_qf only e
+                                   | inr (inr (inr (inl e))) ↦ grind_qf only e
+                                   | inr (inr (inr (inr e))) ↦ grind_qf only e
+                                 ] in
+                               let hz_eq : m2.registers.nzcv.z ≡ eqb raw tv =
+                                 hz2 ∙ grind_qf only (hx9_1, hx11_1, mod-eq_of_lt hraw_lt, mod-eq_of_lt ws.ranges-tv.tv) in
+                               exec_bcond_step k_bc (n_so_far + step_n) w_bc ne code hwa_bc hpc2 hdec_bc
+                                 (omega only (hfin_lt, hlen_fin)) (omega only (hfin_lt, hlen_fin))
+                                 (λ m3 hpc3 fr3.
+                                   let fr3' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr3 in
+                                   let fr03 = frame_trans (frame_trans fr0 fr1') (frame_trans fr2' fr3') in
+                                   let hcmp : (eqb raw tv ≡ true) ⊎ (eqb raw tv ≡ false) = grind_qf in
+                                   elim hcmp [
+                                     | inr hne ↦
+                                         let htaken : cond_holds ne m2.registers.nzcv ≡ true = grind_qf only (hz_eq, hne) in
+                                         arrived (inl (hveq ∙ hrem_eq ∙ grind_qf only hne,
+                                           hpc3 ∙ grind_qf only htaken,
+                                           fr3.other_x 0 refl ∙ hx0_2,
+                                           fr3.other_x 9 refl ∙ hx9_2,
+                                           fr03))
+                                     | inl heq ↦
+                                         let hntaken : cond_holds ne m2.registers.nzcv ≡ false = grind_qf only (hz_eq, heq) in
+                                         let hpc3_f : m3.registers.pc ≡ trunc 64 (pc0 + 4 * (n_so_far + length ws_tv + 2)) =
+                                           hpc3 ∙ grind_qf only hntaken in
+                                         exec_sub_at (n_so_far + length ws_tv + 2) ws_vi code hslice_vi hpc3_f run_vi tt
+                                           (λ m4 hpc4 (hx0_4, fr4).
+                                             let fr4' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr4 in
+                                             exec_b_step k_b (n_so_far + step_n + tail_n) w_b code hwa_b (hpc4 ∙ grind_qf) hdec_b
+                                               (omega only (hfin_lt, hlen_fin)) (omega only (hfin_lt, hlen_fin))
+                                               (λ m5 hpc5 fr5.
+                                                 let fr5' = frame_weaken (λ i h. grind_qf only h) (λ h. h) (λ h. absurd (std.Bool.true≢false h)) (λ h. h) fr5 in
+                                                 arrived (inr (hpc5,
+                                                   fr5.other_x 0 refl ∙ hx0_4 ∙ sym (hveq ∙ hrem_eq ∙ grind_qf only heq),
+                                                   frame_trans fr03 (frame_trans fr4' fr5')))))
+                                   ])))
+                 ])
+        | inr wnone ↦
+            let hget_none : get_elem? tags vi ≡ some none =
+              elim wnone.not-in-Some-2.branch [
+                | inl wn ↦ absurd (grind_qf only (sym hcopied_raw ∙ wn.in-None-copied.is))
+                | inr ws ↦ helem ∙ ap some (ap to_maybe (some_inj.0 (sym hcopied_raw ∙ ws.in-Some-copied.is)) ∙ ap to_maybe ws.in-None-copied-2.is)
+              ] in
+            let hdrop : drop vi tags ≡ none ∷ drop (suc vi) tags = drop_step tags vi none hget_none in
+            let hb_eq : known.after-match-copied.self-b ≡ cur_b = wnone.self-b-is in
+            (omega only (hlt, hvi1), n_so_far, subst (λ b. BufAppended old_b b n_so_far) (sym hb_eq) hbuf_cur,
+             ap (λ b. b.fixups) hb_eq ∙ hfx_cur,
+             subst PatchesInBounds (sym hb_eq) hpib_cur,
+             hdone_ge_old,
+             subst (λ b. done_lbl < length b.labels) (sym hb_eq) hdone_lt,
+             subst (λ b. get_elem? b.labels done_lbl ≡ some none) (sym hb_eq) hdone_none,
+             λ hsz_ok final_b tail_n resolved htail hdone_fin hfin_lt hwin image rights before pc0 hpc0 code hpre.
+               let hreach0 = hreach_cur hsz_ok final_b tail_n resolved (subst (λ b. BufExtends b final_b tail_n) hb_eq htail) hdone_fin hfin_lt hwin image rights before pc0 hpc0 code hpre in
+               let raw = read_le known.size.result before.bytes (trunc 64 (eff_addr before.registers known.args.base known.args.base_off + known.offset.result)) in
+               let hrem_eq : variant_of_tags (drop vi tags) raw def_v vi ≡ variant_of_tags (drop known.wrapping_add-vi-3.result tags) raw def_v known.wrapping_add-vi-3.result =
+                 ap (λ xs. variant_of_tags xs raw def_v vi) hdrop ∙ ap (λ n. variant_of_tags (drop n tags) raw def_v n) (sym hvi1) in
+               and_then hreach0 λ mid hmid.
+                 elim hmid [
+                   | inl (hveq, hpc, hx0, hx9, fr) ↦ arrived (inl (hveq ∙ hrem_eq, hpc, hx0, hx9, fr))
+                   | inr rhs ↦ arrived (inr rhs)
+                 ])
+      ]
+
+  pub impl-FnCtx-a-b-emit_read_variant-returns {𝓁} : impl-FnCtx-a-b-emit_read_variant-returns-goal {𝓁}
+  impl-FnCtx-a-b-emit_read_variant-returns known =
+      let s0 = known.args.self.old in
+      let s1 = known.args.self.new in
+      let k1 = known.borrow-layout.new in
+      let sh = known.in-Some.field-0.now in
+      let tags = map to_maybe known.loop-vi.ts in
+      let hg : Grows s0.types.old k1 = learns_grows known.layout.ensures.value in
+      let hsh_some : shape_in k1 known.args.ty ≡ some sh =
+        sym known.try_shape-shape.ensures.kept ∙ ap (λ o. elim o [ | some r ↦ some r.now | none ↦ none ]) known.in-Some.is in
+      let hts_eq : tags ≡ shape_tags sh =
+        let (hvi_le, happ) = known.loop-vi.invariant in
+        let hvi_eq : known.loop-vi.vi ≡ shape_vc sh = omega only (hvi_le, known.loop-vi-test.is, known.variant_count-vc.ensures.value) in
+        let hzero : 0 ≡ shape_vc sh - known.loop-vi.vi = omega only hvi_eq in
+        sym (app_nil tags)
+        ∙ ap (λ k. tags ++ shape_tags_from sh known.loop-vi.vi k) hzero
+        ∙ happ in
+      let hcond_f : (leb (shape_vc sh) 1 || eqb sh.tag.size 0) ≡ false =
+        grind_qf only (known.if-vcount-le1.is, known.variant_count-vc.ensures.value, known.if-tag_sz-eq0.is, known.size.ensures.value, known.tag-t.ensures.value) in
+      let hident_f : shape_is_identity sh ≡ false =
+        elim known.after-loop-vi-2.branch [
+          | inl w ↦
+              let (_, hid) = known.loop-vi-2.invariant in
+              let hlt_raw : known.loop-vi-2.vi < length known.loop-vi.ts = omega only (w.loop-vi-2-test.is, known.len.ensures.value) in
+              let (raw_e, hraw_e) = get_some_of_lt known.loop-vi.ts known.loop-vi-2.vi hlt_raw in
+              let helem : get_elem? tags known.loop-vi-2.vi ≡ some (to_maybe raw_e) =
+                map_get to_maybe known.loop-vi.ts known.loop-vi-2.vi ∙ ap (λ o. elim o [ | some a ↦ some (to_maybe a) | none ↦ none ]) hraw_e in
+              let hfl : to_maybe w.flatten.result ≡ to_maybe raw_e =
+                ap to_maybe w.flatten.ensures.value
+                ∙ ap (λ o. to_maybe (elim o [ | none ↦ RattleGenerated.Prelude.None | some inner ↦ inner ]))
+                    (w.copied.ensures.value ∙ slice_get_eq w.deref.result.now known.loop-vi-2.vi w.get.result w.get.ensures.value ∙ ap (λ xs. get_elem? xs known.loop-vi-2.vi) w.deref.ensures.value ∙ hraw_e) in
+              let hstep_f : is_identity_tags (drop known.loop-vi-2.vi tags) known.loop-vi-2.vi ≡ false =
+                ap (λ xs. is_identity_tags xs known.loop-vi-2.vi) (drop_step tags known.loop-vi-2.vi (to_maybe raw_e) helem)
+                ∙ grind_qf only (hfl, w.eq.ensures.value, w.if-not-eq.is) in
+              let hid0_f : is_identity_tags (shape_tags sh) 0 ≡ false =
+                ap (λ xs. is_identity_tags xs 0) (sym hts_eq) ∙ sym hid ∙ hstep_f in
+              elim (to_maybe sh.untagged) as (λ o. elim o [ | some _ ↦ false | none ↦ is_identity_tags (shape_tags sh) 0 ] ≡ false) [
+                | some _ ↦ refl
+                | none ↦ hid0_f
+              ]
+          | inr w ↦
+              let his_none_f : elim (to_maybe sh.untagged) [ | some _ ↦ false | none ↦ true ] ≡ false =
+                ap (λ o. elim (to_maybe o) [ | some _ ↦ false | none ↦ true ]) (sym known.untagged.ensures.value)
+                ∙ elim known.untagged.result as (λ o. elim (to_maybe o) [ | some _ ↦ false | none ↦ true ] ≡ elim o [ | some _ ↦ false | none ↦ true ]) [ | some _ ↦ refl | none ↦ refl ]
+                ∙ sym known.is_none-is_identity.ensures.value ∙ sym w.is_identity-is ∙ known.if-is_identity.is in
+              elim (to_maybe sh.untagged) as (λ o. elim o [ | some _ ↦ false | none ↦ true ] ≡ false → elim o [ | some _ ↦ false | none ↦ is_identity_tags (shape_tags sh) 0 ] ≡ false) [
+                | some _ ↦ λ _. refl
+                | none ↦ λ h. absurd (std.Bool.true≢false h)
+              ] his_none_f
+        ] in
+      let (_, n_so_far, hbuf_cur, hfx_cur, _, hdone_ge_old, hdone_lt, hdone_none, hreach_cur) = known.loop-vi-3.invariant in
+      let (hw_b, _, hpa_b, hfr_b, hfx_b, hsb_b, hbind) = known.bind-2.ensures.value in
+      let hb_eq : s1.b ≡ known.borrow-bind-2.new = ap (λ s. s.b) known.end-self in
+      let ht_eq : s1.types.old ≡ k1 = ap (λ s. s.types.old) known.end-self in
+      let hbe_end = buf_ext_of_bind known.loop-vi-3.self-b known.borrow-bind-2.new known.new_label-done.result hdone_none hbind hw_b hpa_b hfr_b hfx_b hsb_b in
+      let hba_all : BufAppended s0.b s1.b n_so_far =
+        subst (λ b. BufAppended s0.b b n_so_far) (sym hb_eq)
+          (buf_app_bind_fresh s0.b known.loop-vi-3.self-b known.borrow-bind-2.new known.new_label-done.result hbuf_cur hdone_ge_old hbind hw_b hpa_b hfr_b hfx_b hsb_b) in
+      let hge_end : length tags ≤ known.loop-vi-3.vi =
+        subst (λ n. n ≤ known.loop-vi-3.vi) (sym (map_len to_maybe known.loop-vi.ts)) (omega only (known.loop-vi-3-test.is, known.len-2.ensures.value)) in
+      let hoff_eq : known.offset.result ≡ sh.tag.offset = known.offset.ensures.value ∙ ap (λ t. t.offset) known.tag-t.ensures.value in
+      let hsz_eq : known.size.result ≡ sh.tag.size = known.size.ensures.value ∙ ap (λ t. t.size) known.tag-t.ensures.value in
+      let body : rv_goal_body k1 s0.b s1.b known.args.ty known.args.base known.args.base_off =
+        subst (λ o. elim o [
+          | none ↦
+              (nwords : ℕ) × BufAppended s0.b s1.b nwords × (s1.b.fixups ≡ s0.b.fixups)
+              × (length s1.b.words < 2 ^ 18 → (resolved : List ℕ) → ResolvedWindow s1.b (length s0.b.words) nwords resolved
+                  → Execs resolved (ReadVariantPre s0.b.frame k1 known.args.ty known.args.base known.args.base_off)
+                      (λ before after. (after.registers.x 0 ≡ 0) × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before after))
+          | some s ↦
+              ShapeTagOk s
+              → (nwords : ℕ) × BufAppended s0.b s1.b nwords × (s1.b.fixups ≡ s0.b.fixups)
+              × (length s1.b.words < 2 ^ 18 → (resolved : List ℕ) → ResolvedWindow s1.b (length s0.b.words) nwords resolved
+                  → Execs resolved (ReadVariantPre s0.b.frame k1 known.args.ty known.args.base known.args.base_off)
+                      (λ before after. (after.registers.x 0 ≡ eval_read_variant k1 known.args.ty known.args.base known.args.base_off before) × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before after))
+        ]) (sym hsh_some)
+          (λ hsz_ok.
+            (n_so_far, hba_all, ap (λ b. b.fixups) hb_eq ∙ hfx_b ∙ hfx_cur,
+             λ hfin_lt resolved hwin image rights before start code hpre.
+               let hdone_fin : get_elem? s1.b.labels known.new_label-done.result ≡ some (some (length s1.b.words)) =
+                 ap (λ b. get_elem? b.labels known.new_label-done.result) hb_eq
+                 ∙ hbind.1 known.new_label-done.result hdone_lt ∙ grind_qf
+                 ∙ ap (λ x. some (some x)) (sym (ap length hw_b) ∙ sym (ap (λ b. length b.words) hb_eq)) in
+               let hwin0 : ResolvedWindow s1.b (length s0.b.words) (n_so_far + 0) resolved =
+                 subst (λ n. ResolvedWindow s1.b (length s0.b.words) n resolved) omega hwin in
+               let hreach = hreach_cur (subst WordSizeOk (sym hsz_eq) hsz_ok) s1.b 0 resolved (subst (λ b. BufExtends known.loop-vi-3.self-b b 0) (sym hb_eq) hbe_end) hdone_fin hfin_lt hwin0 image rights before before.registers.pc (sym (mod-eq_of_lt start)) code hpre in
+               let hpc_end : trunc 64 (before.registers.pc + 4 * n_so_far) ≡ trunc 64 (before.registers.pc + 4 * length resolved) =
+                 ap (λ n. trunc 64 (before.registers.pc + 4 * n)) (sym hwin.0) in
+               let hval_eq : variant_of_tags tags (read_le known.size.result before.bytes (trunc 64 (eff_addr before.registers known.args.base known.args.base_off + known.offset.result))) (unwrap_u32 (to_maybe known.untagged.result)) 0 ≡ eval_read_variant k1 known.args.ty known.args.base known.args.base_off before =
+                 ap (λ xs. variant_of_tags xs (read_le known.size.result before.bytes (trunc 64 (eff_addr before.registers known.args.base known.args.base_off + known.offset.result))) (unwrap_u32 (to_maybe known.untagged.result)) 0) hts_eq
+                 ∙ ap (λ n. variant_of_tags (shape_tags sh) (read_le n before.bytes (trunc 64 (eff_addr before.registers known.args.base known.args.base_off + known.offset.result))) (unwrap_u32 (to_maybe known.untagged.result)) 0) hsz_eq
+                 ∙ ap (λ o. variant_of_tags (shape_tags sh) (read_le sh.tag.size before.bytes (trunc 64 (eff_addr before.registers known.args.base known.args.base_off + o))) (unwrap_u32 (to_maybe known.untagged.result)) 0) hoff_eq
+                 ∙ ap (λ u. variant_of_tags (shape_tags sh) (read_le sh.tag.size before.bytes (trunc 64 (eff_addr before.registers known.args.base known.args.base_off + sh.tag.offset))) (unwrap_u32 (to_maybe u)) 0) known.untagged.ensures.value
+                 ∙ grind_qf only (hsh_some, hcond_f, hident_f) in
+               and_then hreach λ after ha.
+                 elim ha [
+                   | inl (hveq, hpc, hx0, _, fr) ↦
+                       let hrem_def : variant_of_tags (drop known.loop-vi-3.vi tags) (read_le known.size.result before.bytes (trunc 64 (eff_addr before.registers known.args.base known.args.base_off + known.offset.result))) (unwrap_u32 (to_maybe known.untagged.result)) known.loop-vi-3.vi ≡ unwrap_u32 (to_maybe known.untagged.result) =
+                         ap (λ xs. variant_of_tags xs (read_le known.size.result before.bytes (trunc 64 (eff_addr before.registers known.args.base known.args.base_off + known.offset.result))) (unwrap_u32 (to_maybe known.untagged.result)) known.loop-vi-3.vi) (drop_ge tags known.loop-vi-3.vi hge_end) in
+                       arrived (hpc ∙ hpc_end, (hx0 ∙ sym hrem_def ∙ sym hveq ∙ hval_eq, fr))
+                   | inr (hpc, hx0, fr) ↦
+                       arrived (hpc ∙ grind_qf ∙ hpc_end, (hx0 ∙ hval_eq, fr))
+                 ])) in
+      (ap (λ s. s.homes) known.end-self,
+       subst (Grows s0.types.old) (sym ht_eq) hg,
+       ap (λ s. s.env) known.end-self,
+       ap (λ s. s.interner) known.end-self,
+       ap (λ s. s.foreign_adapters) known.end-self,
+       subst (λ k. rv_goal_body k s0.b s1.b known.args.ty known.args.base known.args.base_off) (sym ht_eq) body)

@@ -12,19 +12,22 @@
 
 pub mod RealTypes
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Arm64Stage2.Exec use Execs
 from Arm64Stage2.LoopLemmas use PlainWrite, in_range
 from Arm64Stage2.StepLemmas use Frame
 from Rattle.arm64_buf.specs use
     BufAppended, CopyFixedPost, CopyFixedPre, EmitsLoadItemAddr, HasFrame, LastNotStore, PatchesInBounds,
     ResolvedWindow, eff_addr
-from Rattle.arm64_buf.types use CodeBuf, ItemKey
+from Rattle.arm64_buf.types use BranchPatch, CodeBuf, ItemKey
 from Rattle.arm64_emit.specs.RealTypes use
     Grows, ResOk, elem_step, field_step, view_in
 from Rattle.arm64_emit.types use CalleeKey, FnCtx, Home, Interner
-from Rattle.layout.specs.Interpreting use Known, Owns, OwnsAll, size_in
+from Rattle.layout.specs.Errors use to_maybe
+from Rattle.layout.specs.Interpreting use Known, Owns, OwnsAll, shape_in, size_in
 from Rattle.layout.specs.Internal.Lookups use handle_for, scalar_index, value_at
+from Rattle.layout.specs.Shape use offsets_in, tags_in
+from Rattle.layout.specs.Types.Shape use Shape
 from Rattle.layout.types use concrete-Concrete as Concrete, error-Error as Error, types-View as View
 from Rattle.mir.specs.Types.Rvalues.RvaluePlace use Place
 from Rattle.mir.types use rvalue-GenericArg as GenericArg, rvalue-Operand as Operand, rvalue-Projection as Projection, ty-Ty as Ty
@@ -32,11 +35,12 @@ from RattleGenerated.Prelude use Err, Ok, Result
 from RattleArm64.Step use Registers, all_read, all_write, read_xzr, sp_aligned
 from RattleArm64.Words use from_signed, read_le, trunc, write_le
 from RattleFunction.Processor use Cpu, Rights
+from RattleLanguage.Options use bind
 from RattleUsable.Conditions use Each
 from RattleIntegers.Integer use pos, ℤ, ◌-ℤ◌
-from native.Bool use eqb, ltb
+from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, length
-from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
@@ -529,3 +533,129 @@ EmitsLoadGenericTable old new arg rd res =
     × (new.env ≡ old.env)
     × (new.foreign_adapters ≡ old.foreign_adapters)
     × EmitsLoadGenericTableBody old new arg rd res
+
+-- ---- `BufExtends` & list helpers
+
+abbrev pub drop : {A : Type 0} → ℕ → List A → List A
+drop zero xs = xs
+drop (suc _) [] = []
+drop (suc n) (_ ∷ xs) = drop n xs
+
+abbrev pub BufExtends : CodeBuf → CodeBuf → (added_words : ℕ) → Type 0
+BufExtends old new added_words =
+    (length new.words ≡ length old.words + added_words)
+    × ((k : ℕ) → k < length old.words → get_elem? new.words k ≡ get_elem? old.words k)
+    × (length old.labels ≤ length new.labels)
+    × ((i t : ℕ) → get_elem? old.labels i ≡ some (some t) → get_elem? new.labels i ≡ some (some t))
+    × (length old.patches ≤ length new.patches)
+    × ((j : ℕ) → j < length old.patches → get_elem? new.patches j ≡ get_elem? old.patches j)
+    × ((j : ℕ) (p : BranchPatch) → length old.patches ≤ j → get_elem? new.patches j ≡ some p
+        → (length old.words ≤ p.word_idx) × (p.word_idx < length new.words))
+    × (new.frame ≡ old.frame)
+    × (new.fixups ≡ old.fixups)
+    × (new.short_branches ≡ old.short_branches)
+
+-- ---- `emit_read_variant`
+
+abbrev pub shape_vc : Shape → ℕ
+shape_vc sh = length (offsets_in sh.parts)
+
+abbrev pub shape_tag_of : Shape → ℕ → Option ℕ
+shape_tag_of sh vi = bind (get_elem? (tags_in sh.parts) vi) (λ tag. tag)
+
+abbrev pub shape_tags_from : Shape → (vi n : ℕ) → List (Option ℕ)
+shape_tags_from _ _ zero = []
+shape_tags_from sh vi (suc n) = shape_tag_of sh vi ∷ shape_tags_from sh (suc vi) n
+
+abbrev pub shape_tags : Shape → List (Option ℕ)
+shape_tags sh = shape_tags_from sh 0 (shape_vc sh)
+
+abbrev pub unwrap_u32 : Option ℕ → ℕ
+unwrap_u32 none = 0
+unwrap_u32 (some v) = v
+
+abbrev pub variant_of_tags : List (Option ℕ) → (raw_tag default_v vi : ℕ) → ℕ
+variant_of_tags [] _ def_v _ = def_v
+variant_of_tags (none ∷ rest) raw def_v vi = variant_of_tags rest raw def_v (suc vi)
+variant_of_tags (some tv ∷ rest) raw def_v vi =
+    cond (eqb raw tv) vi (variant_of_tags rest raw def_v (suc vi))
+
+abbrev pub is_identity_tags : List (Option ℕ) → (vi : ℕ) → Bool
+is_identity_tags [] _ = true
+is_identity_tags (none ∷ _) _ = false
+is_identity_tags (some tv ∷ rest) vi = eqb tv vi && is_identity_tags rest (suc vi)
+
+abbrev pub shape_is_identity : Shape → Bool
+shape_is_identity sh =
+    elim (to_maybe sh.untagged) [
+      | some _ ↦ false
+      | none ↦ is_identity_tags (shape_tags sh) 0
+    ]
+
+abbrev pub eval_variant_of_shape : Shape → (raw_tag : ℕ) → ℕ
+eval_variant_of_shape sh raw_tag =
+    cond (leb (shape_vc sh) 1 || eqb sh.tag.size 0)
+      (unwrap_u32 (to_maybe sh.untagged))
+      (cond (shape_is_identity sh)
+        raw_tag
+        (variant_of_tags (shape_tags sh) raw_tag (unwrap_u32 (to_maybe sh.untagged)) 0))
+
+abbrev pub ShapeTagOk : Shape → Type 0
+ShapeTagOk sh = WordSizeOk sh.tag.size
+
+abbrev pub ReadVariantPre : (frame : ℕ) → Known → Concrete → (base : ℕ) → ℤ → Rights → Cpu Registers → Type 0
+ReadVariantPre frame known ty base base_off rights cpu =
+    elim (shape_in known ty) [
+      | none ↦ Unit
+      | some sh ↦
+          cond (leb (shape_vc sh) 1 || eqb sh.tag.size 0) Unit
+            (HasFrame frame cpu.registers
+             × (sp_aligned cpu.registers base ≡ true)
+             × (all_read rights (trunc 64 (eff_addr cpu.registers base base_off + sh.tag.offset)) sh.tag.size ≡ true))
+    ]
+
+abbrev pub eval_read_variant : Known → Concrete → (base : ℕ) → ℤ → Cpu Registers → ℕ
+eval_read_variant known ty base base_off cpu =
+    elim (shape_in known ty) [
+      | none ↦ 0
+      | some sh ↦
+          let raw = read_le sh.tag.size cpu.bytes (trunc 64 (eff_addr cpu.registers base base_off + sh.tag.offset)) in
+          eval_variant_of_shape sh raw
+    ]
+
+abbrev pub EmitsReadVariant : FnCtx → FnCtx → Concrete → (base : ℕ) → ℤ → Result Unit (List ℕ) → Type 0
+EmitsReadVariant old new ty base base_off res =
+    (new.homes ≡ old.homes)
+    × Grows old.types.old new.types.old
+    × (new.env ≡ old.env)
+    × (new.interner ≡ old.interner)
+    × (new.foreign_adapters ≡ old.foreign_adapters)
+    × elim res [
+        | Err _ ↦ Unit
+        | Ok _ ↦
+            elim (shape_in new.types.old ty) [
+              | none ↦
+                  (nwords : ℕ)
+                  × BufAppended old.b new.b nwords
+                  × (new.b.fixups ≡ old.b.fixups)
+                  × (length new.b.words < 2 ^ 18
+                      → (resolved : List ℕ)
+                      → ResolvedWindow new.b (length old.b.words) nwords resolved
+                      → Execs resolved (ReadVariantPre old.b.frame new.types.old ty base base_off)
+                          (λ before after.
+                            (after.registers.x 0 ≡ 0)
+                            × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before after))
+              | some sh ↦
+                  ShapeTagOk sh
+                  → (nwords : ℕ)
+                  × BufAppended old.b new.b nwords
+                  × (new.b.fixups ≡ old.b.fixups)
+                  × (length new.b.words < 2 ^ 18
+                      → (resolved : List ℕ)
+                      → ResolvedWindow new.b (length old.b.words) nwords resolved
+                      → Execs resolved (ReadVariantPre old.b.frame new.types.old ty base base_off)
+                          (λ before after.
+                            (after.registers.x 0 ≡ eval_read_variant new.types.old ty base base_off before)
+                            × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before after))
+            ]
+      ]

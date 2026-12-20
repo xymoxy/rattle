@@ -5,26 +5,35 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ℕ, ◌%◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Arm64Stage2.Exec use Execs
 from Arm64Stage2.LoopLemmas use in_range
 from Arm64Stage2.StepLemmas use Frame
-from Rattle.arm64_buf.specs use eff_addr
-from Rattle.arm64_buf.specs use LastNotStore
+from Rattle.arm64_buf.specs use BufAppended, LastNotStore, PatchesInBounds, ResolvedWindow, eff_addr
+from Rattle.arm64_buf.types use CodeBuf
 from Rattle.arm64_emit.specs use
-    EvalPlacePre, OperandSize, WriteOpPre, eval_word_op, projs_word_ok, walk, walk_ty
+    BufExtends, EvalPlacePre, OperandSize, ReadVariantPre, WordSizeOk, WriteOpPre, drop, eval_word_op,
+    is_identity_tags, projs_word_ok, shape_tags, shape_tags_from, shape_vc, unwrap_u32,
+    variant_of_tags, walk, walk_ty
+from Rattle.layout.specs.Errors use to_maybe
 from Rattle.layout.specs.Interpreting use Owns
 from Rattle.layout.specs.Internal.Lookups use handle_for
 from Rattle.layout.types use concrete-Concrete as Concrete
 from Rattle.mir.types use rvalue-Projection as Projection
 from RattleGenerated.Prelude use Ok
-from std.Option use some
+from std.Option use Option, none, some
 from Rattle.arm64_emit.specs.RealTypes use Grows
+from Arm64Stage2.Exec use Loaded, Reaches
+from RattleArm64.Step use Registers
+from RattleArm64.Words use read_le, trunc
+from RattleFunction.Processor use Cpu, Image, Rights
 from native.Bool use eqb, ltb
+from native.List use get_elem?, length
 from std.Bool use cond, false, true, ◌||◌
 from std.List use List, ◌++◌
+from std.Logic use ◌⊎◌
 from Rattle.arm64_emit.crate.given use
-    impl-FnCtx-a-b-eval_place-given, impl-FnCtx-a-b-write_operand_to-given
+    impl-FnCtx-a-b-emit_read_variant-given, impl-FnCtx-a-b-eval_place-given, impl-FnCtx-a-b-write_operand_to-given
 from std.Path use ◌≡◌
 
 abbrev pub impl-FnCtx-a-b-write_operand_to {𝓁} : impl-FnCtx-a-b-write_operand_to-given {𝓁, _}
@@ -81,4 +90,57 @@ impl-FnCtx-a-b-eval_place = record {
                ≡ some (it.cur_ty, after.registers.x it.args.dst_reg))
             × (after.registers.x it.args.dst_reg < 2 ^ 64)
             × Frame (λ i. eqb i it.args.dst_reg || eqb i 11 || eqb i 12 || eqb i 15) false false false before after);
+}
+
+abbrev pub impl-FnCtx-a-b-emit_read_variant {𝓁} : impl-FnCtx-a-b-emit_read_variant-given {𝓁, _}
+impl-FnCtx-a-b-emit_read_variant = record {
+  loop-vi = λ it.
+    let sh = it.shape.now in
+    (it.vi ≤ shape_vc sh)
+    × (std.List.map to_maybe it.ts ++ shape_tags_from sh it.vi (shape_vc sh - it.vi) ≡ shape_tags sh);
+
+  loop-vi-2 = λ it.
+    let tags = std.List.map to_maybe it.tags in
+    (it.vi ≤ length tags)
+    × (is_identity_tags (drop it.vi tags) it.vi ≡ is_identity_tags tags 0);
+
+  loop-vi-3 = λ it.
+    let old_b = it.args.self.old.b in
+    let cur_b = it.self.old.b in
+    let tags = std.List.map to_maybe it.tags in
+    let def_v = unwrap_u32 (to_maybe it.untagged) in
+    let done_lbl = it.done in
+    let start_len = length old_b.words in
+    (it.vi ≤ length tags)
+    × (n_so_far : ℕ)
+    × BufAppended old_b cur_b n_so_far
+    × (cur_b.fixups ≡ old_b.fixups)
+    × PatchesInBounds cur_b
+    × (length old_b.labels ≤ done_lbl)
+    × (done_lbl < length cur_b.labels)
+    × (get_elem? cur_b.labels done_lbl ≡ some none)
+    × (WordSizeOk it.tag_sz → (final_b : CodeBuf) (tail_n : ℕ) (resolved : List ℕ)
+        → BufExtends cur_b final_b tail_n
+        → get_elem? final_b.labels done_lbl ≡ some (some (length final_b.words))
+        → length final_b.words < 2 ^ 18
+        → ResolvedWindow final_b start_len (n_so_far + tail_n) resolved
+        → (image : Image) (rights : Rights) (before : Cpu Registers) (pc0 : ℕ)
+        → before.registers.pc ≡ trunc 64 pc0
+        → Loaded image pc0 resolved
+        → ReadVariantPre old_b.frame it.self.old.types.old it.args.ty it.args.base it.args.base_off rights before
+        → let raw = read_le it.tag_sz before.bytes (trunc 64 (eff_addr before.registers it.args.base it.args.base_off + it.tag_off)) in
+          let v_all = variant_of_tags tags raw def_v 0 in
+          let v_rem = variant_of_tags (drop it.vi tags) raw def_v it.vi in
+          Reaches image rights
+            (λ mid.
+              ((v_all ≡ v_rem)
+               × (mid.registers.pc ≡ trunc 64 (pc0 + 4 * n_so_far))
+               × (mid.registers.x 0 ≡ def_v)
+               × (mid.registers.x 9 ≡ raw)
+               × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before mid)
+              ⊎
+              ((mid.registers.pc ≡ trunc 64 (pc0 + 4 * (n_so_far + tail_n)))
+               × (mid.registers.x 0 ≡ v_all)
+               × Frame (λ i. eqb i 0 || eqb i 9 || eqb i 11 || eqb i 15) false true false before mid))
+            before);
 }

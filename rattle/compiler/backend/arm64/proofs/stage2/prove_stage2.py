@@ -633,6 +633,7 @@ def build_emit_source(out_rt: Path) -> None:
         ("home", "        ensures { result ≡ specs.home_of self.now.homes local }"),
         ("scalar_ty_of", "        requires { Owns self.now.types.old c }\n        ensures { result ≡ specs.scalar_of_view (view_in self.now.types.old c) }"),
         ("load_generic_table", "        requires { rd < 31 × (rd ≡ 15 → ⊥) × (rd ≡ 29 → ⊥) × buf_specs.LastNotStore self.old.b × specs.GenericArgWordOk self.old.homes arg × specs.AgreesTables self.old.interner.old }\n        ensures { specs.EmitsLoadGenericTable self.old self.new arg rd result }"),
+        ("emit_read_variant", "        requires { base < 32 × (base ≡ 15 → ⊥) × buf_specs.PatchesInBounds self.old.b × buf_specs.LastNotStore self.old.b × Owns self.old.types.old ty }\n        ensures { specs.EmitsReadVariant self.old self.new ty base base_off result }"),
         ("resolve_ty", "        ensures { ResOk (handle_for self.now.env ty) result × (OwnsAll self.now.types.old self.now.env → ResOwned self.now.types.old result) }"),
         ("operand_ty", "        ensures { ResOk (specs.operand_ty_spec self.now.homes self.now.env op) result × (specs.OperandOwned self.now.types.old self.now.homes self.now.env op → ResOwned self.now.types.old result) }"),
         ("load_word", "        requires { rd < 31 × (rd ≡ 15 → ⊥) × specs.WordOperandOk self.old.homes op × buf_specs.LastNotStore self.old.b }\n        ensures { specs.EmitsLoadWord self.old self.new op rd }\n        ensures kept { specs.KeepsInterner self.old self.new }"),
