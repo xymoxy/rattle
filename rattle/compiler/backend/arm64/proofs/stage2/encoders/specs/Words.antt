@@ -34,6 +34,63 @@ w_sub_reg rd rn rm = 0xcb000000 + rm * 65536 + rn * 32 + rd
 abbrev pub w_orr_reg : ℕ → ℕ → ℕ → ℕ
 w_orr_reg rd rn rm = 0xaa000000 + rm * 65536 + rn * 32 + rd
 
+abbrev pub w_add_reg : ℕ → ℕ → ℕ → ℕ
+w_add_reg rd rn rm = 0x8b000000 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_subs_reg : ℕ → ℕ → ℕ → ℕ
+w_subs_reg rd rn rm = 0xeb000000 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_mul : ℕ → ℕ → ℕ → ℕ
+w_mul rd rn rm = 0x9b007c00 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_adds_reg : ℕ → ℕ → ℕ → ℕ
+w_adds_reg rd rn rm = 0xab000000 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_adc_reg : ℕ → ℕ → ℕ → ℕ
+w_adc_reg rd rn rm = 0x9a000000 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_adcs_reg : ℕ → ℕ → ℕ → ℕ
+w_adcs_reg rd rn rm = 0xba000000 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_sbc_reg : ℕ → ℕ → ℕ → ℕ
+w_sbc_reg rd rn rm = 0xda000000 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_sbcs_reg : ℕ → ℕ → ℕ → ℕ
+w_sbcs_reg rd rn rm = 0xfa000000 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_and_reg : ℕ → ℕ → ℕ → ℕ
+w_and_reg rd rn rm = 0x8a000000 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_eor_reg : ℕ → ℕ → ℕ → ℕ
+w_eor_reg rd rn rm = 0xca000000 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_lslv : ℕ → ℕ → ℕ → ℕ
+w_lslv rd rn rm = 0x9ac02000 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_lsrv : ℕ → ℕ → ℕ → ℕ
+w_lsrv rd rn rm = 0x9ac02400 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_asrv : ℕ → ℕ → ℕ → ℕ
+w_asrv rd rn rm = 0x9ac02800 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_rorv : ℕ → ℕ → ℕ → ℕ
+w_rorv rd rn rm = 0x9ac02c00 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_rorv32 : ℕ → ℕ → ℕ → ℕ
+w_rorv32 rd rn rm = 0x1ac02c00 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_udiv : ℕ → ℕ → ℕ → ℕ
+w_udiv rd rn rm = 0x9ac00800 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_sdiv : ℕ → ℕ → ℕ → ℕ
+w_sdiv rd rn rm = 0x9ac00c00 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_umulh : ℕ → ℕ → ℕ → ℕ
+w_umulh rd rn rm = 0x9bc07c00 + rm * 65536 + rn * 32 + rd
+
+abbrev pub w_smulh : ℕ → ℕ → ℕ → ℕ
+w_smulh rd rn rm = 0x9b407c00 + rm * 65536 + rn * 32 + rd
+
 abbrev pub w_rbit : ℕ → ℕ → ℕ
 w_rbit rd rn = 0xdac00000 + rn * 32 + rd
 

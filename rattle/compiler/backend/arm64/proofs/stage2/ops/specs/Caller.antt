@@ -7,21 +7,21 @@
 
 from Arm64Ops.Results use CorrectUnary, Done
 from Arm64Ops.Run use x
-from Arm64Ops.Spec use Holds, encoded, is_scratch
+from Arm64Ops.Spec use Correct, Holds, Leaves, encoded, is_scratch
 use Arm64Ops.Spec as S1
 use Arm64Stage2.Exec as E
 from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌
 from Rattle.arm64_buf.types use CodeBuf
-from Rattle.arm64_ops.specs use EmitsUnaryInt
-from Rattle.arm64_ops.specs.Meaning use int_ty_of, unary_op_of
-from Rattle.arm64_ops.types use UnaryOp
-from RattleLanguage.Operators use unary_value
+from Rattle.arm64_ops.specs use EmitsBinaryInt, EmitsUnaryInt
+from Rattle.arm64_ops.specs.Meaning use binary_op_of, int_ty_of, unary_op_of
+from Rattle.arm64_ops.types use BinaryOp, UnaryOp
+from RattleLanguage.Operators use int_binary, unary_value
 from RattleLanguage.Value use int
 from std.List use ◌++◌
 from RattleArm64.Step use Registers
 from RattleFunction.Processor use Cpu, Image, Rights
 from RattleIntegers.Integer use ℤ
-from RattleLanguage.Syntax use IntTy as LangTy
+from RattleLanguage.Syntax use BinaryOp as LangOp, IntTy as LangTy
 from Rattle.arm64_ops.types use IntTy
 from RattleLanguage.Value use Value, fits
 from native.List use length
@@ -69,3 +69,30 @@ pub emits_unary_execs : (old new : CodeBuf) (op : UnaryOp) (ity : IntTy)
 emits_unary_execs old new op ity (ws, (words, _, _, _, _, _, _), correct) =
     (ws, words,
      λ a v fit gives. unary_execs (λ ty a. unary_value (unary_op_of op) (int ty a)) (int_ty_of ity) ws correct a v fit gives)
+
+-- Two operands of `ty` and `right` in X0 and X1: the words run to their end, and leave `v` in X0.
+pub binary_execs : (op : LangOp) (ty right : LangTy) (ws : List ℕ)
+    → Correct op ty right ws
+    → (a b : ℤ) (v : Value)
+    → fits ty a ≡ true
+    → fits right b ≡ true
+    → int_binary op ty a b ≡ some v
+    → E.Execs ws (λ rights cpu. Holds ty (x cpu 0) a × Holds right (x cpu 1) b)
+        (λ before after. Leaves (length ws) before after (encoded v))
+binary_execs op ty right ws correct a b v fit_a fit_b gives image rights cpu start code (held_a, held_b) =
+    reaches_exec (correct image rights cpu a b v start (loaded_s1 code) fit_a fit_b held_a held_b gives)
+      (λ after done. (done.next, done))
+
+-- What `emit_binary_int` promises, as a caller takes it.
+pub emits_binary_execs : (old new : CodeBuf) (op : BinaryOp) (ity : IntTy)
+    → EmitsBinaryInt old new op ity
+    → (ws : List ℕ) × (new.words ≡ old.words ++ ws)
+      × ((a b : ℤ) (v : Value)
+          → fits (int_ty_of ity) a ≡ true
+          → fits (int_ty_of ity) b ≡ true
+          → int_binary (binary_op_of op) (int_ty_of ity) a b ≡ some v
+          → E.Execs ws (λ rights cpu. Holds (int_ty_of ity) (x cpu 0) a × Holds (int_ty_of ity) (x cpu 1) b)
+              (λ before after. Leaves (length ws) before after (encoded v)))
+emits_binary_execs old new op ity (ws, (words, _, _, _, _, _, _), correct) =
+    (ws, words,
+     λ a b v fit_a fit_b gives. binary_execs (binary_op_of op) (int_ty_of ity) (int_ty_of ity) ws correct a b v fit_a fit_b gives)

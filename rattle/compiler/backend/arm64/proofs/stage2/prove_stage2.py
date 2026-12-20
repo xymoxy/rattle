@@ -1400,6 +1400,7 @@ def main() -> None:
         out_rt.write_text(ops_build.ops_source(ARM64_SRC, MIR_SRC), encoding="utf-8")
         (HERE / "ops/specs/Meaning.antt").write_text(ops_build.meaning_spec(MIR_SRC), encoding="utf-8")
         (HERE / "ops/specs/Bridge.antt").write_text(ops_build.bridge_spec(), encoding="utf-8")
+        (HERE / "ops/proofs/Binary.antt").write_text(ops_build.binary_proof(), encoding="utf-8")
         prove_crate(
             rattle, "arm64_ops", out_rt,
             HERE / "ops/specs", HERE / "ops/proofs",

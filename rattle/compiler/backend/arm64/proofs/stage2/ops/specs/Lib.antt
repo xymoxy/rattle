@@ -8,13 +8,15 @@ pub mod Bridge
 pub mod Caller
 
 from Arm64Ops.Results use CorrectUnary
+from Arm64Ops.Spec use Correct
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 from Rattle.arm64_buf.types use CodeBuf
 from Rattle.arm64_encoders.specs.Words use
-    w_mov_reg, w_mvn_reg, w_neg_reg, w_rbit, w_rev16, w_rev32, w_rev64, w_lsr_imm, w_sxt, w_uxt
+    w_add_reg, w_and_reg, w_eor_reg, w_mov_reg, w_mul, w_mvn_reg, w_neg_reg, w_orr_reg, w_rbit, w_rev16, w_rev32,
+    w_rev64, w_lsr_imm, w_sub_reg, w_sxt, w_uxt
 from Rattle.arm64_encoders.types use Width
-from Rattle.arm64_ops.specs.Meaning use int_ty_of, unary_op_of
-from Rattle.arm64_ops.types use IntTy, UnaryOp
+from Rattle.arm64_ops.specs.Meaning use binary_op_of, int_ty_of, unary_op_of
+from Rattle.arm64_ops.types use BinaryOp, IntTy, Mode, UnaryOp
 from RattleLanguage.Operators use unary_value
 from RattleLanguage.Value use int
 from native.Bool use eqb, ltb
@@ -173,3 +175,37 @@ UnaryIntCorrect op ity ws =
 abbrev pub EmitsUnaryInt : CodeBuf → CodeBuf → UnaryOp → IntTy → Type 0
 EmitsUnaryInt old new op ity =
     (ws : List ℕ) × EmitsWords old new ws × UnaryIntCorrect op ity ws
+
+-- ---- Two integer operands of up to 64 bits: `emit_binary_int`
+
+-- The arms of `emit_binary_int` that the contract covers so far.
+abbrev pub handled_binary : BinaryOp → Bool
+handled_binary (BinaryOp.Add Mode.Strict) = true
+handled_binary (BinaryOp.Add Mode.Wrapping) = true
+handled_binary (BinaryOp.Sub Mode.Strict) = true
+handled_binary (BinaryOp.Sub Mode.Wrapping) = true
+handled_binary (BinaryOp.Mul Mode.Strict) = true
+handled_binary (BinaryOp.Mul Mode.Wrapping) = true
+handled_binary BinaryOp.BitAnd = true
+handled_binary BinaryOp.BitOr = true
+handled_binary BinaryOp.BitXor = true
+handled_binary BinaryOp.BitNand = true
+handled_binary _ = false
+
+abbrev pub binary_int_words : BinaryOp → IntTy → List ℕ
+binary_int_words (BinaryOp.Add _) ity = [ w_add_reg 0 0 1 ] ++ mask_words 0 0 ity
+binary_int_words (BinaryOp.Sub _) ity = [ w_sub_reg 0 0 1 ] ++ mask_words 0 0 ity
+binary_int_words (BinaryOp.Mul _) ity = [ w_mul 0 0 1 ] ++ mask_words 0 0 ity
+binary_int_words BinaryOp.BitAnd ity = [ w_and_reg 0 0 1 ] ++ mask_words 0 0 ity
+binary_int_words BinaryOp.BitOr ity = [ w_orr_reg 0 0 1 ] ++ mask_words 0 0 ity
+binary_int_words BinaryOp.BitXor ity = [ w_eor_reg 0 0 1 ] ++ mask_words 0 0 ity
+binary_int_words BinaryOp.BitNand ity = [ w_and_reg 0 0 1, w_mvn_reg 0 0 ] ++ mask_words 0 0 ity
+binary_int_words _ _ = []
+
+-- Both operands of the type, in X0 and X1: what the language says of the result in X0.
+abbrev pub BinaryIntCorrect : BinaryOp → IntTy → List ℕ → Type 0
+BinaryIntCorrect op ity ws = Correct (binary_op_of op) (int_ty_of ity) (int_ty_of ity) ws
+
+abbrev pub EmitsBinaryInt : CodeBuf → CodeBuf → BinaryOp → IntTy → Type 0
+EmitsBinaryInt old new op ity =
+    (ws : List ℕ) × EmitsWords old new ws × BinaryIntCorrect op ity ws

@@ -111,7 +111,7 @@ pack_bfm op rr immr imms hop hrr hir his =
 
 mod _ where
   from Rattle.arm64_encoders.crate.needs use
-      ubfm64-returns-clause-word-goal, sbfm64-returns-clause-word-goal, mov_reg-returns-clause-word-goal, movz-returns-clause-word-goal, movk-returns-clause-word-goal, movn-returns-clause-word-goal, sub_reg-returns-clause-word-goal, orr_reg-returns-clause-word-goal, rbit-returns-clause-word-goal, clz-returns-clause-word-goal, rev64-returns-clause-word-goal, rev32-returns-clause-word-goal, rev16-returns-clause-word-goal, mvn_reg-returns-clause-word-goal, lsr_imm-returns-clause-word-goal, cnt_8b-returns-clause-word-goal, addv_8b-returns-clause-word-goal, umov_b0-returns-clause-word-goal, lsl_imm-returns-clause-word-goal
+      ubfm64-returns-clause-word-goal, sbfm64-returns-clause-word-goal, mov_reg-returns-clause-word-goal, movz-returns-clause-word-goal, movk-returns-clause-word-goal, movn-returns-clause-word-goal, sub_reg-returns-clause-word-goal, orr_reg-returns-clause-word-goal, add_reg-returns-clause-word-goal, subs_reg-returns-clause-word-goal, mul-returns-clause-word-goal, adds_reg-returns-clause-word-goal, adc_reg-returns-clause-word-goal, adcs_reg-returns-clause-word-goal, sbc_reg-returns-clause-word-goal, sbcs_reg-returns-clause-word-goal, and_reg-returns-clause-word-goal, eor_reg-returns-clause-word-goal, lslv-returns-clause-word-goal, lsrv-returns-clause-word-goal, asrv-returns-clause-word-goal, rorv-returns-clause-word-goal, rorv32-returns-clause-word-goal, udiv-returns-clause-word-goal, sdiv-returns-clause-word-goal, umulh-returns-clause-word-goal, smulh-returns-clause-word-goal, rbit-returns-clause-word-goal, clz-returns-clause-word-goal, rev64-returns-clause-word-goal, rev32-returns-clause-word-goal, rev16-returns-clause-word-goal, mvn_reg-returns-clause-word-goal, lsr_imm-returns-clause-word-goal, cnt_8b-returns-clause-word-goal, addv_8b-returns-clause-word-goal, umov_b0-returns-clause-word-goal, lsl_imm-returns-clause-word-goal
 
   pub ubfm64-returns-clause-word {𝓁} : ubfm64-returns-clause-word-goal {𝓁}
   ubfm64-returns-clause-word known =
@@ -170,6 +170,120 @@ mod _ where
         let (hrd, hrn, hrm) = known.requires in
         ap (bit_or 0xaa000000) known.rd_rn_rm.ensures.value
         ∙ bit_or_op_rd_rn_rm 0xaa000000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub add_reg-returns-clause-word {𝓁} : add_reg-returns-clause-word-goal {𝓁}
+  add_reg-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0x8b000000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x8b000000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub subs_reg-returns-clause-word {𝓁} : subs_reg-returns-clause-word-goal {𝓁}
+  subs_reg-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0xeb000000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0xeb000000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub mul-returns-clause-word {𝓁} : mul-returns-clause-word-goal {𝓁}
+  mul-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0x9b007c00) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x9b007c00 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub adds_reg-returns-clause-word {𝓁} : adds_reg-returns-clause-word-goal {𝓁}
+  adds_reg-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0xab000000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0xab000000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub adc_reg-returns-clause-word {𝓁} : adc_reg-returns-clause-word-goal {𝓁}
+  adc_reg-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0x9a000000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x9a000000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub adcs_reg-returns-clause-word {𝓁} : adcs_reg-returns-clause-word-goal {𝓁}
+  adcs_reg-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0xba000000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0xba000000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub sbc_reg-returns-clause-word {𝓁} : sbc_reg-returns-clause-word-goal {𝓁}
+  sbc_reg-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0xda000000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0xda000000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub sbcs_reg-returns-clause-word {𝓁} : sbcs_reg-returns-clause-word-goal {𝓁}
+  sbcs_reg-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0xfa000000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0xfa000000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub and_reg-returns-clause-word {𝓁} : and_reg-returns-clause-word-goal {𝓁}
+  and_reg-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0x8a000000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x8a000000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub eor_reg-returns-clause-word {𝓁} : eor_reg-returns-clause-word-goal {𝓁}
+  eor_reg-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0xca000000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0xca000000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub lslv-returns-clause-word {𝓁} : lslv-returns-clause-word-goal {𝓁}
+  lslv-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0x9ac02000) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x9ac02000 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub lsrv-returns-clause-word {𝓁} : lsrv-returns-clause-word-goal {𝓁}
+  lsrv-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0x9ac02400) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x9ac02400 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub asrv-returns-clause-word {𝓁} : asrv-returns-clause-word-goal {𝓁}
+  asrv-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0x9ac02800) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x9ac02800 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub rorv-returns-clause-word {𝓁} : rorv-returns-clause-word-goal {𝓁}
+  rorv-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0x9ac02c00) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x9ac02c00 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub rorv32-returns-clause-word {𝓁} : rorv32-returns-clause-word-goal {𝓁}
+  rorv32-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0x1ac02c00) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x1ac02c00 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub udiv-returns-clause-word {𝓁} : udiv-returns-clause-word-goal {𝓁}
+  udiv-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0x9ac00800) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x9ac00800 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub sdiv-returns-clause-word {𝓁} : sdiv-returns-clause-word-goal {𝓁}
+  sdiv-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0x9ac00c00) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x9ac00c00 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub umulh-returns-clause-word {𝓁} : umulh-returns-clause-word-goal {𝓁}
+  umulh-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0x9bc07c00) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x9bc07c00 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
+
+  pub smulh-returns-clause-word {𝓁} : smulh-returns-clause-word-goal {𝓁}
+  smulh-returns-clause-word known =
+        let (hrd, hrn, hrm) = known.requires in
+        ap (bit_or 0x9b407c00) known.rd_rn_rm.ensures.value
+        ∙ bit_or_op_rd_rn_rm 0x9b407c00 known.args.rd known.args.rn known.args.rm refl refl hrd hrn hrm
 
   pub rbit-returns-clause-word {𝓁} : rbit-returns-clause-word-goal {𝓁}
   rbit-returns-clause-word known =

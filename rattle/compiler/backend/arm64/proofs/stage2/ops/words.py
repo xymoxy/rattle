@@ -36,8 +36,9 @@ def requires(params):
 ENCODERS = {}
 
 
-def enc(name, params, formula=None, proof=None, clauses=None, new=False):
-    ENCODERS[name] = dict(params=params, formula=formula, proof=proof, clauses=clauses, new=new)
+def enc(name, params, formula=None, proof=None, clauses=None, new=False, bare=False):
+    """`bare`: the encoder is only there so that the code compiles, and has no word clause."""
+    ENCODERS[name] = dict(params=params, formula=formula, proof=proof, clauses=clauses, new=new, bare=bare)
 
 
 # ---- Phase 1: the extensions and moves that `mask_int` and `extend_int` use, and the loads of constants
@@ -99,6 +100,26 @@ def rr(name, const, new=False, a="rd", b="rn"):
 
 rrr("sub_reg", 0xCB000000)
 rrr("orr_reg", 0xAA000000, new=True)
+rrr("add_reg", 0x8B000000)
+rrr("subs_reg", 0xEB000000)
+rrr("mul", 0x9B007C00)
+enc("msub", [("rd", "reg"), ("rn", "reg"), ("rm", "reg"), ("ra", "reg")], new=True, bare=True)
+rrr("adds_reg", 0xAB000000, new=True)
+rrr("adc_reg", 0x9A000000, new=True)
+rrr("adcs_reg", 0xBA000000, new=True)
+rrr("sbc_reg", 0xDA000000, new=True)
+rrr("sbcs_reg", 0xFA000000, new=True)
+rrr("and_reg", 0x8A000000, new=True)
+rrr("eor_reg", 0xCA000000, new=True)
+rrr("lslv", 0x9AC02000, new=True)
+rrr("lsrv", 0x9AC02400, new=True)
+rrr("asrv", 0x9AC02800, new=True)
+rrr("rorv", 0x9AC02C00, new=True)
+rrr("rorv32", 0x1AC02C00, new=True)
+rrr("udiv", 0x9AC00800, new=True)
+rrr("sdiv", 0x9AC00C00, new=True)
+rrr("umulh", 0x9BC07C00, new=True)
+rrr("smulh", 0x9B407C00, new=True)
 rr("rbit", 0xDAC00000, new=True)
 rr("clz", 0xDAC01000, new=True)
 rr("rev64", 0xDAC00C00, new=True)
@@ -171,6 +192,8 @@ def ant_type(params):
 def contract_clause(name):
     """The clause that `build_encoders_source` adds to the contract of `name`."""
     e = ENCODERS[name]
+    if e["bare"]:
+        return ""
     return f"\n    ensures word {{ result ≡ words.w_{name} {sig(e['params'])} }}"
 
 
@@ -197,6 +220,8 @@ def specs_text():
         "",
     ]
     for name, e in ENCODERS.items():
+        if e["bare"]:
+            continue
         out.append(f"abbrev pub w_{name} : {ant_type(e['params'])}")
         if e["clauses"]:
             for pat, rhs in e["clauses"]:
@@ -209,7 +234,7 @@ def specs_text():
 
 
 def proofs_text(lib_text):
-    goals = [f"{n}-returns-clause-word-goal" for n, e in ENCODERS.items() if e["proof"]]
+    goals = [f"{n}-returns-clause-word-goal" for n, e in ENCODERS.items() if e["proof"] and not e["bare"]]
     out = [
         "-- Copyright 2026 Anthropic PBC",
         "-- SPDX-License-Identifier: Apache-2.0",

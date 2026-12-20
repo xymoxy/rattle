@@ -5,6 +5,8 @@
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
+pub mod Binary
+
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, length, refl, true, ℕ,
@@ -14,10 +16,10 @@ from native.Bool use ltb
 from Rattle.arm64_buf.types use CodeBuf
 from Rattle.arm64_encoders.specs.Words use w_lsr_imm, w_rbit
 from Rattle.arm64_ops.specs use
-    EmitsUnaryInt, EmitsWords, bits_spec, mask_words, handled_unary, rev_tail, is_signed_spec, small_int, swap_words_of, unary_int_words
-from Rattle.arm64_ops.specs.Bridge use unary_int_correct
+    EmitsBinaryInt, EmitsUnaryInt, EmitsWords, binary_int_words, handled_binary, bits_spec, mask_words, handled_unary, rev_tail, is_signed_spec, small_int, swap_words_of, unary_int_words
+from Rattle.arm64_ops.specs.Bridge use binary_int_correct, unary_int_correct
 from Rattle.arm64_ops.specs.Meaning use int_ty_of
-from Rattle.arm64_ops.types use IntTy, UnaryOp
+from Rattle.arm64_ops.types use BinaryOp, IntTy, UnaryOp
 from RattleLanguage.Value use is_signed, width
 from std.Bool use false≢true
 from std.Path use ap, subst, sym, ◌∙◌
@@ -35,6 +37,12 @@ signed_agree IntTy.I16 = refl
 signed_agree IntTy.I32 = refl
 signed_agree IntTy.I64 = refl
 signed_agree IntTy.I128 = refl
+
+pub binary_done : (old new : CodeBuf) (op : BinaryOp) (ity : IntTy)
+    → handled_binary op ≡ true → small_int ity ≡ true
+    → EmitsWords old new (binary_int_words op ity)
+    → EmitsBinaryInt old new op ity
+binary_done old new op ity h small e = (binary_int_words op ity, e, binary_int_correct op h ity small)
 
 app_nil : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
 app_nil [] = refl
@@ -67,12 +75,12 @@ app_assoc [] ys zs = refl
 app_assoc (x ∷ xs) ys zs = ap (λ t. x ∷ t) (app_assoc xs ys zs)
 
 -- Two emitters in a row append their words one after the other.
-emits_seq : (a b c : CodeBuf) {x y : List ℕ} → EmitsWords a b x → EmitsWords b c y → EmitsWords a c (x ++ y)
+pub emits_seq : (a b c : CodeBuf) {x y : List ℕ} → EmitsWords a b x → EmitsWords b c y → EmitsWords a c (x ++ y)
 emits_seq a b c {x} {y} (w1, f1, l1, b1, p1, x1, s1) (w2, f2, l2, b2, p2, x2, s2) =
     (w2 ∙ ap (λ t. t ++ y) w1 ∙ app_assoc a.words x y, f2 ∙ f1, l2 ∙ l1, b2 ∙ b1, p2 ∙ p1, x2 ∙ x1, s2 ∙ s1)
 
 -- No words, and the buffer as it was.
-emits_none : (a b : CodeBuf) → b ≡ a → EmitsWords a b []
+pub emits_none : (a b : CodeBuf) → b ≡ a → EmitsWords a b []
 emits_none a b e =
     (ap (λ s. s.words) e ∙ sym (app_nil a.words), ap (λ s. s.frame) e, ap (λ s. s.after_label) e,
      ap (λ s. s.labels) e, ap (λ s. s.patches) e, ap (λ s. s.fixups) e, ap (λ s. s.short_branches) e)
