@@ -622,6 +622,11 @@ def build_emit_source(out_rt: Path) -> None:
         extract_block(text, r"(?m)^fn neg_off\b"),
         "    ensures { result ≡ specs.neg_off_spec d }",
     )
+    rt_text = (ARM64_SRC / "runtime.rt").read_text(encoding="utf-8")
+    rt_key_fn = attach_contract(
+        extract_block(rt_text, r"(?m)^pub fn rt_key\b"),
+        "    ensures { result ≡ record { kind = 6; id = id; extra = 0 } }",
+    )
     align_up_fn = attach_contract(
         extract_block(text, r"(?m)^fn align_up\b"),
         "    requires { v + align < 2 ^ 64 }\n    ensures { specs.AlignUpOk v align result }",
@@ -636,6 +641,7 @@ def build_emit_source(out_rt: Path) -> None:
         ("emit_read_variant", "        requires { base < 32 × (base ≡ 15 → ⊥) × buf_specs.PatchesInBounds self.old.b × buf_specs.LastNotStore self.old.b × Owns self.old.types.old ty }\n        ensures { specs.EmitsReadVariant self.old self.new ty base base_off result }"),
         ("resolve_callee", "        requires { buf_specs.LastNotStore self.old.b × specs.FnRefWordOk self.old.homes fref.now × OwnsAll self.old.types.old self.old.env × specs.AgreesCallees self.old.interner.old × specs.AgreesForeign self.old.interner.old }\n        ensures { specs.EmitsResolveCallee self.old self.new fref.now result }"),
         ("eval_function_pointer", "        requires { buf_specs.LastNotStore self.old.b × specs.FnRefWordOk self.old.homes fref.now × OwnsAll self.old.types.old self.old.env × specs.AgreesCallees self.old.interner.old }\n        ensures { specs.EmitsEvalFnPtr self.old self.new fref.now result }"),
+        ("emit_read_constant", "        requires { buf_specs.PatchesInBounds self.old.b × Owns self.old.types.old witness × specs.WordSizeOk (specs.home_of self.old.homes to).size }\n        ensures { specs.EmitsReadConstant self.old self.new to result }"),
         ("resolve_ty", "        ensures { ResOk (handle_for self.now.env ty) result × (OwnsAll self.now.types.old self.now.env → ResOwned self.now.types.old result) }"),
         ("operand_ty", "        ensures { ResOk (specs.operand_ty_spec self.now.homes self.now.env op) result × (specs.OperandOwned self.now.types.old self.now.homes self.now.env op → ResOwned self.now.types.old result) }"),
         ("load_word", "        requires { rd < 31 × (rd ≡ 15 → ⊥) × specs.WordOperandOk self.old.homes op × buf_specs.LastNotStore self.old.b }\n        ensures { specs.EmitsLoadWord self.old self.new op rd }\n        ensures kept { specs.KeepsInterner self.old self.new }"),
@@ -682,7 +688,7 @@ def build_emit_source(out_rt: Path) -> None:
         "use base::ItemId;",
         "use foreign::Crossing;",
         "use layout::{Concrete, Environment, Types, View};",
-        "use mir::{FunctionRef, GenericArg, Local, Operand, Place, Projection, Ty};",
+        "use mir::{Declaration, FunctionRef, GenericArg, ImplConstant, Local, Operand, Place, Projection, Ty};",
         "use std::collections::HashMap;",
         "ghost { use Rattle.arm64_buf.specs as buf_specs };",
         "ghost { from Rattle.layout.specs.Internal.Lookups use handle_for };",
@@ -693,6 +699,7 @@ def build_emit_source(out_rt: Path) -> None:
         interner,
         *([interner_impl] if interner_impl else []),
         fn_ctx,
+        rt_key_fn,
         neg_off_fn,
         align_up_fn,
         "impl<'a, 'b> FnCtx<'a, 'b> {\n" + "\n\n".join(method_blocks) + "\n}",

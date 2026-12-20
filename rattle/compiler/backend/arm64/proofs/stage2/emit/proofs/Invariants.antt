@@ -33,9 +33,9 @@ from std.Bool use cond, false, true, ◌||◌
 from std.List use List, ◌++◌
 from std.Logic use ◌⊎◌
 from Rattle.arm64_emit.crate.given use
-    impl-FnCtx-a-b-emit_read_variant-given, impl-FnCtx-a-b-eval_function_pointer-given,
-    impl-FnCtx-a-b-eval_place-given, impl-FnCtx-a-b-resolve_callee-given,
-    impl-FnCtx-a-b-write_operand_to-given
+    impl-FnCtx-a-b-emit_read_constant-given, impl-FnCtx-a-b-emit_read_variant-given,
+    impl-FnCtx-a-b-eval_function_pointer-given, impl-FnCtx-a-b-eval_place-given,
+    impl-FnCtx-a-b-resolve_callee-given, impl-FnCtx-a-b-write_operand_to-given
 from std.Path use ◌≡◌
 
 abbrev pub impl-FnCtx-a-b-write_operand_to {𝓁} : impl-FnCtx-a-b-write_operand_to-given {𝓁, _}
@@ -185,4 +185,12 @@ impl-FnCtx-a-b-eval_function_pointer = record {
         | none ↦ none
         | some rest ↦ some (it.fn_args-initial ++ rest)
       ];
+}
+
+abbrev pub impl-FnCtx-a-b-emit_read_constant {𝓁} : impl-FnCtx-a-b-emit_read_constant-given {𝓁, _}
+impl-FnCtx-a-b-emit_read_constant = record {
+  loop-c = λ it.
+    (it.ci ≤ it.args.idx)
+    × (get_elem? it.imp.constants it.args.idx
+       ≡ get_elem? it.c-iterator (it.args.idx - it.ci));
 }

@@ -873,3 +873,45 @@ EmitsEvalFnPtr old new fref res =
         | FRef.Indirect op ↦ EmitsIndirectFnPtr old new (FRef.Indirect op) res
         | FRef.IndirectC op ↦ EmitsIndirectFnPtr old new (FRef.IndirectC op) res
       ]
+
+-- ---- `emit_read_constant`
+
+abbrev pub EmitsReadConstant : FnCtx → FnCtx → (to : ℕ) → Result Unit (List ℕ) → Type 0
+EmitsReadConstant old new to res =
+    let h = home_of old.homes to in
+    (new.homes ≡ old.homes)
+    × (new.env ≡ old.env)
+    × (new.foreign_adapters ≡ old.foreign_adapters)
+    × Grows old.types.old new.types.old
+    × InternerGrows old.interner.old new.interner.old
+    × elim res [
+        | Err _ ↦ Unit
+        | Ok _ ↦
+            ((sid : ℕ) × (key : ItemKey) × StaticKey sid key
+             × cond (eqb h.size 0)
+                 (new.b ≡ old.b)
+                 ((mid_b : CodeBuf)
+                  × EmitsLoadItemAddr old.b mid_b 11 key 0
+                  × (nwords : ℕ)
+                  × BufAppended mid_b new.b nwords
+                  × (new.b.fixups ≡ mid_b.fixups)
+                  × ((resolved : List ℕ) → ResolvedWindow new.b (length mid_b.words) nwords resolved
+                      → Execs resolved (CopyFixedPre mid_b.frame 29 (neg_off_spec h.depth) 11 (pos 0) h.size)
+                          (CopyFixedPost 29 (neg_off_spec h.depth) 11 (pos 0) h.size))))
+            ⊎
+            ((n : ℕ)
+             × (added : List ℕ)
+             × (new.b.words ≡ old.b.words ++ added)
+             × (new.b.frame ≡ old.b.frame)
+             × (new.b.after_label ≡ old.b.after_label)
+             × (new.b.labels ≡ old.b.labels)
+             × (new.b.patches ≡ old.b.patches)
+             × (new.b.fixups ≡ old.b.fixups)
+             × (new.b.short_branches ≡ old.b.short_branches)
+             × Execs added (StoreWordPre old.b.frame old.homes to)
+                 (λ before after.
+                   (after.bytes ≡ cond (eqb h.size 0) before.bytes
+                     (write_le h.size (trunc (cond (eqb h.size 8) 64 32) n)
+                       (fp_slot before.registers h.depth) before.bytes))
+                   × Frame (λ i. eqb i 0 || eqb i 15) false false true before after))
+      ]

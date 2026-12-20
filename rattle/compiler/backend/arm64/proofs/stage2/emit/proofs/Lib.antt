@@ -92,7 +92,7 @@ from Rattle.arm64_emit.crate.needs use
 
 from Arm64Stage2.StepLemmas use exec_ldur
 from Rattle.arm64_emit.specs use
-    CalleeAt, KeepsInterner, EmitsEvalFnPtr, EmitsIndirectCallee, EmitsIndirectFnPtr, EmitsResolveCallee,
+    CalleeAt, EmitsReadConstant, KeepsInterner, StaticKey, EmitsEvalFnPtr, EmitsIndirectCallee, EmitsIndirectFnPtr, EmitsResolveCallee,
     EvalFnPtrIndirectPre, ForeignAt, ResolveIndirectPre, eval_indirect_code, eval_indirect_desc,
     resolve_gargs_known, resolve_gargs_strict
 from Rattle.layout.specs.Handles use value_of
@@ -100,6 +100,7 @@ from Rattle.layout.specs.Interpreting use IsMethod, Learns
 from Rattle.mir.specs.Types.Rvalues.RvalueFunctionRef use FunctionRef
 from Rattle.mir.types use rvalue-FunctionRef as FRef, rvalue-GenericArg as GenericArg
 from Rattle.arm64_emit.crate.needs use
+    impl-FnCtx-a-b-emit_read_constant-returns-goal,
     impl-FnCtx-a-b-eval_function_pointer-loop-ea-preserved-goal,
     impl-FnCtx-a-b-eval_function_pointer-loop-ga-preserved-goal,
     impl-FnCtx-a-b-eval_function_pointer-returns-goal,
@@ -4373,4 +4374,131 @@ mod _ where
                      (refl, ht, hit, ws, hw, hfr, hal, hlb, hpa, hfx, hsb,
                       subst (λ op. Execs ws (LoadWordPre s0.b.frame s0.homes op) (λ before after. (after.registers.x 0 ≡ eval_word_op s0.homes before op) × Frame (λ i. eqb i 0 || eqb i 15) false false false before after)) hop run)
              ])
+      ]
+
+interner_grows_trans : {a b c : Interner} → InternerGrows a b → InternerGrows b c → InternerGrows a c
+interner_grows_trans g1 g2 = record {
+  callees = λ i x h. g2.callees i x (g1.callees i x h);
+  tables = λ i x h. g2.tables i x (g1.tables i x h);
+  foreign = λ i x h. g2.foreign i x (g1.foreign i x h);
+}
+
+abbrev erc_body : FnCtx → FnCtx → (to : ℕ) → Result Unit (List ℕ) → Type 0
+erc_body old new to res =
+    let h = home_of old.homes to in
+    elim res [
+        | Err _ ↦ Unit
+        | Ok _ ↦
+            ((sid : ℕ) × (key : Rattle.arm64_buf.types.ItemKey) × StaticKey sid key
+             × cond (eqb h.size 0)
+                 (new.b ≡ old.b)
+                 ((mid_b : CodeBuf)
+                  × EmitsLoadItemAddr old.b mid_b 11 key 0
+                  × (nwords : ℕ)
+                  × BufAppended mid_b new.b nwords
+                  × (new.b.fixups ≡ mid_b.fixups)
+                  × ((resolved : List ℕ) → ResolvedWindow new.b (length mid_b.words) nwords resolved
+                      → Execs resolved (CopyFixedPre mid_b.frame 29 (neg_off_spec h.depth) 11 (pos 0) h.size)
+                          (CopyFixedPost 29 (neg_off_spec h.depth) 11 (pos 0) h.size))))
+            ⊎
+            ((n : ℕ)
+             × (added : List ℕ)
+             × (new.b.words ≡ old.b.words ++ added)
+             × (new.b.frame ≡ old.b.frame)
+             × (new.b.after_label ≡ old.b.after_label)
+             × (new.b.labels ≡ old.b.labels)
+             × (new.b.patches ≡ old.b.patches)
+             × (new.b.fixups ≡ old.b.fixups)
+             × (new.b.short_branches ≡ old.b.short_branches)
+             × Execs added (StoreWordPre old.b.frame old.homes to)
+                 (λ before after.
+                   (after.bytes ≡ cond (eqb h.size 0) before.bytes
+                     (write_le h.size (trunc (cond (eqb h.size 8) 64 32) n)
+                       (fp_slot before.registers h.depth) before.bytes))
+                   × Frame (λ i. eqb i 0 || eqb i 15) false false true before after))
+      ]
+
+mod _ where
+  pub impl-FnCtx-a-b-emit_read_constant-returns {𝓁} : impl-FnCtx-a-b-emit_read_constant-returns-goal {𝓁}
+  impl-FnCtx-a-b-emit_read_constant-returns known =
+      let s0 = known.args.self.old in
+      let s1 = known.args.self.new in
+      let h = home_of s0.homes known.args.to in
+      elim known.match-ic.branch [
+        | inl ws ↦
+            let sid = ws.in-InStatic.field-0 in
+            let hself = ws.end-self in
+            let hgr_i_and_key : InternerGrows s0.interner.old ws.if-eq.self-interner × StaticKey sid ws.if-eq.key =
+              elim ws.if-eq.branch [
+                | inl wt ↦
+                    let heq : sid ≡ 2001 = grind only (wt.if-eq.is, ws.eq.ensures.value, ws.input_bounds.ensures.value) in
+                    let hkey : ws.if-eq.key ≡ record { kind = 6; id = 12; extra = 0 } = wt.key-is ∙ wt.rt_key-key.ensures.value in
+                    (subst (InternerGrows s0.interner.old) (sym wt.self-interner-is) (interner_grows_refl s0.interner.old),
+                     (λ _. hkey, λ hne. absurd (hne heq)))
+                | inr wf ↦
+                    let (hgr, hsk) = wf.note_static-key.ensures.value in
+                    (subst (InternerGrows s0.interner.old) (sym wf.self-interner-is) hgr,
+                     subst (StaticKey sid) (sym wf.key-is) hsk)
+              ] in
+            let (hgr_i, hsk) = hgr_i_and_key in
+            let hbody : erc_body s0 s1 known.args.to (Ok tt) =
+              inl (sid, ws.if-eq.key, hsk,
+                elim ws.if-size-gt0.branch [
+                  | inl wgt ↦
+                      let hne0 : eqb h.size 0 ≡ false = grind only (wgt.if-size-gt0.is, ws.home-h.ensures.value) in
+                      let hb_eq : s1.b ≡ wgt.borrow-copy_fixed.new = ap (λ s. s.b) hself ∙ wgt.self-b-is in
+                      let mid_b = wgt.borrow-load_item_addr.new in
+                      let (nwords, hba, hrun) = wgt.copy_fixed.ensures.value in
+                      let non_zero_t = (mb : CodeBuf) × EmitsLoadItemAddr s0.b mb 11 ws.if-eq.key 0 × (nw : ℕ) × BufAppended mb s1.b nw × (s1.b.fixups ≡ mb.fixups) × ((resolved : List ℕ) → ResolvedWindow s1.b (length mb.words) nw resolved → Execs resolved (CopyFixedPre mb.frame 29 (neg_off_spec h.depth) 11 (pos 0) h.size) (CopyFixedPost 29 (neg_off_spec h.depth) 11 (pos 0) h.size)) in
+                      subst (λ c. cond c (s1.b ≡ s0.b) non_zero_t) (sym hne0)
+                        (mid_b, wgt.load_item_addr.ensures.value, nwords,
+                         subst (λ b. BufAppended mid_b b nwords) (sym hb_eq) hba,
+                         ap (λ b. b.fixups) hb_eq ∙ hba.8,
+                         λ resolved hwin.
+                           subst (λ p. Execs resolved (CopyFixedPre mid_b.frame 29 p 11 (pos 0) h.size) (CopyFixedPost 29 p 11 (pos 0) h.size))
+                             (wgt.neg_off.ensures.value ∙ ap neg_off_spec (ap (λ x. x.depth) ws.home-h.ensures.value))
+                             (subst (λ sz. Execs resolved (CopyFixedPre mid_b.frame 29 wgt.neg_off.result 11 (pos 0) sz) (CopyFixedPost 29 wgt.neg_off.result 11 (pos 0) sz))
+                               (ap (λ x. x.size) ws.home-h.ensures.value)
+                               (hrun resolved (subst (λ b. ResolvedWindow b (length mid_b.words) nwords resolved) hb_eq hwin))))
+                  | inr wle ↦
+                      let he0 : eqb h.size 0 ≡ true = grind only (wle.if-size-gt0.is, ws.home-h.ensures.value) in
+                      let non_zero_t = (mb : CodeBuf) × EmitsLoadItemAddr s0.b mb 11 ws.if-eq.key 0 × (nw : ℕ) × BufAppended mb s1.b nw × (s1.b.fixups ≡ mb.fixups) × ((resolved : List ℕ) → ResolvedWindow s1.b (length mb.words) nw resolved → Execs resolved (CopyFixedPre mb.frame 29 (neg_off_spec h.depth) 11 (pos 0) h.size) (CopyFixedPost 29 (neg_off_spec h.depth) 11 (pos 0) h.size)) in
+                      subst (λ c. cond c (s1.b ≡ s0.b) non_zero_t) (sym he0) (ap (λ s. s.b) hself ∙ wle.self-b-is)
+                ]) in
+            (ap (λ s. s.homes) hself, ap (λ s. s.env) hself, ap (λ s. s.foreign_adapters) hself,
+             subst (Grows s0.types.old) (sym (ap (λ s. s.types.old) hself)) (grows_refl s0.types.old),
+             subst (InternerGrows s0.interner.old) (sym (ap (λ s. s.interner.old) hself)) hgr_i,
+             subst (erc_body s0 s1 known.args.to) (sym ws.value-is) hbody)
+        | inr (inl wc) ↦
+            let n = wc.in-Const.field-0 in
+            let hgr_t : Grows s0.types.old wc.borrow-instantiate.new = learns_grows wc.instantiate.ensures.value in
+            let (ws1, hw1, hfr1, hal1, hlb1, hpa1, hfx1, hsb1, _, run1) = wc.load_imm.ensures.value in
+            let (hh, ht, he, ws2, hw2, hfr2, hal2, hlb2, hpa2, hfx2, hsb2, run2) = wc.store_word.ensures.value in
+            let (hit, hfa) = wc.store_word.ensures.kept in
+            let run_all = exec_conseq (ws1 ++ ws2)
+              (λ _ _ p. p)
+              (λ before after (mid, (hv1, fr1), (hbytes, fr2)).
+                let hfr_x0 : read_xzr mid.registers 0 ≡ n = ap (trunc 64) hv1 ∙ mod-eq_of_lt wc.ranges-n.n in
+                let hby : after.bytes ≡ cond (eqb h.size 0) before.bytes (write_le h.size (trunc (cond (eqb h.size 8) 64 32) n) (fp_slot before.registers h.depth) before.bytes) =
+                  hbytes
+                  ∙ ap (λ m. cond (eqb h.size 0) m (write_le h.size (trunc (cond (eqb h.size 8) 64 32) (read_xzr mid.registers 0)) (fp_slot mid.registers h.depth) m)) (fr1.other_mem refl)
+                  ∙ ap (λ x. cond (eqb h.size 0) before.bytes (write_le h.size (trunc (cond (eqb h.size 8) 64 32) x) (fp_slot mid.registers h.depth) before.bytes)) (hfr_x0)
+                  ∙ ap (λ x. cond (eqb h.size 0) before.bytes (write_le h.size (trunc (cond (eqb h.size 8) 64 32) n) (trunc 64 (trunc 64 x + (2 ^ 64 - h.depth))) before.bytes)) (fr1.other_x 29 refl) in
+                (hby, frame_trans (frame_weaken (λ i hi. grind_qf only hi) (λ hi. hi) (λ hi. hi) (λ hi. absurd (std.Bool.true≢false hi)) fr1) (frame_weaken (λ i hi. grind_qf only hi) (λ hi. hi) (λ hi. hi) (λ hi. hi) fr2)))
+              (exec_seq ws1 ws2 (exec_conseq ws1 (λ _ _ _. tt) (λ _ _ q. q) run1)
+                (λ rights before mid (hfr_p, hwr_p) (_, fr1).
+                  (subst (λ f. HasFrame f mid.registers) (sym hfr1) (fr_keeps_has_frame refl fr1 hfr_p),
+                   λ hpos. subst (λ x. all_write rights (trunc 64 (trunc 64 x + (2 ^ 64 - h.depth))) h.size ≡ true) (sym (fr1.other_x 29 refl)) (hwr_p hpos)))
+                run2) in
+            let hw_all = hw2 ∙ ap (λ xs. xs ++ ws2) hw1 ∙ app_assoc s0.b.words ws1 ws2 in
+            (hh, he, hfa,
+             subst (Grows s0.types.old) (sym (ap (λ x. x.old) ht)) hgr_t,
+             subst (InternerGrows s0.interner.old) (sym (ap (λ x. x.old) hit)) (interner_grows_refl s0.interner.old),
+             subst (erc_body s0 s1 known.args.to) (sym wc.value-is)
+               (inr (n, ws1 ++ ws2, hw_all, hfr2 ∙ hfr1, hal2 ∙ hal1, hlb2 ∙ hlb1, hpa2 ∙ hpa1, hfx2 ∙ hfx1, hsb2 ∙ hsb1, run_all)))
+        | inr (inr wf) ↦
+            let hgr1 : Grows s0.types.old wf.borrow-instantiate-in-Forwarded.new = learns_grows wf.instantiate-in-Forwarded.ensures.value in
+            let (hh, he, hfa, hgr2, hgr_i, hrec) = wf.emit_read_constant.ensures.value in
+            (hh, he, hfa, grows_trans hgr1 hgr2, hgr_i,
+             subst (erc_body s0 s1 known.args.to) (sym wf.value-is) hrec)
       ]
