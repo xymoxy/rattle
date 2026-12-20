@@ -11,6 +11,7 @@ processor model via `rattle theorem` and `rattle typing`.
 """
 
 import argparse
+import hashlib
 import re
 import shutil
 import subprocess
@@ -34,6 +35,15 @@ def logic_libraries() -> list[tuple[str, Path]]:
         ("RattleBehavior", RATTLE_DIR / "compiler/backend/refinement/behavior/src"),
         ("RattleInstances", RATTLE_DIR / "compiler/backend/refinement/instances/src"),
         ("RattleFunction", RATTLE_DIR / "compiler/backend/refinement/function/src"),
+        # The rest of the compiler's `front_logic` (compiler/BUILD.bazel), which the crates `mir`, `layout` and `foreign` need.
+        ("RattleThreads", RATTLE_DIR / "compiler/backend/refinement/threads/src"),
+        ("RattleUsable", RATTLE_DIR / "compiler/backend/abi/layout/usable/src"),
+        ("RattleTables", RATTLE_DIR / "compiler/backend/abi/tables/model/src"),
+        ("RattleTableRuntime", RATTLE_DIR / "compiler/backend/abi/tables/runtime/src"),
+        ("RattleTableAssembly", RATTLE_DIR / "compiler/backend/abi/tables/assembly/src"),
+        ("RattleTableCache", RATTLE_DIR / "compiler/backend/abi/tables/cache/src"),
+        ("RattleLists", RATTLE_DIR / "compiler/base/lists/src"),
+        ("RattleLemmas", RATTLE_DIR / "compiler/lemmas/src"),
         ("RattleArm64", RATTLE_DIR / "compiler/backend/refinement/arm64/src"),
         ("Arm64Stage2", HERE / "shared/src"),
     ]
@@ -169,6 +179,158 @@ def ensure_stdlib(
         extra_contract_args=["--max-type-depth", "6"],
     )
     return "core,global,alloc", [c_i, g_i, a_i], [c_c, g_c, a_c]
+
+
+# The crates that emit.rt names, as in compiler/backend/arm64/BUILD.bazel (arm64_macos).
+REAL_CRATES = [
+    "//compiler/base",
+    "//compiler/mir",
+    "//compiler/backend/abi/layout",
+    "//compiler/backend/abi/ffi/foreign",
+]
+
+
+class CrateInfo:
+    """What a crate's BUILD.bazel says that its proof steps need."""
+
+    def __init__(self, label: str) -> None:
+        self.dir = label.removeprefix("//").split(":")[0]
+        text = (RATTLE_DIR / self.dir / "BUILD.bazel").read_text(encoding="utf-8")
+        self.name = label.split(":")[1] if ":" in label else self.dir.rsplit("/", 1)[1]
+        m = re.search(r'rattle_library\(\s*name = "' + re.escape(self.name) + r'",(.*?)\n\)', text, re.S)
+        if not m:
+            raise SystemExit(f"no rattle_library `{self.name}` in {self.dir}/BUILD.bazel")
+        body = m.group(1)
+        deps = re.search(r"deps = \[(.*?)\]", body, re.S)
+        self.deps = [d for d in re.findall(r'"(//[^"]+)"', deps.group(1))] if deps else []
+        self.const_eval = "const_eval = True" in body
+        depth = re.search(r"needs_type_depth = (\d+)", body)
+        self.depth = int(depth.group(1)) if depth else None
+        self.is_library = self.dir.startswith("library/")
+
+    def dep_names(self) -> list[str]:
+        names = [] if self.name == "core" else ["core"]
+        return names + [CrateInfo.of(d).name for d in self.deps]
+
+    _all: dict[str, "CrateInfo"] = {}
+
+    @staticmethod
+    def of(label: str) -> "CrateInfo":
+        key = label if ":" in label else label + ":" + label.rsplit("/", 1)[1]
+        if key not in CrateInfo._all:
+            CrateInfo._all[key] = CrateInfo(label)
+        return CrateInfo._all[key]
+
+
+def crate_closure(labels: list[str]) -> list[CrateInfo]:
+    """The crates and all below them, each after the crates that it uses."""
+    order: list[CrateInfo] = []
+    seen: set[str] = set()
+
+    def visit(lbl: str) -> None:
+        c = CrateInfo.of(lbl)
+        if c.name in seen:
+            return
+        seen.add(c.name)
+        for d in c.deps:
+            visit(d)
+        order.append(c)
+
+    visit("//library/core")
+    for label in labels:
+        visit(label)
+    return order
+
+
+def ensure_codegen_interface(
+    c: CrateInfo, rattle: Path, cache_dir: Path, built: dict, lib_crates: str
+) -> Path:
+    """The layouts of a crate that was built by `ensure_stdlib_crate`, which writes only its interface."""
+    out = cache_dir / f"{c.name}.rtc"
+    iface = built[c.name]["interface"]
+    marker = cache_dir / f".{c.name}_rtc_ok"
+    want = f"{rattle.stat().st_size}:{rattle.stat().st_mtime_ns}:{iface.stat().st_mtime_ns}\n"
+    if not (out.exists() and marker.exists() and marker.read_text() == want):
+        cmd = [str(rattle), "codegen-interface", "--crate-name", c.name, "--output", str(out), "--library-crates", lib_crates]
+        for d in c.dep_names():
+            cmd += ["--interface", str(built[d]["interface"]), "--codegen-interface", str(built[d]["codegen"])]
+        cmd.append(f"{c.dir}/src/lib.rt")
+        subprocess.run(cmd, cwd=RATTLE_DIR, check=True)
+        marker.write_text(want, encoding="utf-8")
+    return out
+
+
+def ensure_real_crates(
+    labels: list[str],
+    rattle: Path,
+    cache_dir: Path,
+    logic_args: list[str],
+    hashes_file: Path,
+) -> dict[str, dict]:
+    """Interface, layouts and contracts of the real crates `labels` and all below them, with no Bazel.
+
+    It does what `rattle_library` in bazel/rules.bzl does for each crate: the interface step (with `--codegen-output`),
+    then the contracts step. The contracts of a crate are taken as given here, as those of core and alloc are:
+    upstream proves them with Bazel, and these crates have `proves_on_build = False` there.
+    """
+    built: dict[str, dict] = {}
+    libs_below: list[str] = []
+    lib_names = ["core", "global", "alloc"]
+    for c in crate_closure(labels):
+        deps = c.dep_names()
+        done_libs = list(libs_below)
+        if c.is_library:
+            libs_below.append(c.name)
+        if c.name in lib_names:
+            # core, global and alloc: the functions above, which have no layouts yet.
+            cumulative = ",".join(lib_names[: lib_names.index(c.name) + 1])
+            i, k = ensure_stdlib_crate(
+                c.name, cumulative,
+                [built[d]["interface"] for d in deps], [built[d]["contracts"] for d in deps],
+                rattle, cache_dir, logic_args, hashes_file,
+                extra_contract_args=["--max-type-depth", "6"] if c.name == "alloc" else [],
+            )
+            built[c.name] = {"interface": i, "contracts": k}
+            built[c.name]["codegen"] = ensure_codegen_interface(c, rattle, cache_dir, built, cumulative)
+            continue
+
+        iface = cache_dir / f"{c.name}.interface"
+        codegen = cache_dir / f"{c.name}.rtc"
+        contracts = cache_dir / f"{c.name}.contracts"
+        marker = cache_dir / f".{c.name}_ok"
+        crate_src = RATTLE_DIR / c.dir
+        digest = hashlib.sha256()
+        for f in sorted(crate_src.rglob("*")):
+            if f.is_file() and f.suffix in (".rt", ".antt", ".rs"):
+                digest.update(str(f).encode() + f.read_bytes())
+        dep_state = "".join(str(built[d]["contracts"].stat().st_mtime_ns) for d in deps)
+        want = f"{rattle.stat().st_size}:{rattle.stat().st_mtime_ns}:{hashes_file.stat().st_mtime_ns}:{dep_state}:{digest.hexdigest()}\n"
+        libs = ",".join(libs_below)
+        if not (iface.exists() and codegen.exists() and contracts.exists() and marker.exists() and marker.read_text() == want):
+            t0 = time.monotonic()
+            cmd = [str(rattle), "interface", "--crate-name", c.name, "--output", str(iface), "--codegen-output", str(codegen)]
+            if c.is_library:
+                cmd += ["--library-crates", libs]
+            for d in deps:
+                cmd += ["--interface", str(built[d]["interface"]), "--codegen-interface", str(built[d]["codegen"])]
+            cmd.append(f"{c.dir}/src/lib.rt")
+            subprocess.run(cmd, cwd=RATTLE_DIR, check=True)
+            t1 = time.monotonic()
+            cmd = [str(rattle), "contracts", "--crate-name", c.name, "--output", str(contracts), "--library-crates", libs]
+            if c.depth is not None:
+                cmd += ["--max-type-depth", str(c.depth)]
+            for d in deps:
+                cmd += ["--interface", str(built[d]["interface"])]
+                if c.const_eval:
+                    cmd += ["--codegen-interface", str(built[d]["codegen"])]
+            for d in sorted(set(done_libs) | set(deps)):
+                cmd += ["--contracts", str(built[d]["contracts"])]
+            cmd += [*logic_args, *crate_spec_args(crate_src), f"{c.dir}/src/lib.rt"]
+            subprocess.run(cmd, cwd=RATTLE_DIR, check=True)
+            marker.write_text(want, encoding="utf-8")
+            print(f"[stage2] built {c.name} interface in {t1 - t0:.1f}s, contracts in {time.monotonic() - t1:.1f}s", flush=True)
+        built[c.name] = {"interface": iface, "codegen": codegen, "contracts": contracts}
+    return built
 
 
 def extract_block(text: str, pattern: str) -> str:
@@ -1277,7 +1439,7 @@ def main() -> None:
     ap.add_argument("--cache", type=Path, default=Path("/tmp/arm64-stage2-cache"))
     ap.add_argument("-j", "--threads", type=int, default=8)
     ap.add_argument("--only", default=None, help="Prove only functions with this prefix")
-    ap.add_argument("target", nargs="?", default="all", choices=["access", "encoders", "buf", "emit_frame", "emit_helpers", "all"])
+    ap.add_argument("target", nargs="?", default="all", choices=["access", "encoders", "buf", "emit_frame", "emit_helpers", "real_crates", "all"])
     args = ap.parse_args()
 
     extra = ["--only", args.only] if args.only else []
@@ -1285,6 +1447,14 @@ def main() -> None:
     gen.mkdir(parents=True, exist_ok=True)
     rattle = args.rattle.resolve()
     cache = args.cache.resolve()
+
+    if args.target == "real_crates":
+        hashes_file, checked_dir, libs = ensure_logic(rattle, cache, args.threads)
+        logic_args = ["--checked-logic", str(checked_dir), "--logic-hashes", str(hashes_file), "--threads", str(args.threads), "--untracked"]
+        for n, p in libs:
+            logic_args += ["--logic", f"{n}={p}"]
+        ensure_real_crates(REAL_CRATES, rattle, cache, logic_args, hashes_file)
+        return
 
     if args.target in ("access", "all"):
         out_rt = gen / "access.rt"
