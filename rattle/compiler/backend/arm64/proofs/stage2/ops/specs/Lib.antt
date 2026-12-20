@@ -20,7 +20,7 @@ from Rattle.arm64_encoders.specs.Words use w_add_reg, w_adds_reg, w_addv_8b, w_a
 from Rattle.arm64_buf.specs use imm_words
 from Rattle.arm64_encoders.types use Cond
 -- END GENERATED imports
-from Rattle.arm64_encoders.specs.Words use w_fabs, w_fadd, w_fcmp, w_fdiv, w_fmax, w_fmin, w_fmov_from_gpr, w_fmov_to_gpr, w_fmul, w_fneg, w_frinta, w_frintm, w_frintn, w_frintp, w_frintz, w_fsqrt, w_fsub
+from Rattle.arm64_encoders.specs.Words use w_asr_imm, w_fabs, w_fadd, w_fcmp, w_fdiv, w_fmax, w_fmin, w_fmov_from_gpr, w_fmov_to_gpr, w_fmul, w_fneg, w_frinta, w_frintm, w_frintn, w_frintp, w_frintz, w_fsqrt, w_fsub, w_lsl_imm, w_smulh
 from Rattle.arm64_encoders.types use Width
 from Rattle.arm64_ops.specs.Meaning use binary_op_of, format_of, int_ty_of, unary_op_of
 pub from Rattle.arm64_ops.specs.Window use EmitsWindow, EmitsWords
@@ -137,26 +137,82 @@ small_int IntTy.U128 = false
 small_int IntTy.I128 = false
 small_int _ = true
 
+abbrev pub is_sat_mode : Mode → Bool
+is_sat_mode Mode.Saturating = true
+is_sat_mode _ = false
+
+abbrev pub is_not_any_nan : Mode → Bool
+is_not_any_nan Mode.AnyNan = false
+is_not_any_nan _ = true
+
+-- Words for branch-bearing scalar arms (verified against Stage 1 and `patch_word`).
+abbrev pub lz_lt64_words : IntTy → List ℕ
+lz_lt64_words ity = [ w_lsl_imm 0 0 (64 - bits_spec ity), w_clz 0 0, w_cmp_imm 0 (bits_spec ity), 0x54000049, w_movz 0 (bits_spec ity) 0 ]
+
+abbrev pub abs_simple_words : IntTy → List ℕ
+abs_simple_words ity = w_cmp_imm 0 0 ∷ (0x5400004a ∷ (w_neg_reg 0 0 ∷ mask_words 0 0 ity))
+
+abbrev pub abs_sat_ne_word : IntTy → ℕ
+abs_sat_ne_word IntTy.I8 = 0x54000061
+abs_sat_ne_word IntTy.I16 = 0x54000061
+abs_sat_ne_word IntTy.I32 = 0x54000081
+abs_sat_ne_word IntTy.I64 = 0x540000c1
+abs_sat_ne_word _ = 0
+
+abbrev pub abs_sat_ge_word : IntTy → ℕ
+abs_sat_ge_word IntTy.I8 = 0x5400014a
+abs_sat_ge_word IntTy.I16 = 0x5400014a
+abs_sat_ge_word IntTy.I32 = 0x5400014a
+abs_sat_ge_word IntTy.I64 = 0x5400014a
+abs_sat_ge_word _ = 0
+
+abbrev pub abs_sat_words : IntTy → List ℕ
+abs_sat_words ity =
+    let min_ws = imm_words 9 (signed_min_spec ity) in
+    let max_ws = imm_words 0 (signed_max_spec ity) in
+    [ w_cmp_imm 0 0 ] ++ (abs_sat_ge_word ity ∷ (min_ws ++ ([ w_cmp_reg 0 9 ] ++ (abs_sat_ne_word ity ∷ (max_ws ++ (0x14000002 ∷ ([ w_neg_reg 0 0 ] ++ mask_words 0 0 ity)))))))
+
+abbrev pub sat_add_i64_words : List ℕ
+sat_add_i64_words =
+    [ w_adds_reg 2 0 1 ] ++ (0x54000107 ∷ (([ w_cmp_imm 1 0 ] ++ (imm_words 9 (signed_max_spec IntTy.I64) ++ (imm_words 10 (signed_min_spec IntTy.I64) ++ [ w_csel 2 9 10 Cond.Ge ]))) ++ [ w_mov_reg 0 2 ]))
+
+abbrev pub sat_sub_i64_words : List ℕ
+sat_sub_i64_words =
+    [ w_subs_reg 2 0 1 ] ++ (0x54000107 ∷ (([ w_cmp_imm 1 0 ] ++ (imm_words 9 (signed_min_spec IntTy.I64) ++ (imm_words 10 (signed_max_spec IntTy.I64) ++ [ w_csel 2 9 10 Cond.Ge ]))) ++ [ w_mov_reg 0 2 ]))
+
+abbrev pub sat_mul_i64_words : List ℕ
+sat_mul_i64_words =
+    [ w_mul 2 0 1, w_smulh 3 0 1, w_asr_imm 9 2 63 ] ++ ([ w_cmp_reg 3 9 ] ++ (0x54000120 ∷ (([ w_eor_reg 10 0 1, w_cmp_imm 10 0 ] ++ (imm_words 9 (signed_max_spec IntTy.I64) ++ (imm_words 10 (signed_min_spec IntTy.I64) ++ [ w_csel 2 9 10 Cond.Ge ]))) ++ [ w_mov_reg 0 2 ])))
+
+abbrev pub rol_small_words : IntTy → List ℕ
+rol_small_words ity =
+    [] ++ (0xb4000081 ∷ ([ w_lslv 3 0 1, w_lsrv 4 0 2, w_orr_reg 0 3 4 ] ++ mask_words 0 0 ity))
+
+abbrev pub ror_small_words : IntTy → List ℕ
+ror_small_words ity =
+    [] ++ (0xb40000c1 ∷ ([ w_movz 9 (bits_spec ity) 0, w_sub_reg 2 9 1, w_lsrv 3 0 1, w_lslv 4 0 2, w_orr_reg 0 3 4 ] ++ mask_words 0 0 ity))
+
 -- BEGIN GENERATED unary
 
 abbrev pub handled_unary : UnaryOp → IntTy → Bool
 handled_unary UnaryOp.Neg ity = small_int ity
 handled_unary UnaryOp.Not ity = small_int ity
-handled_unary UnaryOp.LeadingZeros ity = small_int ity && eqb (bits_spec ity) 64
+handled_unary UnaryOp.LeadingZeros ity = small_int ity
 handled_unary UnaryOp.TrailingZeros ity = small_int ity
 handled_unary UnaryOp.CountOnes ity = small_int ity
 handled_unary UnaryOp.SwapBytes ity = small_int ity
 handled_unary UnaryOp.ReverseBits ity = small_int ity
 handled_unary UnaryOp.IsNan ity = false
 handled_unary UnaryOp.Canonical ity = false
-handled_unary (UnaryOp.Abs _) _ = false
+handled_unary (UnaryOp.Abs m) ity = is_not_any_nan m && small_int ity && is_signed_spec ity
 handled_unary (UnaryOp.Sqrt _) _ = false
 handled_unary (UnaryOp.ToWhole _ _) _ = false
 
 abbrev pub unary_int_words : UnaryOp → IntTy → List ℕ
 unary_int_words UnaryOp.Neg ity = ([ w_neg_reg 0 0 ] ++ mask_words 0 0 ity)
 unary_int_words UnaryOp.Not ity = ([ w_mvn_reg 0 0 ] ++ mask_words 0 0 ity)
-unary_int_words UnaryOp.LeadingZeros ity = (mask_words 0 0 ity ++ cond (ltb (bits_spec ity) 64) ([]) ([ w_clz 0 0 ]))
+unary_int_words (UnaryOp.Abs m) ity = (extend_words 0 0 ity ++ cond (is_sat_mode m) (abs_sat_words ity) (abs_simple_words ity))
+unary_int_words UnaryOp.LeadingZeros ity = (mask_words 0 0 ity ++ cond (ltb (bits_spec ity) 64) (lz_lt64_words ity) ([ w_clz 0 0 ]))
 unary_int_words UnaryOp.TrailingZeros ity = (((mask_words 0 0 ity ++ cond (ltb (bits_spec ity) 64) ((imm_words 9 (2 ^ (bits_spec ity)) ++ [ w_orr_reg 0 0 9 ])) ([])) ++ [ w_rbit 0 0 ]) ++ [ w_clz 0 0 ])
 unary_int_words UnaryOp.CountOnes ity = ((((mask_words 0 0 ity ++ [ w_fmov_from_gpr true 0 0 ]) ++ [ w_cnt_8b 0 0 ]) ++ [ w_addv_8b 0 0 ]) ++ [ w_umov_b0 0 0 ])
 unary_int_words UnaryOp.SwapBytes ity = cond (eqb (bits_spec ity) 8) ([ w_uxt Width.B8 0 0 ]) (cond (eqb (bits_spec ity) 16) (([ w_rev16 0 0 ] ++ [ w_uxt Width.B16 0 0 ])) (cond (eqb (bits_spec ity) 32) (([ w_rev32 0 0 ] ++ [ w_uxt Width.B32 0 0 ])) ([ w_rev64 0 0 ])))
@@ -185,15 +241,15 @@ EmitsUnaryInt old new op ity =
 abbrev pub handled_binary : BinaryOp → IntTy → Bool
 handled_binary (BinaryOp.Add Mode.Strict) ity = small_int ity
 handled_binary (BinaryOp.Add Mode.Wrapping) ity = small_int ity
-handled_binary (BinaryOp.Add Mode.Saturating) ity = small_int ity && not (is_signed_spec ity && eqb (bits_spec ity) 64)
+handled_binary (BinaryOp.Add Mode.Saturating) ity = small_int ity
 handled_binary (BinaryOp.Add Mode.AnyNan) ity = false
 handled_binary (BinaryOp.Sub Mode.Strict) ity = small_int ity
 handled_binary (BinaryOp.Sub Mode.Wrapping) ity = small_int ity
-handled_binary (BinaryOp.Sub Mode.Saturating) ity = small_int ity && not (is_signed_spec ity && eqb (bits_spec ity) 64)
+handled_binary (BinaryOp.Sub Mode.Saturating) ity = small_int ity
 handled_binary (BinaryOp.Sub Mode.AnyNan) ity = false
 handled_binary (BinaryOp.Mul Mode.Strict) ity = small_int ity
 handled_binary (BinaryOp.Mul Mode.Wrapping) ity = small_int ity
-handled_binary (BinaryOp.Mul Mode.Saturating) ity = small_int ity && not (is_signed_spec ity && eqb (bits_spec ity) 64)
+handled_binary (BinaryOp.Mul Mode.Saturating) ity = small_int ity
 handled_binary (BinaryOp.Mul Mode.AnyNan) ity = false
 handled_binary (BinaryOp.Div _) _ = false
 handled_binary (BinaryOp.Rem _) _ = false
@@ -220,8 +276,8 @@ handled_binary BinaryOp.BitAnd ity = small_int ity
 handled_binary BinaryOp.BitOr ity = small_int ity
 handled_binary BinaryOp.BitXor ity = small_int ity
 handled_binary BinaryOp.BitNand ity = small_int ity
-handled_binary BinaryOp.RotateLeft ity = small_int ity && (eqb (bits_spec ity) 32 || eqb (bits_spec ity) 64)
-handled_binary BinaryOp.RotateRight ity = small_int ity && (eqb (bits_spec ity) 32 || eqb (bits_spec ity) 64)
+handled_binary BinaryOp.RotateLeft ity = small_int ity
+handled_binary BinaryOp.RotateRight ity = small_int ity
 handled_binary BinaryOp.BitDeposit ity = false
 handled_binary BinaryOp.BitExtract ity = false
 handled_binary BinaryOp.CarrylessMul ity = false
@@ -234,13 +290,13 @@ handled_binary BinaryOp.Ge ity = small_int ity
 handled_binary BinaryOp.ThreeWay ity = small_int ity
 
 abbrev pub binary_int_words : BinaryOp → IntTy → List ℕ
-binary_int_words (BinaryOp.Add Mode.Saturating) ity = cond (is_signed_spec ity) (((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ cond (ltb (bits_spec ity) 64) (((((((([ w_add_reg 0 0 1 ] ++ imm_words 9 (signed_max_spec ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Gt ]) ++ imm_words 9 (signed_min_spec ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Lt ]) ++ mask_words 0 0 ity)) ([]))) (((((mask_words 0 0 ity ++ mask_words 1 1 ity) ++ [ w_adds_reg 2 0 1 ]) ++ imm_words 9 (unsigned_max_spec ity)) ++ cond (eqb (bits_spec ity) 64) ([ w_csel 0 9 2 Cond.Hs ]) (([ w_cmp_reg 2 9 ] ++ [ w_csel 0 9 2 Cond.Hi ]))))
+binary_int_words (BinaryOp.Add Mode.Saturating) ity = cond (is_signed_spec ity) (((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ cond (ltb (bits_spec ity) 64) (((((((([ w_add_reg 0 0 1 ] ++ imm_words 9 (signed_max_spec ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Gt ]) ++ imm_words 9 (signed_min_spec ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Lt ]) ++ mask_words 0 0 ity)) (sat_add_i64_words))) (((((mask_words 0 0 ity ++ mask_words 1 1 ity) ++ [ w_adds_reg 2 0 1 ]) ++ imm_words 9 (unsigned_max_spec ity)) ++ cond (eqb (bits_spec ity) 64) ([ w_csel 0 9 2 Cond.Hs ]) (([ w_cmp_reg 2 9 ] ++ [ w_csel 0 9 2 Cond.Hi ]))))
 binary_int_words (BinaryOp.Add Mode.Strict) ity = ([ w_add_reg 0 0 1 ] ++ mask_words 0 0 ity)
 binary_int_words (BinaryOp.Add Mode.Wrapping) ity = ([ w_add_reg 0 0 1 ] ++ mask_words 0 0 ity)
-binary_int_words (BinaryOp.Sub Mode.Saturating) ity = cond (is_signed_spec ity) (((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ cond (ltb (bits_spec ity) 64) (((((((([ w_sub_reg 0 0 1 ] ++ imm_words 9 (signed_max_spec ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Gt ]) ++ imm_words 9 (signed_min_spec ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Lt ]) ++ mask_words 0 0 ity)) ([]))) (((((mask_words 0 0 ity ++ mask_words 1 1 ity) ++ [ w_subs_reg 2 0 1 ]) ++ [ w_movz 9 0 0 ]) ++ [ w_csel 0 2 9 Cond.Hs ]))
+binary_int_words (BinaryOp.Sub Mode.Saturating) ity = cond (is_signed_spec ity) (((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ cond (ltb (bits_spec ity) 64) (((((((([ w_sub_reg 0 0 1 ] ++ imm_words 9 (signed_max_spec ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Gt ]) ++ imm_words 9 (signed_min_spec ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Lt ]) ++ mask_words 0 0 ity)) (sat_sub_i64_words))) (((((mask_words 0 0 ity ++ mask_words 1 1 ity) ++ [ w_subs_reg 2 0 1 ]) ++ [ w_movz 9 0 0 ]) ++ [ w_csel 0 2 9 Cond.Hs ]))
 binary_int_words (BinaryOp.Sub Mode.Strict) ity = ([ w_sub_reg 0 0 1 ] ++ mask_words 0 0 ity)
 binary_int_words (BinaryOp.Sub Mode.Wrapping) ity = ([ w_sub_reg 0 0 1 ] ++ mask_words 0 0 ity)
-binary_int_words (BinaryOp.Mul Mode.Saturating) ity = cond (is_signed_spec ity) (((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ cond (ltb (bits_spec ity) 64) (((((((([ w_mul 0 0 1 ] ++ imm_words 9 (signed_max_spec ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Gt ]) ++ imm_words 9 (signed_min_spec ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Lt ]) ++ mask_words 0 0 ity)) ([]))) (((((mask_words 0 0 ity ++ mask_words 1 1 ity) ++ [ w_mul 2 0 1 ]) ++ imm_words 9 (unsigned_max_spec ity)) ++ cond (eqb (bits_spec ity) 64) ((([ w_umulh 3 0 1 ] ++ [ w_cmp_imm 3 0 ]) ++ [ w_csel 0 2 9 Cond.Eq ])) (([ w_cmp_reg 2 9 ] ++ [ w_csel 0 9 2 Cond.Hi ]))))
+binary_int_words (BinaryOp.Mul Mode.Saturating) ity = cond (is_signed_spec ity) (((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ cond (ltb (bits_spec ity) 64) (((((((([ w_mul 0 0 1 ] ++ imm_words 9 (signed_max_spec ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Gt ]) ++ imm_words 9 (signed_min_spec ity)) ++ [ w_cmp_reg 0 9 ]) ++ [ w_csel 0 9 0 Cond.Lt ]) ++ mask_words 0 0 ity)) (sat_mul_i64_words))) (((((mask_words 0 0 ity ++ mask_words 1 1 ity) ++ [ w_mul 2 0 1 ]) ++ imm_words 9 (unsigned_max_spec ity)) ++ cond (eqb (bits_spec ity) 64) ((([ w_umulh 3 0 1 ] ++ [ w_cmp_imm 3 0 ]) ++ [ w_csel 0 2 9 Cond.Eq ])) (([ w_cmp_reg 2 9 ] ++ [ w_csel 0 9 2 Cond.Hi ]))))
 binary_int_words (BinaryOp.Mul Mode.Strict) ity = ([ w_mul 0 0 1 ] ++ mask_words 0 0 ity)
 binary_int_words (BinaryOp.Mul Mode.Wrapping) ity = ([ w_mul 0 0 1 ] ++ mask_words 0 0 ity)
 binary_int_words BinaryOp.BitAnd ity = ([ w_and_reg 0 0 1 ] ++ mask_words 0 0 ity)
@@ -251,8 +307,8 @@ binary_int_words (BinaryOp.Shl Mode.Strict) ity = ((((mask_words 0 0 ity ++ imm_
 binary_int_words (BinaryOp.Shl Mode.Wrapping) ity = ((((mask_words 0 0 ity ++ imm_words 9 ((bits_spec ity) - 1)) ++ [ w_and_reg 1 1 9 ]) ++ [ w_lslv 0 0 1 ]) ++ mask_words 0 0 ity)
 binary_int_words (BinaryOp.Shr Mode.Strict) ity = ((((extend_words 0 0 ity ++ imm_words 9 ((bits_spec ity) - 1)) ++ [ w_and_reg 1 1 9 ]) ++ cond (is_signed_spec ity) ([ w_asrv 0 0 1 ]) ([ w_lsrv 0 0 1 ])) ++ mask_words 0 0 ity)
 binary_int_words (BinaryOp.Shr Mode.Wrapping) ity = ((((extend_words 0 0 ity ++ imm_words 9 ((bits_spec ity) - 1)) ++ [ w_and_reg 1 1 9 ]) ++ cond (is_signed_spec ity) ([ w_asrv 0 0 1 ]) ([ w_lsrv 0 0 1 ])) ++ mask_words 0 0 ity)
-binary_int_words BinaryOp.RotateLeft ity = (((((((mask_words 0 0 ity ++ imm_words 9 ((bits_spec ity) - 1)) ++ [ w_and_reg 1 1 9 ]) ++ [ w_movz 9 (bits_spec ity) 0 ]) ++ [ w_sub_reg 2 9 1 ]) ++ imm_words 9 ((bits_spec ity) - 1)) ++ [ w_and_reg 2 2 9 ]) ++ cond (eqb (bits_spec ity) 64) ([ w_rorv 0 0 2 ]) (cond (eqb (bits_spec ity) 32) ([ w_rorv32 0 0 2 ]) ([])))
-binary_int_words BinaryOp.RotateRight ity = (((mask_words 0 0 ity ++ imm_words 9 ((bits_spec ity) - 1)) ++ [ w_and_reg 1 1 9 ]) ++ cond (eqb (bits_spec ity) 64) ([ w_rorv 0 0 1 ]) (cond (eqb (bits_spec ity) 32) ([ w_rorv32 0 0 1 ]) ([])))
+binary_int_words BinaryOp.RotateLeft ity = (mask_words 0 0 ity ++ (imm_words 9 ((bits_spec ity) - 1) ++ ([ w_and_reg 1 1 9 ] ++ ([ w_movz 9 (bits_spec ity) 0 ] ++ ([ w_sub_reg 2 9 1 ] ++ (imm_words 9 ((bits_spec ity) - 1) ++ [ w_and_reg 2 2 9 ])))))) ++ cond (eqb (bits_spec ity) 64) ([ w_rorv 0 0 2 ]) (cond (eqb (bits_spec ity) 32) ([ w_rorv32 0 0 2 ]) (rol_small_words ity))
+binary_int_words BinaryOp.RotateRight ity = (mask_words 0 0 ity ++ (imm_words 9 ((bits_spec ity) - 1) ++ [ w_and_reg 1 1 9 ])) ++ cond (eqb (bits_spec ity) 64) ([ w_rorv 0 0 1 ]) (cond (eqb (bits_spec ity) 32) ([ w_rorv32 0 0 1 ]) (ror_small_words ity))
 binary_int_words (BinaryOp.Min Mode.Strict) ity = ((((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_csel 0 0 1 (cond (is_signed_spec ity) Cond.Lt Cond.Lo) ]) ++ mask_words 0 0 ity)
 binary_int_words (BinaryOp.Max Mode.Strict) ity = ((((extend_words 0 0 ity ++ extend_words 1 1 ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_csel 0 0 1 (cond (is_signed_spec ity) Cond.Gt Cond.Hi) ]) ++ mask_words 0 0 ity)
 binary_int_words BinaryOp.Eq ity = (((mask_words 0 0 ity ++ mask_words 1 1 ity) ++ [ w_cmp_reg 0 1 ]) ++ [ w_cset 0 Cond.Eq ])

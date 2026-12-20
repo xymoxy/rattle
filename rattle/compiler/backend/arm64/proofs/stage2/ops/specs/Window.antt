@@ -6,9 +6,12 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Arm64Stage2.Exec use word_at
-from Rattle.arm64_buf.specs use BufAppended, PatchesInBounds, ResolvedWindow
-from Rattle.arm64_buf.types use BranchPatch, CodeBuf
+from Rattle.arm64_buf.specs use BufAppended, LabelBound, PatchesInBounds, ResolvedWindow, WordIs, patch_instr, patch_word
+from Rattle.arm64_buf.types use BranchKind, BranchPatch, CodeBuf
+from RattleIntegers.Integer use difference, pos, ℤ
+from native.Bool use eqb
 from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Option use Option, none, none-ne-some, some, some_inj
@@ -114,3 +117,690 @@ pub emits_window : (old new : CodeBuf) (ws : List ℕ)
 emits_window old new ws hpib e =
     (buf_app_of_words old new ws e,
      λ resolved win. window_unpatched_eq old new ws resolved hpib e.0 e.4 win)
+
+-- ---- Branch-bearing windows (`LeadingZeros < 64`, `Abs`, saturating i64, small rotates, `fmod`)
+
+pub get_some_of_lt : {A : Type 0} (xs : List A) (i : ℕ) → i < length xs → get_elem? xs i ≡ none → ⊥
+get_some_of_lt [] _ h _ = absurd (omega only h)
+get_some_of_lt (x ∷ _) zero _ hn = none-ne-some x (sym hn)
+get_some_of_lt (_ ∷ xs) (suc i) h hn = get_some_of_lt xs i (omega only h) hn
+
+pub get_none_of_ge : {A : Type 0} (xs : List A) (i : ℕ) → length xs ≤ i → get_elem? xs i ≡ none
+get_none_of_ge [] _ _ = refl
+get_none_of_ge (_ ∷ _) zero h = absurd (omega only h)
+get_none_of_ge (_ ∷ xs) (suc i) h = get_none_of_ge xs i (omega only h)
+
+pub buf_app_refl : (a : CodeBuf) → BufAppended a a 0
+buf_app_refl a =
+    (omega, λ _ _. refl, omega, λ _ _. refl, omega, λ _ _. refl,
+     λ j p hge hget. absurd (grind_qf only (get_none_of_ge a.patches j hge, hget)),
+     refl, refl, refl)
+
+pub buf_app_trans : (a b c : CodeBuf) {n1 n2 : ℕ}
+    → BufAppended a b n1 → BufAppended b c n2 → BufAppended a c (n1 + n2)
+buf_app_trans a b c {n1} {n2}
+    (hw1, hwg1, hll1, hlg1, hpl1, hpg1, hpn1, hfr1, hfx1, hsb1)
+    (hw2, hwg2, hll2, hlg2, hpl2, hpg2, hpn2, hfr2, hfx2, hsb2) =
+    (hw2 ∙ ap (λ x. x + n2) hw1 ∙ omega,
+     λ k hk. hwg2 k (omega only (hk, hw1)) ∙ hwg1 k hk,
+     omega only (hll1, hll2),
+     λ i hi. hlg2 i (omega only (hi, hll1)) ∙ hlg1 i hi,
+     omega only (hpl1, hpl2),
+     λ j hj. hpg2 j (omega only (hj, hpl1)) ∙ hpg1 j hj,
+     λ j p hge hget.
+       let hsp : (j < length b.patches) ⊎ (length b.patches ≤ j) = omega in
+       elim hsp [
+         | inl hlt ↦
+             let hgb : get_elem? b.patches j ≡ some p = sym (hpg2 j hlt) ∙ hget in
+             let (hlo, hhi) = hpn1 j p hge hgb in
+             (hlo, omega only (hhi, hw2))
+         | inr hge2 ↦
+             let (hlo, hhi) = hpn2 j p hge2 hget in
+             (omega only (hlo, hw1), hhi)
+       ],
+     hfr2 ∙ hfr1, hfx2 ∙ hfx1, hsb2 ∙ hsb1)
+
+pub buf_app_of_new_label : (old new : CodeBuf)
+    → new.labels ≡ old.labels ++ [ none ]
+    → new.words ≡ old.words → new.patches ≡ old.patches
+    → new.frame ≡ old.frame → new.fixups ≡ old.fixups → new.short_branches ≡ old.short_branches
+    → BufAppended old new 0
+buf_app_of_new_label old new hlb hw hpa hfr hfx hsb =
+    (omega only (ap length hw),
+     λ k _. ap (λ xs. get_elem? xs k) hw,
+     omega only (ap length hlb, len_app old.labels [ none ]),
+     λ i hi. ap (λ xs. get_elem? xs i) hlb ∙ get_app_left old.labels [ none ] i hi,
+     omega only (ap length hpa),
+     λ j _. ap (λ xs. get_elem? xs j) hpa,
+     λ j p hge hget. absurd (grind_qf only (get_none_of_ge old.patches j hge, ap (λ xs. get_elem? xs j) (sym hpa) ∙ hget)),
+     hfr, hfx, hsb)
+
+pub buf_app_of_branch : (old new : CodeBuf) (lbl : ℕ) (knd : BranchKind)
+    → new.words ≡ old.words ++ [ 0xd503201f ]
+    → new.patches ≡ old.patches ++ [ record { word_idx = length old.words; label = lbl; kind = knd } ]
+    → new.labels ≡ old.labels → new.frame ≡ old.frame → new.fixups ≡ old.fixups → new.short_branches ≡ old.short_branches
+    → BufAppended old new 1
+buf_app_of_branch old new lbl knd hw hpa hlb hfr hfx hsb =
+    let p0 : BranchPatch = record { word_idx = length old.words; label = lbl; kind = knd } in
+    (ap length hw ∙ len_app old.words [ 0xd503201f ],
+     λ k hk. ap (λ xs. get_elem? xs k) hw ∙ get_app_left old.words [ 0xd503201f ] k hk,
+     omega only (ap length hlb),
+     λ i _. ap (λ xs. get_elem? xs i) hlb,
+     omega only (ap length hpa, len_app old.patches [ p0 ]),
+     λ j hj. ap (λ xs. get_elem? xs j) hpa ∙ get_app_left old.patches [ p0 ] j hj,
+     λ j p hge hget.
+       let hsp : (j ≡ length old.patches) ⊎ (length old.patches + 1 ≤ j) = omega only hge in
+       elim hsp [
+         | inl ej ↦
+             let hgp : get_elem? new.patches j ≡ some p0 =
+               ap (λ xs. get_elem? xs j) hpa ∙ ap (get_elem? (old.patches ++ [ p0 ])) (ej ∙ omega) ∙ get_app_right old.patches [ p0 ] 0 in
+             let hp : p ≡ p0 = some_inj.0 (sym hget ∙ hgp) in
+             (omega only (ap (λ x. x.word_idx) hp), omega only (ap (λ x. x.word_idx) hp, ap length hw, len_app old.words [ 0xd503201f ]))
+         | inr hgt ↦
+             let hnone : get_elem? new.patches j ≡ none =
+               get_none_of_ge new.patches j (omega only (hgt, ap length hpa, len_app old.patches [ p0 ])) in
+             absurd (grind_qf only (hnone, hget))
+       ],
+     hfr, hfx, hsb)
+
+pub buf_app_bind_fresh : (a b c : CodeBuf) {n : ℕ} (lbl : ℕ)
+    → BufAppended a b n
+    → length a.labels ≤ lbl
+    → LabelBound b.labels lbl (length b.words) c.labels
+    → c.words ≡ b.words → c.patches ≡ b.patches
+    → c.frame ≡ b.frame → c.fixups ≡ b.fixups → c.short_branches ≡ b.short_branches
+    → BufAppended a c n
+buf_app_bind_fresh a b c {n} lbl (hw, hwg, hll, hlg, hpl, hpg, hpn, hfr, hfx, hsb) hge (hcl, hget_l) hcw hcp hcf hcx hcs =
+    (ap length hcw ∙ hw,
+     λ k hk. ap (λ xs. get_elem? xs k) hcw ∙ hwg k hk,
+     omega only (hll, hcl),
+     λ i hi.
+       let hne : (i ≡ lbl) → ⊥ = λ e. omega only (hi, hge, e) in
+       hget_l i (omega only (hi, hll)) ∙ grind_qf only hne ∙ hlg i hi,
+     omega only (hpl, ap length hcp),
+     λ j hj. ap (λ xs. get_elem? xs j) hcp ∙ hpg j hj,
+     λ j p hj hgp.
+       let (hlo, hhi) = hpn j p hj (ap (λ xs. get_elem? xs j) (sym hcp) ∙ hgp) in
+       (hlo, omega only (hhi, ap length hcw)),
+     hcf ∙ hfr, hcx ∙ hfx, hcs ∙ hsb)
+
+pub buf_app_patches_in_bounds : (a b : CodeBuf) {n : ℕ}
+    → PatchesInBounds a → BufAppended a b n → PatchesInBounds b
+buf_app_patches_in_bounds a b hpib (hw, _, _, _, _, hpg, hpn, _, _, _) j p hget =
+    let hsp : (j < length a.patches) ⊎ (length a.patches ≤ j) = omega in
+    elim hsp [
+      | inl hlt ↦ omega only (hpib j p (sym (hpg j hlt) ∙ hget), hw)
+      | inr hge ↦ (hpn j p hge hget).1
+    ]
+
+pub diff_shift : (base target k : ℕ) → difference (base + target) (base + k) ≡ difference target k
+diff_shift base target k =
+    let hsp : (k ≤ target) ⊎ (target < k) = omega in
+    elim hsp [ | inl h ↦ grind_qf only h | inr h ↦ grind_qf only h ]
+
+pub win_sub_unpatched : (b0 b1 final_b : CodeBuf) (sub resolved : List ℕ) {base len off tail : ℕ}
+    → PatchesInBounds b0
+    → b1.words ≡ b0.words ++ sub
+    → b1.patches ≡ b0.patches
+    → length final_b.words ≡ length b1.words + tail
+    → ((k : ℕ) → k < length b1.words → get_elem? final_b.words k ≡ get_elem? b1.words k)
+    → length b1.patches ≤ length final_b.patches
+    → ((j : ℕ) → j < length b1.patches → get_elem? final_b.patches j ≡ get_elem? b1.patches j)
+    → ((j : ℕ) (p : BranchPatch) → length b1.patches ≤ j → get_elem? final_b.patches j ≡ some p
+        → (length b1.words ≤ p.word_idx) × (p.word_idx < length final_b.words))
+    → length b0.words ≡ base + off
+    → off + length sub ≤ len
+    → ResolvedWindow final_b base len resolved
+    → (k w : ℕ) → get_elem? sub k ≡ some w → get_elem? resolved (off + k) ≡ some w
+win_sub_unpatched b0 b1 final_b sub resolved {base} {len} {off} hpib hw1 hpa1 hwf hwgf hplf hpgf hpnf hlen0 hbound (_, hrget) k w hwk =
+    let hk_lt : k < length sub = get_some_lt sub k w hwk in
+    let hok_lt : off + k < len = omega only (hk_lt, hbound) in
+    let hno_patch : (j : ℕ) (p : BranchPatch) (t : ℕ) → get_elem? final_b.patches j ≡ some p
+        → p.word_idx ≡ base + (off + k) → get_elem? final_b.labels p.label ≡ some (some t) → ⊥ =
+      λ j p _ hgp hwi _.
+        let hsp : (j < length b1.patches) ⊎ (length b1.patches ≤ j) = omega in
+        elim hsp [
+          | inl hlt ↦
+              let hgb0 : get_elem? b0.patches j ≡ some p =
+                ap (λ xs. get_elem? xs j) (sym hpa1) ∙ sym (hpgf j hlt) ∙ hgp in
+              omega only (hpib j p hgb0, hlen0, hwi)
+          | inr hge ↦
+              let (hlo, _) = hpnf j p hge hgp in
+              omega only (hlo, ap length hw1, len_app b0.words sub, hlen0, hk_lt, hwi)
+        ] in
+    let hget_b1 : get_elem? b1.words (base + (off + k)) ≡ some w =
+      ap (λ x. get_elem? b1.words x) (omega only hlen0)
+      ∙ ap (λ xs. get_elem? xs (length b0.words + k)) hw1
+      ∙ get_app_right b0.words sub k
+      ∙ hwk in
+    sym (word_at_eq_get resolved (off + k))
+    ∙ (hrget (off + k) hok_lt).1 hno_patch
+    ∙ hwgf (base + (off + k)) (omega only (ap length hw1, len_app b0.words sub, hlen0, hk_lt))
+    ∙ hget_b1
+
+pub win_patch_word_at : (final_b : CodeBuf) {base len : ℕ} (resolved : List ℕ)
+    (k target j w_exp : ℕ) (p : BranchPatch)
+    → ResolvedWindow final_b base len resolved
+    → k < len
+    → get_elem? final_b.patches j ≡ some p
+    → p.word_idx ≡ base + k
+    → get_elem? final_b.labels p.label ≡ some (some (base + target))
+    → patch_word p.kind (difference target k) ≡ some w_exp
+    → get_elem? resolved k ≡ some w_exp
+win_patch_word_at final_b {base} resolved k target j w_exp p (_, hrget) hk hgp hwi hgl hpw =
+    let (w, hgw, _, hwi_eq) = (hrget k hk).0 p (base + target) (j, hgp, hwi, hgl) in
+    let hpw' : patch_word p.kind (difference (base + target) (base + k)) ≡ some w_exp =
+      ap (patch_word p.kind) (diff_shift base target k) ∙ hpw in
+    let hw_eq : w ≡ w_exp = subst (λ o. WordIs o w) hpw' hwi_eq in
+    sym (word_at_eq_get resolved k) ∙ hgw ∙ ap some hw_eq
+
+-- Helper: `get_elem?` of a concatenation when we know which segment `i` falls into.
+pub get_app_split : {A : Type 0} (xs ys : List A) (i : ℕ)
+    → (i < length xs → get_elem? (xs ++ ys) i ≡ get_elem? xs i)
+      × (length xs ≤ i → get_elem? (xs ++ ys) i ≡ get_elem? ys (i - length xs))
+get_app_split xs ys i =
+    (get_app_left xs ys i,
+     λ hge. ap (get_elem? (xs ++ ys)) (omega only hge) ∙ get_app_right xs ys (i - length xs))
+
+abbrev pub drop : {A : Type 0} → ℕ → List A → List A
+drop zero xs = xs
+drop (suc _) [] = []
+drop (suc n) (_ ∷ xs) = drop n xs
+
+pub len_drop : {A : Type 0} (n : ℕ) (xs : List A) → n ≤ length xs → length (drop n xs) ≡ length xs - n
+len_drop zero xs _ = omega
+len_drop (suc _) [] h = absurd (omega only h)
+len_drop (suc n) (_ ∷ xs) h = len_drop n xs (omega only h) ∙ omega
+
+pub get_drop : {A : Type 0} (n : ℕ) (xs : List A) (i : ℕ) → get_elem? (drop n xs) i ≡ get_elem? xs (n + i)
+get_drop zero xs i = ap (get_elem? xs) omega
+get_drop (suc _) [] _ = refl
+get_drop (suc n) (x ∷ xs) i = get_drop n xs i ∙ ap (get_elem? (x ∷ xs)) {x = suc (n + i)} {y = suc n + i} omega
+
+-- Prepend an unpatched sequence `xs` in front of any `EmitsWindow b c ys` (even if `ys` has labels).
+pub emits_win_prepend : (a b c : CodeBuf) (xs ys : List ℕ)
+    → PatchesInBounds a → EmitsWords a b xs → EmitsWindow b c ys
+    → EmitsWindow a c (xs ++ ys)
+emits_win_prepend a b c xs ys hpib exs (app_bc, win_bc) =
+    let app_ab = buf_app_of_words a b xs exs in
+    let hlen_xy : length (xs ++ ys) ≡ length xs + length ys = len_app xs ys in
+    let app_ac = subst (BufAppended a c) (sym hlen_xy) (buf_app_trans a b c app_ab app_bc) in
+    let hlen_b : length b.words ≡ length a.words + length xs = ap length exs.0 ∙ len_app a.words xs in
+    (app_ac,
+     λ resolved win.
+       let htail_len : length (drop (length xs) resolved) ≡ length ys =
+         len_drop (length xs) resolved (omega only (win.0, hlen_xy)) ∙ omega only (win.0, hlen_xy) in
+       let hsub_win : ResolvedWindow c (length b.words) (length ys) (drop (length xs) resolved) =
+         (htail_len,
+          λ i hi.
+            let hidx : length xs + i < length (xs ++ ys) = omega only (hi, hlen_xy) in
+            let hshift : length a.words + (length xs + i) ≡ length b.words + i = omega only hlen_b in
+            (λ p t (j, hgp, hwi, hgl).
+               let (w, hgw, hdec, hwi_eq) = (win.1 (length xs + i) hidx).0 p t (j, hgp, hwi ∙ sym hshift, hgl) in
+               (w,
+                word_at_eq_get (drop (length xs) resolved) i ∙ get_drop (length xs) resolved i ∙ sym (word_at_eq_get resolved (length xs + i)) ∙ hgw,
+                hdec ∙ ap (λ idx. some (patch_instr p.kind (difference t idx))) hshift,
+                subst (λ idx. WordIs (patch_word p.kind (difference t idx)) w) hshift hwi_eq),
+             λ hno.
+               let hno' : (j : ℕ) (p : BranchPatch) (t : ℕ) → get_elem? c.patches j ≡ some p
+                   → p.word_idx ≡ length a.words + (length xs + i) → get_elem? c.labels p.label ≡ some (some t) → ⊥ =
+                 λ j p t hgp hwi hgl. hno j p t hgp (hwi ∙ hshift) hgl in
+               word_at_eq_get (drop (length xs) resolved) i
+               ∙ get_drop (length xs) resolved i
+               ∙ sym (word_at_eq_get resolved (length xs + i))
+               ∙ (win.1 (length xs + i) hidx).1 hno'
+               ∙ ap (get_elem? c.words) hshift)) in
+       let htail_eq : drop (length xs) resolved ≡ ys = win_bc (drop (length xs) resolved) hsub_win in
+       list_eq_of_get resolved (xs ++ ys) win.0 λ k hk.
+         let hsp : (k < length xs) ⊎ (length xs ≤ k) = omega in
+         elim hsp [
+           | inl hlt ↦
+               let hget_xy = (get_app_split xs ys k).0 hlt in
+               elim (get_elem? xs k) as (λ o. get_elem? xs k ≡ o → get_elem? resolved k ≡ get_elem? (xs ++ ys) k) [
+                 | some w ↦ λ hwx.
+                     let hres = win_sub_unpatched a b c xs resolved {base = length a.words} {len = length (xs ++ ys)} {off = 0} {tail = length ys}
+                       hpib exs.0 exs.4 app_bc.0 app_bc.1 app_bc.4 app_bc.5 app_bc.6 omega (omega only hlen_xy) win k w hwx in
+                     ap (λ z. get_elem? resolved z) omega ∙ hres ∙ sym hwx ∙ sym hget_xy
+                 | none ↦ λ hn. absurd (get_some_of_lt xs k hlt hn)
+               ] refl
+           | inr hge ↦
+               ap (get_elem? resolved) (omega only hge)
+               ∙ sym (get_drop (length xs) resolved (k - length xs))
+               ∙ ap (λ zs. get_elem? zs (k - length xs)) htail_eq
+               ∙ sym ((get_app_split xs ys k).1 hge)
+         ])
+
+-- One forward local branch: (new_label lbl) ++ `pre` ++ [branch(knd, lbl)] ++ `mid` ++ (bind lbl) ++ `post`.
+pub emits_one_branch : (b0 b1 b2 b3 b4 b5 b6 : CodeBuf)
+    (pre mid post : List ℕ) (lbl w_br : ℕ) (knd : BranchKind)
+    → PatchesInBounds b0
+    → lbl ≡ length b0.labels
+    → b1.labels ≡ b0.labels ++ [ none ]
+    → b1.words ≡ b0.words → b1.patches ≡ b0.patches
+    → b1.frame ≡ b0.frame → b1.fixups ≡ b0.fixups → b1.short_branches ≡ b0.short_branches
+    → EmitsWords b1 b2 pre
+    → b3.words ≡ b2.words ++ [ 0xd503201f ]
+    → b3.patches ≡ b2.patches ++ [ record { word_idx = length b2.words; label = lbl; kind = knd } ]
+    → b3.labels ≡ b2.labels → b3.frame ≡ b2.frame → b3.fixups ≡ b2.fixups → b3.short_branches ≡ b2.short_branches
+    → EmitsWords b3 b4 mid
+    → LabelBound b4.labels lbl (length b4.words) b5.labels
+    → b5.words ≡ b4.words → b5.patches ≡ b4.patches
+    → b5.frame ≡ b4.frame → b5.fixups ≡ b4.fixups → b5.short_branches ≡ b4.short_branches
+    → EmitsWords b5 b6 post
+    → patch_word knd (pos (1 + length mid)) ≡ some w_br
+    → EmitsWindow b0 b6 (pre ++ ((w_br ∷ mid) ++ post))
+emits_one_branch b0 b1 b2 b3 b4 b5 b6 pre mid post lbl w_br knd
+    hpib hlbl h1l h1w h1p h1f h1x h1s epre h3w h3p h3l h3f h3x h3s emid h5lb h5w h5p h5f h5x h5s epost hpw =
+    let a01 : BufAppended b0 b1 0 = buf_app_of_new_label b0 b1 h1l h1w h1p h1f h1x h1s in
+    let a12 : BufAppended b1 b2 (length pre) = buf_app_of_words b1 b2 pre epre in
+    let a23 : BufAppended b2 b3 1 = buf_app_of_branch b2 b3 lbl knd h3w h3p h3l h3f h3x h3s in
+    let a34 : BufAppended b3 b4 (length mid) = buf_app_of_words b3 b4 mid emid in
+    let a02 : BufAppended b0 b2 (0 + length pre) = buf_app_trans b0 b1 b2 a01 a12 in
+    let a03 : BufAppended b0 b3 ((0 + length pre) + 1) = buf_app_trans b0 b2 b3 a02 a23 in
+    let a04 : BufAppended b0 b4 (((0 + length pre) + 1) + length mid) = buf_app_trans b0 b3 b4 a03 a34 in
+    let a05 : BufAppended b0 b5 (((0 + length pre) + 1) + length mid) =
+      buf_app_bind_fresh b0 b4 b5 lbl a04 (omega only hlbl) h5lb h5w h5p h5f h5x h5s in
+    let a56 : BufAppended b5 b6 (length post) = buf_app_of_words b5 b6 post epost in
+    let a06 : BufAppended b0 b6 ((((0 + length pre) + 1) + length mid) + length post) = buf_app_trans b0 b5 b6 a05 a56 in
+    let a26_w : length b6.words ≡ length b2.words + (1 + length mid + length post) =
+      a56.0 ∙ ap (λ x. x + length post) (ap length h5w ∙ a34.0 ∙ ap (λ x. x + length mid) a23.0) ∙ omega in
+    let a26_wg : (kk : ℕ) → kk < length b2.words → get_elem? b6.words kk ≡ get_elem? b2.words kk =
+      λ kk hkk.
+        a56.1 kk (omega only (hkk, ap length h5w, a34.0, a23.0))
+        ∙ ap (λ xs. get_elem? xs kk) h5w
+        ∙ a34.1 kk (omega only (hkk, a23.0))
+        ∙ a23.1 kk hkk in
+    let a26_pl : length b2.patches ≤ length b6.patches =
+      omega only (a56.4, ap length h5p, a34.4, a23.4) in
+    let a26_pg : (j : ℕ) → j < length b2.patches → get_elem? b6.patches j ≡ get_elem? b2.patches j =
+      λ j hj.
+        a56.5 j (omega only (hj, ap length h5p, a34.4, a23.4))
+        ∙ ap (λ xs. get_elem? xs j) h5p
+        ∙ a34.5 j (omega only (hj, a23.4))
+        ∙ a23.5 j hj in
+    let a26_pn : (j : ℕ) (p : BranchPatch) → length b2.patches ≤ j → get_elem? b6.patches j ≡ some p
+        → (length b2.words ≤ p.word_idx) × (p.word_idx < length b6.words) =
+      λ j p hj hgp.
+        let hsp : (j < length b5.patches) ⊎ (length b5.patches ≤ j) = omega in
+        elim hsp [
+          | inl hlt5 ↦
+              let hgp4 : get_elem? b4.patches j ≡ some p =
+                ap (λ xs. get_elem? xs j) (sym h5p) ∙ sym (a56.5 j hlt5) ∙ hgp in
+              let hgp3 : get_elem? b3.patches j ≡ some p = ap (λ xs. get_elem? xs j) (sym emid.4) ∙ hgp4 in
+              let (hlo, hhi) = a23.6 j p hj hgp3 in
+              (hlo, omega only (hhi, a34.0, ap length h5w, a56.0))
+          | inr hge5 ↦
+              let (hlo, hhi) = a56.6 j p hge5 hgp in
+              (omega only (hlo, ap length h5w, a34.0, a23.0), hhi)
+        ] in
+    let a46_w : length b6.words ≡ length b4.words + length post = a56.0 ∙ ap (λ x. x + length post) (ap length h5w) in
+    let a46_wg : (kk : ℕ) → kk < length b4.words → get_elem? b6.words kk ≡ get_elem? b4.words kk =
+      λ kk hkk. a56.1 kk (omega only (hkk, ap length h5w)) ∙ ap (λ xs. get_elem? xs kk) h5w in
+    let a46_pl : length b4.patches ≤ length b6.patches = omega only (a56.4, ap length h5p) in
+    let a46_pg : (j : ℕ) → j < length b4.patches → get_elem? b6.patches j ≡ get_elem? b4.patches j =
+      λ j hj. a56.5 j (omega only (hj, ap length h5p)) ∙ ap (λ xs. get_elem? xs j) h5p in
+    let a46_pn : (j : ℕ) (p : BranchPatch) → length b4.patches ≤ j → get_elem? b6.patches j ≡ some p → (length b4.words ≤ p.word_idx) × (p.word_idx < length b6.words) =
+      λ j p hj hgp.
+        let (hlo, hhi) = a56.6 j p (omega only (hj, ap length h5p)) hgp in
+        (omega only (hlo, ap length h5w), hhi) in
+    let hlen_ws : length (pre ++ ((w_br ∷ mid) ++ post)) ≡ length pre + (1 + length mid + length post) =
+      len_app pre ((w_br ∷ mid) ++ post) ∙ ap (λ x. length pre + x) (len_app (w_br ∷ mid) post) ∙ omega in
+    let app_all : BufAppended b0 b6 (length (pre ++ ((w_br ∷ mid) ++ post))) =
+      subst (BufAppended b0 b6) (omega only hlen_ws) a06 in
+    let hpib1 : PatchesInBounds b1 = buf_app_patches_in_bounds b0 b1 hpib a01 in
+    let hpib3 : PatchesInBounds b3 = buf_app_patches_in_bounds b0 b3 hpib a03 in
+    let hpib5 : PatchesInBounds b5 = buf_app_patches_in_bounds b0 b5 hpib a05 in
+    let base = length b0.words in
+    let p0 : BranchPatch = record { word_idx = length b2.words; label = lbl; kind = knd } in
+    let hlen1 : length b1.words ≡ base = ap length h1w in
+    let hlen2 : length b2.words ≡ base + length pre = ap length epre.0 ∙ len_app b1.words pre ∙ omega only hlen1 in
+    let hlen3 : length b3.words ≡ base + (length pre + 1) =
+      ap length h3w ∙ len_app b2.words [ 0xd503201f ] ∙ omega only hlen2 in
+    let hlen4 : length b4.words ≡ base + (length pre + 1 + length mid) =
+      ap length emid.0 ∙ len_app b3.words mid ∙ omega only hlen3 in
+    let hlen5 : length b5.words ≡ base + (length pre + 1 + length mid) = ap length h5w ∙ hlen4 in
+    let hgp_b3 : get_elem? b3.patches (length b2.patches) ≡ some p0 =
+      ap (λ xs. get_elem? xs (length b2.patches)) h3p
+      ∙ ap (get_elem? (b2.patches ++ [ p0 ])) omega
+      ∙ get_app_right b2.patches [ p0 ] 0 in
+    let hgp_b6 : get_elem? b6.patches (length b2.patches) ≡ some p0 =
+      a56.5 (length b2.patches) (omega only (ap length h5p, ap length emid.4, ap length h3p, len_app b2.patches [ p0 ]))
+      ∙ ap (λ xs. get_elem? xs (length b2.patches)) h5p
+      ∙ ap (λ xs. get_elem? xs (length b2.patches)) emid.4
+      ∙ hgp_b3 in
+    let hlbl_b4 : lbl < length b4.labels =
+      omega only (hlbl, ap length h1l, len_app b0.labels [ none ], ap length epre.3, ap length h3l, ap length emid.3) in
+    let hgl_b5 : get_elem? b5.labels lbl ≡ some (some (base + (length pre + 1 + length mid))) =
+      h5lb.1 lbl hlbl_b4 ∙ grind_qf only ∙ ap (λ x. some (some x)) hlen4 in
+    let hgl_b6 : get_elem? b6.labels lbl ≡ some (some (base + (length pre + 1 + length mid))) =
+      a56.3 lbl (omega only (hlbl_b4, h5lb.0)) ∙ hgl_b5 in
+    (app_all,
+     λ resolved win.
+       list_eq_of_get resolved (pre ++ ((w_br ∷ mid) ++ post)) win.0 λ k hk.
+         let hk' : k < length pre + (1 + length mid + length post) = omega only (hk, win.0, hlen_ws) in
+         let hsp1 : (k < length pre) ⊎ (length pre ≤ k) = omega in
+         elim hsp1 [
+           | inl hlt1 ↦
+               let hget_ws = (get_app_split pre ((w_br ∷ mid) ++ post) k).0 hlt1 in
+               elim (get_elem? pre k) as (λ o. get_elem? pre k ≡ o → get_elem? resolved k ≡ get_elem? (pre ++ ((w_br ∷ mid) ++ post)) k) [
+                 | some w ↦ λ hpw_k.
+                     let hres = win_sub_unpatched b1 b2 b6 pre resolved {base = base} {len = length (pre ++ ((w_br ∷ mid) ++ post))} {off = 0} {tail = 1 + length mid + length post}
+                       hpib1 epre.0 epre.4 a26_w a26_wg a26_pl a26_pg a26_pn (omega only hlen1) (omega only hlen_ws) win k w hpw_k in
+                     ap (λ x. get_elem? resolved x) omega ∙ hres ∙ sym hpw_k ∙ sym hget_ws
+                 | none ↦ λ hn. absurd (get_some_of_lt pre k hlt1 hn)
+               ] refl
+           | inr hge1 ↦
+               let hrest = (get_app_split pre ((w_br ∷ mid) ++ post) k).1 hge1 in
+               let hsp2 : (k ≡ length pre) ⊎ (length pre + 1 ≤ k) = omega only hge1 in
+               elim hsp2 [
+                 | inl ek ↦
+                     let hpw' : patch_word p0.kind (difference (length pre + 1 + length mid) k) ≡ some w_br =
+                       ap (λ kk. patch_word knd (difference (length pre + 1 + length mid) kk)) ek
+                       ∙ ap (patch_word knd) (grind_qf only)
+                       ∙ hpw in
+                     let hres = win_patch_word_at b6 {base = base} resolved k (length pre + 1 + length mid) (length b2.patches) w_br p0
+                       win (omega only (hk, win.0)) hgp_b6 (omega only (hlen2, ek)) hgl_b6 hpw' in
+                     hres ∙ sym (hrest ∙ ap (get_elem? ((w_br ∷ mid) ++ post)) {y = 0} (omega only ek))
+                 | inr hge2 ↦
+                     let hsp3 : (k < length pre + 1 + length mid) ⊎ (length pre + 1 + length mid ≤ k) = omega in
+                     elim hsp3 [
+                       | inl hlt3 ↦
+                           let off_m = k - (length pre + 1) in
+                           let hget_m : get_elem? ((w_br ∷ mid) ++ post) (k - length pre) ≡ get_elem? mid off_m =
+                             ap (get_elem? ((w_br ∷ mid) ++ post)) {y = suc off_m} (omega only hge2)
+                             ∙ (get_app_split mid post off_m).0 (omega only (hge2, hlt3)) in
+                           elim (get_elem? mid off_m) as (λ o. get_elem? mid off_m ≡ o → get_elem? resolved k ≡ get_elem? (pre ++ ((w_br ∷ mid) ++ post)) k) [
+                             | some w ↦ λ hwm.
+                                 let hres = win_sub_unpatched b3 b4 b6 mid resolved {base = base} {len = length (pre ++ ((w_br ∷ mid) ++ post))} {off = length pre + 1} {tail = length post}
+                                   hpib3 emid.0 emid.4 a46_w a46_wg a46_pl a46_pg a46_pn
+                                   hlen3 (omega only hlen_ws) win off_m w hwm in
+                                 ap (λ x. get_elem? resolved x) (omega only hge2) ∙ hres ∙ sym hwm ∙ sym (hrest ∙ hget_m)
+                             | none ↦ λ hn. absurd (get_some_of_lt mid off_m (omega only (hge2, hlt3)) hn)
+                           ] refl
+                       | inr hge3 ↦
+                           let off_p = k - (length pre + 1 + length mid) in
+                           let hget_p : get_elem? ((w_br ∷ mid) ++ post) (k - length pre) ≡ get_elem? post off_p =
+                             ap (get_elem? ((w_br ∷ mid) ++ post)) {y = suc (k - (length pre + 1))} (omega only hge2)
+                             ∙ (get_app_split mid post (k - (length pre + 1))).1 (omega only hge3)
+                             ∙ ap (get_elem? post) omega in
+                           elim (get_elem? post off_p) as (λ o. get_elem? post off_p ≡ o → get_elem? resolved k ≡ get_elem? (pre ++ ((w_br ∷ mid) ++ post)) k) [
+                             | some w ↦ λ hwp.
+                                 let hres = win_sub_unpatched b5 b6 b6 post resolved {base = base} {len = length (pre ++ ((w_br ∷ mid) ++ post))} {off = length pre + 1 + length mid} {tail = 0}
+                                   hpib5 epost.0 epost.4 (buf_app_refl b6).0 (buf_app_refl b6).1 (buf_app_refl b6).4 (buf_app_refl b6).5 (buf_app_refl b6).6 hlen5 (omega only hlen_ws) win off_p w hwp in
+                                 ap (λ x. get_elem? resolved x) (omega only hge3) ∙ hres ∙ sym hwp ∙ sym (hrest ∙ hget_p)
+                             | none ↦ λ hn. absurd (get_some_of_lt post off_p (omega only (hge3, hk')) hn)
+                           ] refl
+                     ]
+               ]
+         ])
+
+-- Word and patch preservation (ignoring `labels`, so `bind` passes through).
+abbrev pub BufWP : CodeBuf → CodeBuf → ℕ → Type 0
+BufWP a b m =
+    (length b.words ≡ length a.words + m)
+    × ((k : ℕ) → k < length a.words → get_elem? b.words k ≡ get_elem? a.words k)
+    × (length a.patches ≤ length b.patches)
+    × ((j : ℕ) → j < length a.patches → get_elem? b.patches j ≡ get_elem? a.patches j)
+    × ((j : ℕ) (p : BranchPatch) → length a.patches ≤ j → get_elem? b.patches j ≡ some p
+        → (length a.words ≤ p.word_idx) × (p.word_idx < length b.words))
+
+pub wp_ref : (b : CodeBuf) → BufWP b b 0
+wp_ref b = (omega, λ _ _. refl, omega, λ _ _. refl,
+     λ j p hge hgp. absurd (grind_qf only (get_none_of_ge b.patches j hge, hgp)))
+
+pub wp_of_app : (a b : CodeBuf) {m : ℕ} → BufAppended a b m → BufWP a b m
+wp_of_app a b ba = (ba.0, ba.1, ba.4, ba.5, ba.6)
+
+pub wp_of_bind : (a b : CodeBuf) → b.words ≡ a.words → b.patches ≡ a.patches → BufWP a b 0
+wp_of_bind a b hw hp =
+    (omega only (ap length hw),
+     λ k _. ap (λ xs. get_elem? xs k) hw,
+     omega only (ap length hp),
+     λ j _. ap (λ xs. get_elem? xs j) hp,
+     λ j p hge hgp. absurd (grind_qf only (get_none_of_ge a.patches j hge, ap (λ xs. get_elem? xs j) (sym hp) ∙ hgp)))
+
+pub wp_step : (a b c : CodeBuf) {m1 m2 : ℕ} → BufWP a b m1 → BufWP b c m2 → BufWP a c (m1 + m2)
+wp_step a b c {m1} {m2} x y =
+    (y.0 ∙ ap (λ z. z + m2) x.0 ∙ omega,
+     λ k hk. y.1 k (omega only (hk, x.0)) ∙ x.1 k hk,
+     omega only (x.2, y.2),
+     λ j hj. y.3 j (omega only (hj, x.2)) ∙ x.3 j hj,
+     λ j p hge hgp.
+       let hsp : (j < length b.patches) ⊎ (length b.patches ≤ j) = omega in
+       elim hsp [
+         | inl hlt ↦ let (hlo, hhi) = x.4 j p hge (sym (y.3 j hlt) ∙ hgp) in (hlo, omega only (hhi, y.0))
+         | inr hge2 ↦ let (hlo, hhi) = y.4 j p hge2 hgp in (omega only (hlo, x.0), hhi)
+       ])
+
+-- Two nested forward local branches, as in signed saturating `Abs`:
+--   new_label l1; pre1; br1(l1); mid1; new_label l2; pre2; br2(l2); mid2; br3(l1); bind l2; tail; bind l1; post.
+pub emits_two_branch :
+    (b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 : CodeBuf)
+    (pre1 mid1 pre2 mid2 tail post : List ℕ)
+    (l1 l2 w1 w2 w3 : ℕ) (k1 k2 k3 : BranchKind)
+    → PatchesInBounds b0
+    → l1 ≡ length b0.labels
+    → b1.labels ≡ b0.labels ++ [ none ] → b1.words ≡ b0.words → b1.patches ≡ b0.patches
+    → b1.frame ≡ b0.frame → b1.fixups ≡ b0.fixups → b1.short_branches ≡ b0.short_branches
+    → EmitsWords b1 b2 pre1
+    → b3.words ≡ b2.words ++ [ 0xd503201f ]
+    → b3.patches ≡ b2.patches ++ [ record { word_idx = length b2.words; label = l1; kind = k1 } ]
+    → b3.labels ≡ b2.labels → b3.frame ≡ b2.frame → b3.fixups ≡ b2.fixups → b3.short_branches ≡ b2.short_branches
+    → EmitsWords b3 b4 mid1
+    → l2 ≡ length b4.labels
+    → b5.labels ≡ b4.labels ++ [ none ] → b5.words ≡ b4.words → b5.patches ≡ b4.patches
+    → b5.frame ≡ b4.frame → b5.fixups ≡ b4.fixups → b5.short_branches ≡ b4.short_branches
+    → EmitsWords b5 b6 pre2
+    → b7.words ≡ b6.words ++ [ 0xd503201f ]
+    → b7.patches ≡ b6.patches ++ [ record { word_idx = length b6.words; label = l2; kind = k2 } ]
+    → b7.labels ≡ b6.labels → b7.frame ≡ b6.frame → b7.fixups ≡ b6.fixups → b7.short_branches ≡ b6.short_branches
+    → EmitsWords b7 b8 mid2
+    → b9.words ≡ b8.words ++ [ 0xd503201f ]
+    → b9.patches ≡ b8.patches ++ [ record { word_idx = length b8.words; label = l1; kind = k3 } ]
+    → b9.labels ≡ b8.labels → b9.frame ≡ b8.frame → b9.fixups ≡ b8.fixups → b9.short_branches ≡ b8.short_branches
+    → LabelBound b9.labels l2 (length b9.words) b10.labels
+    → b10.words ≡ b9.words → b10.patches ≡ b9.patches
+    → b10.frame ≡ b9.frame → b10.fixups ≡ b9.fixups → b10.short_branches ≡ b9.short_branches
+    → EmitsWords b10 b11 tail
+    → LabelBound b11.labels l1 (length b11.words) b12.labels
+    → b12.words ≡ b11.words → b12.patches ≡ b11.patches
+    → b12.frame ≡ b11.frame → b12.fixups ≡ b11.fixups → b12.short_branches ≡ b11.short_branches
+    → EmitsWords b12 b13 post
+    → patch_word k1 (pos (1 + length mid1 + length pre2 + 1 + length mid2 + 1 + length tail)) ≡ some w1
+    → patch_word k2 (pos (1 + length mid2 + 1)) ≡ some w2
+    → patch_word k3 (pos (1 + length tail)) ≡ some w3
+    → EmitsWindow b0 b13 (pre1 ++ (w1 ∷ (mid1 ++ (pre2 ++ (w2 ∷ (mid2 ++ (w3 ∷ (tail ++ post))))))))
+emits_two_branch b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13
+    pre1 mid1 pre2 mid2 tail post l1 l2 w1 w2 w3 k1 k2 k3
+    hpib hl1 h1l h1w h1p h1f h1x h1s epre1
+    h3w h3p h3l h3f h3x h3s emid1
+    hl2 h5l h5w h5p h5f h5x h5s epre2
+    h7w h7p h7l h7f h7x h7s emid2
+    h9w h9p h9l h9f h9x h9s
+    h10lb h10w h10p h10f h10x h10s etail
+    h12lb h12w h12p h12f h12x h12s epost
+    hpw1 hpw2 hpw3 =
+    let a01 = buf_app_of_new_label b0 b1 h1l h1w h1p h1f h1x h1s in
+    let a12 = buf_app_of_words b1 b2 pre1 epre1 in
+    let a23 = buf_app_of_branch b2 b3 l1 k1 h3w h3p h3l h3f h3x h3s in
+    let a34 = buf_app_of_words b3 b4 mid1 emid1 in
+    let a45 = buf_app_of_new_label b4 b5 h5l h5w h5p h5f h5x h5s in
+    let a56 = buf_app_of_words b5 b6 pre2 epre2 in
+    let a67 = buf_app_of_branch b6 b7 l2 k2 h7w h7p h7l h7f h7x h7s in
+    let a78 = buf_app_of_words b7 b8 mid2 emid2 in
+    let a89 = buf_app_of_branch b8 b9 l1 k3 h9w h9p h9l h9f h9x h9s in
+    let a59 = buf_app_trans b5 b8 b9 (buf_app_trans b5 b7 b8 (buf_app_trans b5 b6 b7 a56 a67) a78) a89 in
+    let a49 = buf_app_trans b4 b5 b9 a45 a59 in
+    let a410 = buf_app_bind_fresh b4 b9 b10 l2 a49 (omega only hl2) h10lb h10w h10p h10f h10x h10s in
+    let a1011 = buf_app_of_words b10 b11 tail etail in
+    let a14 = buf_app_trans b1 b3 b4 (buf_app_trans b1 b2 b3 a12 a23) a34 in
+    let a111 = buf_app_trans b1 b10 b11 (buf_app_trans b1 b4 b10 a14 a410) a1011 in
+    let a011 = buf_app_trans b0 b1 b11 a01 a111 in
+    let a012 = buf_app_bind_fresh b0 b11 b12 l1 a011 (omega only hl1) h12lb h12w h12p h12f h12x h12s in
+    let a1213 = buf_app_of_words b12 b13 post epost in
+    let a013 = buf_app_trans b0 b12 b13 a012 a1213 in
+    let n1 = length pre1 in
+    let n2 = length mid1 in
+    let n3 = length pre2 in
+    let n4 = length mid2 in
+    let n5 = length tail in
+    let n6 = length post in
+    let ws = pre1 ++ (w1 ∷ (mid1 ++ (pre2 ++ (w2 ∷ (mid2 ++ (w3 ∷ (tail ++ post))))))) in
+    let o1 = n1 in
+    let o2 = n1 + 1 in
+    let o3 = o2 + n2 in
+    let o4 = o3 + n3 in
+    let o5 = o4 + 1 in
+    let o6 = o5 + n4 in
+    let o7 = o6 + 1 in
+    let o8 = o7 + n5 in
+    let hlen_ws : length ws ≡ o8 + n6 =
+      len_app pre1 _ ∙ ap (λ x. n1 + x) (ap suc (len_app mid1 _ ∙ ap (λ x. n2 + x) (len_app pre2 _ ∙ ap (λ x. n3 + x) (ap suc (len_app mid2 _ ∙ ap (λ x. n4 + x) (ap suc (len_app tail post))))))) ∙ omega in
+    let app_all : BufAppended b0 b13 (length ws) = subst (BufAppended b0 b13) (omega only hlen_ws) a013 in
+    let base = length b0.words in
+    let hb1 : length b1.words ≡ base = ap length h1w in
+    let hb2 : length b2.words ≡ base + o1 = ap length epre1.0 ∙ len_app b1.words pre1 ∙ omega only hb1 in
+    let hb3 : length b3.words ≡ base + o2 = ap length h3w ∙ len_app b2.words [ 0xd503201f ] ∙ omega only hb2 in
+    let hb4 : length b4.words ≡ base + o3 = ap length emid1.0 ∙ len_app b3.words mid1 ∙ omega only hb3 in
+    let hb5 : length b5.words ≡ base + o3 = ap length h5w ∙ hb4 in
+    let hb6 : length b6.words ≡ base + o4 = ap length epre2.0 ∙ len_app b5.words pre2 ∙ omega only hb5 in
+    let hb7 : length b7.words ≡ base + o5 = ap length h7w ∙ len_app b6.words [ 0xd503201f ] ∙ omega only hb6 in
+    let hb8 : length b8.words ≡ base + o6 = ap length emid2.0 ∙ len_app b7.words mid2 ∙ omega only hb7 in
+    let hb9 : length b9.words ≡ base + o7 = ap length h9w ∙ len_app b8.words [ 0xd503201f ] ∙ omega only hb8 in
+    let hb10 : length b10.words ≡ base + o7 = ap length h10w ∙ hb9 in
+    let hb11 : length b11.words ≡ base + o8 = ap length etail.0 ∙ len_app b10.words tail ∙ omega only hb10 in
+    let hb12 : length b12.words ≡ base + o8 = ap length h12w ∙ hb11 in
+    let hpib1 = buf_app_patches_in_bounds b0 b1 hpib a01 in
+    let hpib3 = buf_app_patches_in_bounds b0 b3 hpib (buf_app_trans b0 b1 b3 a01 (buf_app_trans b1 b2 b3 a12 a23)) in
+    let hpib5 = buf_app_patches_in_bounds b0 b5 hpib (buf_app_trans b0 b1 b5 a01 (buf_app_trans b1 b4 b5 a14 a45)) in
+    let hpib7 = buf_app_patches_in_bounds b0 b7 hpib (buf_app_trans b0 b1 b7 a01 (buf_app_trans b1 b4 b7 a14 (buf_app_trans b4 b5 b7 a45 (buf_app_trans b5 b6 b7 a56 a67)))) in
+    let hpib10 = buf_app_patches_in_bounds b0 b10 hpib (buf_app_trans b0 b1 b10 a01 (buf_app_trans b1 b4 b10 a14 a410)) in
+    let hpib12 = buf_app_patches_in_bounds b0 b12 hpib a012 in
+    let wp12_13 = wp_of_app b12 b13 a1213 in
+    let wp11_13 = wp_step b11 b12 b13 (wp_of_bind b11 b12 h12w h12p) wp12_13 in
+    let wp10_13 = wp_step b10 b11 b13 (wp_of_app b10 b11 a1011) wp11_13 in
+    let wp9_13 = wp_step b9 b10 b13 (wp_of_bind b9 b10 h10w h10p) wp10_13 in
+    let wp8_13 = wp_step b8 b9 b13 (wp_of_app b8 b9 a89) wp9_13 in
+    let wp7_13 = wp_step b7 b8 b13 (wp_of_app b7 b8 a78) wp8_13 in
+    let wp6_13 = wp_step b6 b7 b13 (wp_of_app b6 b7 a67) wp7_13 in
+    let wp5_13 = wp_step b5 b6 b13 (wp_of_app b5 b6 a56) wp6_13 in
+    let wp4_13 = wp_step b4 b5 b13 (wp_of_app b4 b5 a45) wp5_13 in
+    let wp3_13 = wp_step b3 b4 b13 (wp_of_app b3 b4 a34) wp4_13 in
+    let wp2_13 = wp_step b2 b3 b13 (wp_of_app b2 b3 a23) wp3_13 in
+    -- Exact patch records and bound labels in `b13`.
+    let p1 : BranchPatch = record { word_idx = length b2.words; label = l1; kind = k1 } in
+    let p2 : BranchPatch = record { word_idx = length b6.words; label = l2; kind = k2 } in
+    let p3 : BranchPatch = record { word_idx = length b8.words; label = l1; kind = k3 } in
+    let hgp1 : get_elem? b13.patches (length b2.patches) ≡ some p1 =
+      wp3_13.3 (length b2.patches) (omega only (ap length h3p, len_app b2.patches [ p1 ]))
+      ∙ ap (λ xs. get_elem? xs (length b2.patches)) h3p
+      ∙ ap (get_elem? (b2.patches ++ [ p1 ])) omega ∙ get_app_right b2.patches [ p1 ] 0 in
+    let hgp2 : get_elem? b13.patches (length b6.patches) ≡ some p2 =
+      wp7_13.3 (length b6.patches) (omega only (ap length h7p, len_app b6.patches [ p2 ]))
+      ∙ ap (λ xs. get_elem? xs (length b6.patches)) h7p
+      ∙ ap (get_elem? (b6.patches ++ [ p2 ])) omega ∙ get_app_right b6.patches [ p2 ] 0 in
+    let hgp3 : get_elem? b13.patches (length b8.patches) ≡ some p3 =
+      wp9_13.3 (length b8.patches) (omega only (ap length h9p, len_app b8.patches [ p3 ]))
+      ∙ ap (λ xs. get_elem? xs (length b8.patches)) h9p
+      ∙ ap (get_elem? (b8.patches ++ [ p3 ])) omega ∙ get_app_right b8.patches [ p3 ] 0 in
+    let hl1_b11 : l1 < length b11.labels = omega only (hl1, ap length h1l, len_app b0.labels [ none ], a111.2) in
+    let hl2_b9 : l2 < length b9.labels = omega only (hl2, ap length h5l, len_app b4.labels [ none ], a59.2) in
+    let hne_l : (l2 ≡ l1) → ⊥ = λ e. omega only (hl1, hl2, ap length h1l, len_app b0.labels [ none ], a14.2, e) in
+    let hgl2_b10 : get_elem? b10.labels l2 ≡ some (some (base + o7)) =
+      h10lb.1 l2 hl2_b9 ∙ grind_qf only ∙ ap (λ x. some (some x)) hb9 in
+    let hgl2_b11 : get_elem? b11.labels l2 ≡ some (some (base + o7)) =
+      a1011.3 l2 (omega only (hl2_b9, h10lb.0)) ∙ hgl2_b10 in
+    let hgl2_b12 : get_elem? b12.labels l2 ≡ some (some (base + o7)) =
+      h12lb.1 l2 (omega only (hl2_b9, h10lb.0, a1011.2)) ∙ grind_qf only hne_l ∙ hgl2_b11 in
+    let hgl2_b13 : get_elem? b13.labels l2 ≡ some (some (base + o7)) =
+      a1213.3 l2 (omega only (hl2_b9, h10lb.0, a1011.2, h12lb.0)) ∙ hgl2_b12 in
+    let hgl1_b12 : get_elem? b12.labels l1 ≡ some (some (base + o8)) =
+      h12lb.1 l1 hl1_b11 ∙ grind_qf only ∙ ap (λ x. some (some x)) hb11 in
+    let hgl1_b13 : get_elem? b13.labels l1 ≡ some (some (base + o8)) =
+      a1213.3 l1 (omega only (hl1_b11, h12lb.0)) ∙ hgl1_b12 in
+    let seg_eq = λ (ba bb : CodeBuf) (sub : List ℕ) (off tail : ℕ) (resolved : List ℕ) (win : ResolvedWindow b13 base (length ws) resolved)
+        (hpiba : PatchesInBounds ba) (ebw : bb.words ≡ ba.words ++ sub) (ebp : bb.patches ≡ ba.patches)
+        (wp : BufWP bb b13 tail)
+        (hlen_a : length ba.words ≡ base + off) (hbd : off + length sub ≤ length ws)
+        (k : ℕ) (hlo : off ≤ k) (hhi : k < off + length sub).
+      let idx = k - off in
+      elim (get_elem? sub idx) as (λ o. get_elem? sub idx ≡ o → get_elem? resolved k ≡ get_elem? sub idx) [
+        | some w ↦ λ hw.
+            ap (get_elem? resolved) (omega only hlo)
+            ∙ win_sub_unpatched ba bb b13 sub resolved {base = base} {len = length ws} {off = off} {tail = tail}
+                hpiba ebw ebp wp.0 wp.1 wp.2 wp.3 wp.4 hlen_a hbd win idx w hw
+            ∙ sym hw
+        | none ↦ λ hn. absurd (get_some_of_lt sub idx (omega only (hlo, hhi)) hn)
+      ] refl in
+    let r1 = mid1 ++ (pre2 ++ (w2 ∷ (mid2 ++ (w3 ∷ (tail ++ post))))) in
+    let r2 = pre2 ++ (w2 ∷ (mid2 ++ (w3 ∷ (tail ++ post)))) in
+    let r3 = mid2 ++ (w3 ∷ (tail ++ post)) in
+    let r4 = tail ++ post in
+    (app_all,
+     λ resolved win.
+       list_eq_of_get resolved ws win.0 λ k hk.
+         let hk' : k < o8 + n6 = omega only (hk, win.0, hlen_ws) in
+         let hs1 : (k < o1) ⊎ (o1 ≤ k) = omega in
+         elim hs1 [
+           | inl h ↦ seg_eq b1 b2 pre1 0 _ resolved win hpib1 epre1.0 epre1.4 wp2_13 (omega only hb1) (omega only hlen_ws) k omega (omega only h)
+               ∙ ap (get_elem? pre1) {y = k} omega
+               ∙ sym ((get_app_split pre1 (w1 ∷ r1) k).0 h)
+           | inr hge1 ↦
+               let g1 = (get_app_split pre1 (w1 ∷ r1) k).1 hge1 in
+               let hs2 : (k ≡ o1) ⊎ (o2 ≤ k) = omega only hge1 in
+               elim hs2 [
+                 | inl ek ↦
+                     let hpw' = ap (λ kk. patch_word k1 (difference o8 kk)) ek ∙ ap (patch_word k1) (grind_qf only) ∙ hpw1 in
+                     win_patch_word_at b13 {base = base} resolved k o8 (length b2.patches) w1 p1 win (omega only (hk, win.0)) hgp1 (omega only (hb2, ek)) hgl1_b13 hpw'
+                     ∙ sym (g1 ∙ ap (get_elem? (w1 ∷ r1)) {y = 0} (omega only ek))
+                 | inr hge2 ↦
+                     let g2 = g1 ∙ ap (get_elem? (w1 ∷ r1)) {y = suc (k - o2)} (omega only hge2) in
+                     let hs3 : (k < o3) ⊎ (o3 ≤ k) = omega in
+                     elim hs3 [
+                       | inl h ↦ seg_eq b3 b4 mid1 o2 _ resolved win hpib3 emid1.0 emid1.4 wp4_13 hb3 (omega only hlen_ws) k hge2 h
+                           ∙ sym (g2 ∙ (get_app_split mid1 r2 (k - o2)).0 (omega only (hge2, h)))
+                       | inr hge3 ↦
+                           let g3 = g2 ∙ (get_app_split mid1 r2 (k - o2)).1 (omega only hge3) ∙ ap (get_elem? r2) {y = k - o3} omega in
+                           let hs4 : (k < o4) ⊎ (o4 ≤ k) = omega in
+                           elim hs4 [
+                             | inl h ↦ seg_eq b5 b6 pre2 o3 _ resolved win hpib5 epre2.0 epre2.4 wp6_13 hb5 (omega only hlen_ws) k hge3 h
+                                 ∙ sym (g3 ∙ (get_app_split pre2 (w2 ∷ r3) (k - o3)).0 (omega only (hge3, h)))
+                             | inr hge4 ↦
+                                 let g4 = g3 ∙ (get_app_split pre2 (w2 ∷ r3) (k - o3)).1 (omega only hge4) in
+                                 let hs5 : (k ≡ o4) ⊎ (o5 ≤ k) = omega only hge4 in
+                                 elim hs5 [
+                                   | inl ek ↦
+                                       let hpw' = ap (λ kk. patch_word k2 (difference o7 kk)) ek ∙ ap (patch_word k2) (grind_qf only) ∙ hpw2 in
+                                       win_patch_word_at b13 {base = base} resolved k o7 (length b6.patches) w2 p2 win (omega only (hk, win.0)) hgp2 (omega only (hb6, ek)) hgl2_b13 hpw'
+                                       ∙ sym (g4 ∙ ap (get_elem? (w2 ∷ r3)) {y = 0} (omega only ek))
+                                   | inr hge5 ↦
+                                       let g5 = g4 ∙ ap (get_elem? (w2 ∷ r3)) {y = suc (k - o5)} (omega only hge5) in
+                                       let hs6 : (k < o6) ⊎ (o6 ≤ k) = omega in
+                                       elim hs6 [
+                                         | inl h ↦ seg_eq b7 b8 mid2 o5 _ resolved win hpib7 emid2.0 emid2.4 wp8_13 hb7 (omega only hlen_ws) k hge5 h
+                                             ∙ sym (g5 ∙ (get_app_split mid2 (w3 ∷ r4) (k - o5)).0 (omega only (hge5, h)))
+                                         | inr hge6 ↦
+                                             let g6 = g5 ∙ (get_app_split mid2 (w3 ∷ r4) (k - o5)).1 (omega only hge6) in
+                                             let hs7 : (k ≡ o6) ⊎ (o7 ≤ k) = omega only hge6 in
+                                             elim hs7 [
+                                               | inl ek ↦
+                                                   let hpw' = ap (λ kk. patch_word k3 (difference o8 kk)) ek ∙ ap (patch_word k3) (grind_qf only) ∙ hpw3 in
+                                                   win_patch_word_at b13 {base = base} resolved k o8 (length b8.patches) w3 p3 win (omega only (hk, win.0)) hgp3 (omega only (hb8, ek)) hgl1_b13 hpw'
+                                                   ∙ sym (g6 ∙ ap (get_elem? (w3 ∷ r4)) {y = 0} (omega only ek))
+                                               | inr hge7 ↦
+                                                   let g7 = g6 ∙ ap (get_elem? (w3 ∷ r4)) {y = suc (k - o7)} (omega only hge7) in
+                                                   let hs8 : (k < o8) ⊎ (o8 ≤ k) = omega in
+                                                   elim hs8 [
+                                                     | inl h ↦ seg_eq b10 b11 tail o7 _ resolved win hpib10 etail.0 etail.4 wp11_13 hb10 (omega only hlen_ws) k hge7 h
+                                                         ∙ sym (g7 ∙ (get_app_split tail post (k - o7)).0 (omega only (hge7, h)))
+                                                     | inr hge8 ↦
+                                                         seg_eq b12 b13 post o8 _ resolved win hpib12 epost.0 epost.4 (wp_ref b13) hb12 (omega only hlen_ws) k hge8 hk'
+                                                         ∙ sym (g7 ∙ (get_app_split tail post (k - o7)).1 (omega only hge8) ∙ ap (get_elem? post) {y = k - o8} omega)
+                                                   ]
+                                             ]
+                                       ]
+                                 ]
+                           ]
+                     ]
+               ]
+         ])

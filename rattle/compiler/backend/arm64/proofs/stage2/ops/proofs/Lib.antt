@@ -15,13 +15,15 @@ from RattleGenerated.Prelude use
     ◌%◌, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from RattleGenerated.Prelude use ThisTarget
 from native.Bool use ltb
-from Rattle.arm64_buf.specs use EmitsLoadImm, PatchesInBounds, imm_words
-from Rattle.arm64_buf.types use CodeBuf
+from Rattle.arm64_buf.specs use EmitsLoadImm, PatchesInBounds, imm_words, patch_word
+from Rattle.arm64_buf.types use BranchKind, CodeBuf
 from Rattle.arm64_encoders.specs.Words use w_lsr_imm, w_rbit
+from Rattle.arm64_encoders.types use Cond
 from Rattle.arm64_ops.specs use
     EmitsBinaryFloat, EmitsBinaryInt, EmitsUnaryFloat, EmitsUnaryInt,
+    abs_sat_ge_word, abs_sat_ne_word,
     binary_float_words, binary_int_words, bits_spec, handled_binary, handled_binary_float,
-    handled_unary, handled_unary_float, is_signed_spec, mask_words, small_int,
+    handled_unary, handled_unary_float, is_signed_spec, mask_words, signed_max_spec, signed_min_spec, small_int,
     unary_float_words, unary_int_words
 from Rattle.arm64_ops.specs.BinaryBridge use binary_int_correct
 from Rattle.arm64_ops.specs.Bridge use unary_int_correct
@@ -29,8 +31,10 @@ from Rattle.arm64_ops.specs.FloatBridge use binary_float_correct, unary_float_co
 from Rattle.arm64_ops.specs.Window use EmitsWords, emits_window
 from Rattle.arm64_ops.specs.Meaning use int_ty_of
 from Rattle.arm64_ops.types use BinaryOp, Format, IntTy, Mode, UnaryOp
+from RattleIntegers.Integer use pos
 from RattleLanguage.Value use is_signed, width
 from std.Bool use false≢true
+from std.Option use some
 from std.Path use ap, subst, sym, ◌∙◌
 
 mod proofs ⦃this_target : ThisTarget⦄ where
@@ -83,6 +87,32 @@ wshl_eq_aux IntTy.I128 _ _ _ _ hlt = absurd (omega only hlt)
 
 pub wshl_eq : (r bres : ℕ) (ity : IntTy) → r ≡ (1 * 2 ^ (bres % 64)) % 2 ^ 64 → bres ≡ bits_spec ity → bits_spec ity < 64 → r ≡ 2 ^ bits_spec ity
 wshl_eq r bres ity hr hb hlt = wshl_eq_aux ity r bres hr hb hlt
+
+pub abs_sat_pw1 : (ity : IntTy) → is_signed_spec ity ≡ true → small_int ity ≡ true
+    → patch_word (BranchKind.Cond Cond.Ge) (pos (1 + length (imm_words 9 (signed_min_spec ity)) + 1 + 1 + length (imm_words 0 (signed_max_spec ity)) + 1 + 1)) ≡ some (abs_sat_ge_word ity)
+abs_sat_pw1 IntTy.I8 _ _ = refl
+abs_sat_pw1 IntTy.I16 _ _ = refl
+abs_sat_pw1 IntTy.I32 _ _ = refl
+abs_sat_pw1 IntTy.I64 _ _ = refl
+abs_sat_pw1 IntTy.U8 h _ = absurd (false≢true h)
+abs_sat_pw1 IntTy.U16 h _ = absurd (false≢true h)
+abs_sat_pw1 IntTy.U32 h _ = absurd (false≢true h)
+abs_sat_pw1 IntTy.U64 h _ = absurd (false≢true h)
+abs_sat_pw1 IntTy.U128 h _ = absurd (false≢true h)
+abs_sat_pw1 IntTy.I128 _ h = absurd (false≢true h)
+
+pub abs_sat_pw2 : (ity : IntTy) → is_signed_spec ity ≡ true → small_int ity ≡ true
+    → patch_word (BranchKind.Cond Cond.Ne) (pos (1 + length (imm_words 0 (signed_max_spec ity)) + 1)) ≡ some (abs_sat_ne_word ity)
+abs_sat_pw2 IntTy.I8 _ _ = refl
+abs_sat_pw2 IntTy.I16 _ _ = refl
+abs_sat_pw2 IntTy.I32 _ _ = refl
+abs_sat_pw2 IntTy.I64 _ _ = refl
+abs_sat_pw2 IntTy.U8 h _ = absurd (false≢true h)
+abs_sat_pw2 IntTy.U16 h _ = absurd (false≢true h)
+abs_sat_pw2 IntTy.U32 h _ = absurd (false≢true h)
+abs_sat_pw2 IntTy.U64 h _ = absurd (false≢true h)
+abs_sat_pw2 IntTy.U128 h _ = absurd (false≢true h)
+abs_sat_pw2 IntTy.I128 _ h = absurd (false≢true h)
 
 pub mode_cases : (m : Mode) → (m ≡ Mode.Strict) ⊎ ((m ≡ Mode.Wrapping) ⊎ ((m ≡ Mode.Saturating) ⊎ (m ≡ Mode.AnyNan)))
 mode_cases Mode.Strict = inl refl
