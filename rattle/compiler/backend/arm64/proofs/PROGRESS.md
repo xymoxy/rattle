@@ -107,7 +107,16 @@ Updated: 2026-12-20 (local branch `experiment/arm64-proof`).
 - Casts between floats and 128-bit integers in `emit_assign` are wrong, also in v0.1.3. Float to `i128`/`u128` stops at 64 bits (`1e20 as i128`), and 128 bits to a float rounds more than once or loses everything (`-1i128 as f64`).
 - From reading only: a saturating cast from `i128` to `u64` gives `u64::MAX` for numbers from 2^63 on.
 
+### Step 3.5b, first part: `ops.rt` tied to Stage 1 (`stage2/ops`)
+- `Arm64Ops` (Stage 1) loads as a logic library of Stage 2. The encoders have a second clause with the exact word (`encoders/specs/Words.antt`, written by `ops/words.py`), and `ops/build.py` writes the table from (operation, type) to the theorem of Stage 1 (`Bridge.antt`).
+- Covered: see `README.md`. `specs/Caller.antt` turns the contracts into `Execs` for `emit_assign`.
+- Checked: all 6 crates from an empty cache; 20 deliberate errors refused, the unchanged control admitted.
+- `prove_stage2.py ops` doesn't build the encoders again if they changed. Use `all` after a change to `ops/words.py`.
+
 ## Next
 
-- **Step 3.5b:** `emit.rt::emit_assign` (all 21 `Rvalue` arms, connecting Stage 1 scalar/128-bit/cast theorems via `ops.rt` contracts + FP `fmadd`/conversions).
-- **Step 3.6+:** `emit.rt` calls/control flow (`emit_intrinsic`, `measure_body`, `emit_body`, `compile_function`), optimizers (`copies.rt`, `copies/doubles.rt`, remaining `promote.rt`), vectors (`emit_vector`), Stage 3 (Linux & macOS).
+1. `ops.rt`, what the rest needs: numeric words for resolved branches (`resolve_labels` gives them only through `decode`), which needs word clauses for `b_rel`, `cbz`, `cbnz` and `b_cond`; and the exact words of `load_imm`. Then shifts, `Min`/`Max`, comparisons, saturation, division, casts, floats, 128 bits, atomics.
+2. 128-bit casts: fixed and partly proved on `proof/casts`.
+3. The real types of `mir` and `layout` in place of the stand-ins: on `proof/types`.
+4. `emit_assign`, with the real types and the contracts of `ops`.
+5. `emit_intrinsic`, `measure_body`, `emit_body`, `compile_function`, the optimizers (`copies.rt`, `copies/doubles.rt`, the rest of `promote.rt`), `emit_vector`, then Stage 3.
