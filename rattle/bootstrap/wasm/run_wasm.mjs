@@ -190,6 +190,12 @@ const imports = {
     mremap(oldPtr, oldLen, newLen) {
       return remapPages(oldPtr, oldLen, newLen);
     },
+    fmod(a, b) {
+      return a % b;
+    },
+    fmodf(a, b) {
+      return Math.fround(a % b);
+    },
   },
 };
 

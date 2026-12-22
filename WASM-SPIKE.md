@@ -179,3 +179,47 @@ Taban commit: `8f6f28985`
 - `check_native.py` her üç aşamada da hem `--baseline` hem `-O3` ile tamamen geçti.
 - 2. ve 3. aşama derleyicileri **bit bit aynı**: `f68c9ead263c26039248b32ae85a56d6b0c89f24b2e3f90506fca8c402b55a73`.
 - Yeni derleyici `build/rattle` olarak güncellendi.
+
+---
+
+# 3. Tur: Kök Neden Düzeltmeleri (`Vec`, `features`, `remainder`, `extremes`)
+
+## 1. Bulunan ve düzeltilen kök nedenler
+
+1. **`Intrinsic::WithAddr(ptr, new_addr)` hatası (`vec_test` + `features`):** Önceki turda `WithAddr` 2. argüman (`new_addr`) yerine 1. argümanı (`ptr`) döndürüyordu. Bu yüzden `Vec`/heap hizalama ve işaretçi aritmetiği bozuluyordu. Düzeltilince `push5`, `push10_loop`, `vec_test` (`--baseline` ve `-O3`) ve `sort5` (`v.sort_unstable()`) geçti; `features` 42'den 60'a (`core::spawn_thread`) ilerledi.
+2. **Bit-exact IEEE `fmod` (`remainder`):** `run_wasm.mjs`'de `env.fmod(a, b) = a % b` ve `env.fmodf(a, b) = Math.fround(a % b)` eklendi (`NUM_IMPORTS = 9`). `remainder` hem `--baseline` hem `-O3`'te `55` ile birebir geçti.
+3. **`VectorOp` tanılama çıktısı (`string_fmt`):** `string_fmt`'in tam hangi `VectorOp`'larda durduğu tespit edildi: `--baseline` → `VectorOp::EachLane`, `-O3` → `VectorOp::FromArray`.
+
+## 2. Geçen / Geçmeyen Tablosu (`check_wasm.py --native-suite --std-suite`: **11/24 PASS**)
+
+| Suite | Test | `--baseline` | `-O3` | Not |
+|---|---|---|---|---|
+| `std-suite` | `vec_test` | ✅ **PASS** (`171`, 159.732 B) | ✅ **PASS** (`171`, 179.903 B) | Gerçek `core..std`, `env.mmap`/`munmap`/`mremap` |
+| `std-suite` | `u128_test` | ✅ **PASS** (`42`, 1.664 B) | ✅ **PASS** (`42`, 1.522 B) | Gerçek stdlib |
+| `std-suite` | `string_fmt` | ❌ Derleme (`VectorOp::EachLane`) | ❌ Derleme (`VectorOp::FromArray`) | SIMD açılımı açık |
+| `std-suite` | `dyn_box` | ❌ Derleme (`TablePointer lookup failed`) | ❌ Derleme (`TablePointer lookup failed`) | `WithWitness`/tablo ortamı açık |
+| `std-suite` | `panic_test` | ⚠️ Trap (`arm=-5`, `wasm=4`) | ⚠️ Trap (`arm=-5`, `wasm=4`) | Aşağıya bakınız |
+| `native-suite` | `smoke` | ✅ **PASS** (`55`, exact stdout, 859 B) | ✅ **PASS** (`55`, exact stdout, 771 B) | |
+| `native-suite` | `registers` | ✅ **PASS** (`0`, 3.116 B) | ✅ **PASS** (`0`, 2.929 B) | |
+| `native-suite` | `remainder` | ✅ **PASS** (`55`, 1.866 B) | ✅ **PASS** (`55`, 1.718 B) | `env.fmod`/`fmodf` ile bit-exact |
+| `native-suite` | `extremes` | ❌ `DIFF` (trap `rc=4`, 3.453 B) | ✅ **PASS** (`55`, 4.946 B) | `--baseline` trap açık |
+| `native-suite` | `features` | ⚠️ `DIFF` (`rc=60`, 4.427 B) | ⚠️ `DIFF` (`rc=60`, 3.464 B) | **İlk 5 bölüm (dosya/bellek/atomik) geçti; `rc=60` `core::spawn_thread` (satır 111, kapsam dışı)** |
+| `native-suite` | `casts_rt` | ❌ `DIFF` (OOB trap, 20.395 B) | ❌ `DIFF` (OOB trap, 23.796 B) | Açık |
+| `native-suite` | `trait_objects` | ❌ Derleme (`failed to resolve MIR type`) | ❌ Derleme (`failed to resolve MIR type`) | `WithWitness` ortam örneklemesi açık |
+
+*(1. aşamanın 5 temel testi hâlâ 10/10 PASS; `push5`, `push10_loop` ve `sort5` de geçiyor.)*
+
+## 3. Açıklamalar (`panic_test`, `features`, `bench_vec`)
+
+- **`panic_test` (`arm=-5` vs `wasm=4`):** ARM64 `brk` komutuyla `SIGTRAP` (`-5`) üretiyor; WASM `unreachable` trap'i atıyor, Node bunu `WebAssembly.RuntimeError: unreachable` olarak yakaladığı için `run_wasm.mjs` çıkış kodu `4` dönüyor (POSIX negatif sinyalleri Node/tarayıcıda üretilemez). İki tarafta da `panic!` stderr'e mesaj basmadan doğrudan abort ediyor.
+- **`features` (`rc=60`):** Çıkış `42` dosya G/Ç değil, `WithAddr` hatasıymış. Düzeltmeden sonra `features` `check_pages_and_mem` dahil tüm tek iş parçacıklı bölümleri geçip doğrudan `core::spawn_thread(worker, arg, 0)` (satır 111) noktasında `60` döndürüyor.
+- **`bench_vec` (`sort_unstable` eşiği):** İkili arama sonucu `N=16` **PASS** (`arm=232, wasm=232`), `N=64` ve üstü `sort_unstable` içinde özyinelemeli trap (`rc=4`) veriyor.
+
+## 4. Mevcut Hedeflerin Doğrulaması (3. Tur)
+
+`python3 -B rattle/bootstrap/macos/rebuild_local.py -j 4` (sandbox dışında) — **başarıyla geçti** (6 dk 46 sn):
+
+- 1., 2. ve 3. aşama derlendi ve `codesign --verify` geçti.
+- `check_native.py` her üç aşamada da hem `--baseline` hem `-O3` ile tamamen geçti.
+- 2. ve 3. aşama derleyicileri **bit bit aynı**: `db8c41eb3d7a55890a02c452795bbf2bd609a6113775625587a3e903bb138931`.
+- Yeni derleyici `build/rattle` olarak güncellendi.

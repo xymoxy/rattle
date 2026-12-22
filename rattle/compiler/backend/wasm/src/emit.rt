@@ -5,9 +5,10 @@
 
 use crate::enc::*;
 use crate::{
-    CalleeKey, GLOBAL_SP, IMPORT_CLOCK_GETTIME_FN, IMPORT_EXIT_FN, IMPORT_GETRANDOM_FN,
-    IMPORT_MMAP_FN, IMPORT_MREMAP_FN, IMPORT_MUNMAP_FN, IMPORT_WRITE_FN, ModuleState, TABLE_HEAD,
-    align_up, is_word_type, materialize_static, materialize_tls, wasm_valtype,
+    CalleeKey, GLOBAL_SP, IMPORT_CLOCK_GETTIME_FN, IMPORT_EXIT_FN, IMPORT_FMOD_FN, IMPORT_FMODF_FN,
+    IMPORT_GETRANDOM_FN, IMPORT_MMAP_FN, IMPORT_MREMAP_FN, IMPORT_MUNMAP_FN, IMPORT_WRITE_FN,
+    ModuleState, TABLE_HEAD, align_up, is_word_type, materialize_static, materialize_tls,
+    wasm_valtype,
 };
 use base::ItemId;
 use layout::{Concrete, Environment, Types, View};
@@ -960,7 +961,34 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 Ok(())
             }
             Statement::Label(_) => Ok(()),
-            Statement::Vector(_, _) => Err(String::from("wasm64: SIMD VectorOp not implemented")),
+            Statement::Vector(dst, vop) => {
+                // Diagnostic error naming the exact VectorOp variant for Stage 3 implementation.
+                let kind = match vop {
+                    mir::VectorOp::EachLane(_) => "EachLane",
+                    mir::VectorOp::AllOnesIf(_) => "AllOnesIf",
+                    mir::VectorOp::LaneIndices => "LaneIndices",
+                    mir::VectorOp::Select(_, _, _) => "Select",
+                    mir::VectorOp::Fold(_, _, _) => "Fold",
+                    mir::VectorOp::GetLane(_, _) => "GetLane",
+                    mir::VectorOp::SetLane(_, _, _) => "SetLane",
+                    mir::VectorOp::Shuffle(_, _, _) => "Shuffle",
+                    mir::VectorOp::ShuffleBy(_, _, _) => "ShuffleBy",
+                    mir::VectorOp::Swizzle(_, _, _) => "Swizzle",
+                    mir::VectorOp::ToBools(_) => "ToBools",
+                    mir::VectorOp::ToBitmask(_) => "ToBitmask",
+                    mir::VectorOp::FromArray(_) => "FromArray",
+                    mir::VectorOp::ToArray(_) => "ToArray",
+                    mir::VectorOp::Reinterpret(_) => "Reinterpret",
+                    mir::VectorOp::MaskedLoad(_, _, _) => "MaskedLoad",
+                    mir::VectorOp::Gather(_, _, _) => "Gather",
+                    mir::VectorOp::MaskedStore(_, _, _) => "MaskedStore",
+                    mir::VectorOp::Scatter(_, _, _) => "Scatter",
+                    mir::VectorOp::Sha256Rounds(_, _) => "Sha256Rounds",
+                    mir::VectorOp::Sha256Schedule(_) => "Sha256Schedule",
+                };
+                let _ = dst;
+                Err(format!("wasm64: SIMD VectorOp::{kind} not implemented"))
+            }
         }
     }
 
@@ -2231,19 +2259,8 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     BinaryOp::Mul(_) => self.code.push(if is_f64 { OP_F64_MUL } else { OP_F32_MUL }),
                     BinaryOp::Div(_) => self.code.push(if is_f64 { OP_F64_DIV } else { OP_F32_DIV }),
                     BinaryOp::Rem(_) => {
-                        // IEEE fmod: a - trunc(a / b) * b
-                        let fa = self.alloc_extra_local(vt);
-                        let fb = self.alloc_extra_local(vt);
-                        emit_local_set(&mut self.code, fb);
-                        emit_local_set(&mut self.code, fa);
-                        emit_local_get(&mut self.code, fa);
-                        emit_local_get(&mut self.code, fa);
-                        emit_local_get(&mut self.code, fb);
-                        self.code.push(if is_f64 { OP_F64_DIV } else { OP_F32_DIV });
-                        self.code.push(if is_f64 { OP_F64_TRUNC } else { OP_F32_TRUNC });
-                        emit_local_get(&mut self.code, fb);
-                        self.code.push(if is_f64 { OP_F64_MUL } else { OP_F32_MUL });
-                        self.code.push(if is_f64 { OP_F64_SUB } else { OP_F32_SUB });
+                        // Bit-exact IEEE fmod via host env.fmod / env.fmodf.
+                        emit_call(&mut self.code, if is_f64 { IMPORT_FMOD_FN } else { IMPORT_FMODF_FN });
                     }
                     BinaryOp::Min(_) => {
                         // Keeps first operand when neither is less (handles +0.0/-0.0), ignores NaN.
@@ -2738,12 +2755,21 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         let mut it = args.clone();
         match intr {
             Intrinsic::Addr
-            | Intrinsic::WithAddr
             | Intrinsic::ExposeProvenance
             | Intrinsic::WithExposedProvenance
             | Intrinsic::BlackBox(_) => {
                 if let Some(a) = it.next() {
                     let (src_vt, _) = self.emit_operand(a)?;
+                    self.coerce_valtype(src_vt, dst_info.valtype);
+                    emit_local_set(&mut self.code, dst_info.wasm_idx);
+                }
+                Ok(())
+            }
+            Intrinsic::WithAddr => {
+                // WithAddr(ptr, new_addr) -> returns new_addr (2nd argument).
+                let _ptr = it.next();
+                if let Some(addr_op) = it.next() {
+                    let (src_vt, _) = self.emit_operand(addr_op)?;
                     self.coerce_valtype(src_vt, dst_info.valtype);
                     emit_local_set(&mut self.code, dst_info.wasm_idx);
                 }

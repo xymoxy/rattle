@@ -28,7 +28,9 @@ pub const IMPORT_GETRANDOM_FN: u32 = 3;
 pub const IMPORT_MMAP_FN: u32 = 4;
 pub const IMPORT_MUNMAP_FN: u32 = 5;
 pub const IMPORT_MREMAP_FN: u32 = 6;
-pub const NUM_IMPORTS: u32 = 7;
+pub const IMPORT_FMOD_FN: u32 = 7;
+pub const IMPORT_FMODF_FN: u32 = 8;
+pub const NUM_IMPORTS: u32 = 9;
 
 pub const GLOBAL_SP: u32 = 0;
 pub const GLOBAL_HEAP: u32 = 1;
@@ -127,6 +129,10 @@ impl ModuleState {
         let _ = st.intern_type(&[VAL_I64, VAL_I64], &[VAL_I64]);
         // Type 6: (i64, i64, i64) -> (i64)  for env.mremap
         let _ = st.intern_type(&[VAL_I64, VAL_I64, VAL_I64], &[VAL_I64]);
+        // Type 7: (f64, f64) -> (f64)  for env.fmod
+        let _ = st.intern_type(&[VAL_F64, VAL_F64], &[VAL_F64]);
+        // Type 8: (f32, f32) -> (f32)  for env.fmodf
+        let _ = st.intern_type(&[VAL_F32, VAL_F32], &[VAL_F32]);
         // Reserve slot 0 in funcref table for trap stub (patched once trap_func_idx is assigned)
         st.func_table.push(0);
         st
@@ -750,7 +756,7 @@ pub fn compile_program(
     // Section 2: Import (env.exit, write, clock_gettime, getrandom, mmap, munmap, mremap)
     sec.clear();
     write_uleb(&mut sec, NUM_IMPORTS as u64);
-    let import_specs: [(&str, u64); 7] = [
+    let import_specs: [(&str, u64); 9] = [
         ("exit", 0),
         ("write", 1),
         ("clock_gettime", 2),
@@ -758,6 +764,8 @@ pub fn compile_program(
         ("mmap", 4),
         ("munmap", 5),
         ("mremap", 6),
+        ("fmod", 7),
+        ("fmodf", 8),
     ];
     i = 0;
     while i < import_specs.len() {
