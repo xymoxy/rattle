@@ -186,6 +186,30 @@ pub enum Target {
     X86_64Linux,
 }
 
+/// What `cfg` says about it.
+impl Target {
+    pub fn arch(self) -> &'static str {
+        match self {
+            Target::Arm64Macos | Target::Arm64Linux => "aarch64",
+            Target::X86_64Linux => "x86_64",
+        }
+    }
+
+    pub fn os(self) -> &'static str {
+        match self {
+            Target::Arm64Macos => "macos",
+            Target::Arm64Linux | Target::X86_64Linux => "linux",
+        }
+    }
+
+    pub fn vendor(self) -> &'static str {
+        match self {
+            Target::Arm64Macos => "apple",
+            Target::Arm64Linux | Target::X86_64Linux => "unknown",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Arm64Cpu {
     Armv80A,

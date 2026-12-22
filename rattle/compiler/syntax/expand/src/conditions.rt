@@ -33,6 +33,10 @@ pub struct Configuration {
     /// Each value for which `feature = ".."` holds.
     pub features: Vec<String>,
     pub has_debug_assertions: bool,
+    /// What `target_arch`, `target_os` and `target_vendor` equal.
+    pub target_arch: &'static str,
+    pub target_os: &'static str,
+    pub target_vendor: &'static str,
     /// The year of the edition that its `.rs` files are written for.
     pub edition: u16,
     /// What `env!` finds: each name, with its value.
@@ -48,6 +52,9 @@ impl Configuration {
             tests,
             features: Vec::new(),
             has_debug_assertions: true,
+            target_arch: "x86_64",
+            target_os: "linux",
+            target_vendor: "unknown",
             edition: Configuration::NEWEST_EDITION,
             variables: Vec::new(),
             tests_below: Vec::new(),
@@ -145,13 +152,13 @@ fn has_value(configuration: &Configuration, name: &str, value: &str) -> bool {
         "feature" => configuration.has_feature(value),
         "panic" => value == "abort",
         "target_abi" | "target_env" => value.is_empty(),
-        "target_arch" => value == "x86_64",
+        "target_arch" => value == configuration.target_arch,
         "target_endian" => value == "little",
         "target_family" => value == "unix",
         "target_has_atomic" => matches!(value, "8" | "16" | "32" | "64" | "ptr"),
-        "target_os" => value == "linux",
+        "target_os" => value == configuration.target_os,
         "target_pointer_width" => value == "64",
-        "target_vendor" => value == "unknown",
+        "target_vendor" => value == configuration.target_vendor,
         _ => false,
     }
 }

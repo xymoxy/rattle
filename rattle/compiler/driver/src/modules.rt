@@ -321,6 +321,13 @@ impl Session {
         self.configuration.has_debug_assertions = are_on;
     }
 
+    /// And here. They are what `cfg` compares `target_arch`, `target_os` and `target_vendor` with.
+    pub fn set_target(&mut self, arch: &'static str, os: &'static str, vendor: &'static str) {
+        self.configuration.target_arch = arch;
+        self.configuration.target_os = os;
+        self.configuration.target_vendor = vendor;
+    }
+
     /// And here.
     pub fn set_edition(&mut self, year: Option<u16>) {
         if let Some(year) = year {

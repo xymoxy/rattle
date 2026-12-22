@@ -489,6 +489,8 @@ fn load(
     session.find_tests_below();
     session.set_features(arguments.features_of(arguments.crate_name));
     session.set_debug_assertions(arguments.has_debug_assertions(arguments.crate_name));
+    let target = arguments.target;
+    session.set_target(target.arch(), target.os(), target.vendor());
     session.set_edition(arguments.edition_of(arguments.crate_name));
     session.set_variables(arguments.variables_of(arguments.crate_name));
     session.set_may_be_library(has_name(&arguments.library_crates, arguments.crate_name));

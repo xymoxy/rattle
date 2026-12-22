@@ -42,6 +42,8 @@ for program in suite:linux_arm64_suite fs_test:fs_test casts:casts remainder:rem
   build "$name" "$source" "$name-baseline" --baseline
   build "$name" "$source" "$name-o3" -O3 --whole-program --no-fallback
 done
+build target_cfg "$TESTS/target_cfg/src/main.rs" target_cfg-baseline --baseline
+build target_cfg "$TESTS/target_cfg/src/main.rs" target_cfg-o3 -O3 --whole-program --no-fallback
 build cpu_lse "$TESTS/arm64_cpu_lse/src/main.rt" cpu_lse-lse --cpu armv8.1-lse
 
 # Dynamic programs: glibc's loader by default, and musl's.

@@ -159,6 +159,8 @@ def prove_standalone(
     cmd_thm = [
         str(rattle),
         "theorem",
+        "--target",
+        target,
         "--crate-name",
         crate_name,
         "--output",

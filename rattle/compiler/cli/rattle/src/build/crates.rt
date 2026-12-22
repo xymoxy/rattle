@@ -3,7 +3,7 @@
 
 //! The crates that the command line lists.
 
-use cli::arguments::{Arguments, has_name, name_and_path, parse_name};
+use cli::arguments::{Arguments, Target, has_name, name_and_path, parse_name};
 use cli::disk;
 use link_versions::Versions;
 use mir_library::Layouts;
@@ -22,6 +22,7 @@ pub struct Crate<'a> {
     pub below: Vec<usize>,
     pub features: Vec<String>,
     pub has_debug_assertions: bool,
+    pub target: Target,
     pub edition: Option<u16>,
     pub variables: Vec<(String, String)>,
     pub is_library: bool,
@@ -220,6 +221,7 @@ fn parse_one<'a>(
         path,
         features: arguments.features_of(name),
         has_debug_assertions: arguments.has_debug_assertions(name),
+        target: arguments.target,
         edition: arguments.edition_of(name),
         variables: arguments.variables_of(name),
         is_library: has_name(&arguments.library_crates, name),
