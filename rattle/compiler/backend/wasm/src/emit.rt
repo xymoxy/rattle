@@ -1269,6 +1269,55 @@ impl<'a, 'b> FnCtx<'a, 'b> {
     }
 
     #[partial]
+    fn emit_mask_lane_i64(&mut self, mask: mir::Mask, i: u64) -> Result<(), String> {
+        let tmp = self.alloc_extra_local(VAL_I64);
+        match mask {
+            mir::Mask::TrueLanes(op) => {
+                self.load_lane_i64(op, i, tmp)?;
+                emit_local_get(&mut self.code, tmp);
+                emit_i64_const(&mut self.code, 0);
+                self.code.push(OP_I64_NE);
+                self.code.push(OP_I64_EXTEND_I32_U);
+            }
+            mir::Mask::TopBits(op) => {
+                let mty = match op {
+                    Operand::Copy(l) => self.local_info(l).ty,
+                    Operand::Constant(ty, _) | Operand::WideConstant(ty, _) => self.resolve_ty(ty)?,
+                };
+                let lsz = match self.types.view(mty) {
+                    View::Simd(lane_ty, _) => self.ty_size(lane_ty).max(1),
+                    _ => 1,
+                };
+                let shift = (lsz.wrapping_mul(8).wrapping_sub(1)) as i64;
+                self.load_lane_i64(op, i, tmp)?;
+                emit_local_get(&mut self.code, tmp);
+                if shift > 0 {
+                    emit_i64_const(&mut self.code, shift);
+                    self.code.push(OP_I64_SHR_U);
+                }
+                emit_i64_const(&mut self.code, 1);
+                self.code.push(OP_I64_AND);
+            }
+            mir::Mask::SetBits(op) => {
+                let _ = self.emit_operand_i64(op)?;
+                if i > 0 {
+                    emit_i64_const(&mut self.code, i as i64);
+                    self.code.push(OP_I64_SHR_U);
+                }
+                emit_i64_const(&mut self.code, 1);
+                self.code.push(OP_I64_AND);
+            }
+            mir::Mask::FirstLanes(op) => {
+                emit_i64_const(&mut self.code, i as i64);
+                let _ = self.emit_operand_i64(op)?;
+                self.code.push(OP_I64_LT_U);
+                self.code.push(OP_I64_EXTEND_I32_U);
+            }
+        }
+        Ok(())
+    }
+
+    #[partial]
     fn emit_vector(&mut self, dst: Local, vop: mir::VectorOp<'_>) -> Result<(), String> {
         let dst_info = self.local_info(dst);
         let all_ones = matches!(vop, mir::VectorOp::AllOnesIf(_));
@@ -1535,7 +1584,66 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 }
                 Ok(())
             }
-            _ => Err(String::from("wasm64: unsupported SIMD VectorOp variant")),
+            mir::VectorOp::LaneIndices => {
+                if let View::Simd(lane_ty, count) = self.types.view(dst_info.ty) {
+                    let lsz = self.ty_size(lane_ty).max(1);
+                    let mut i: u64 = 0;
+                    while i < count {
+                        emit_local_get(&mut self.code, dst_info.wasm_idx);
+                        emit_i64_const(&mut self.code, i as i64);
+                        emit_store_sized(&mut self.code, lsz, i.wrapping_mul(lsz));
+                        i = i.wrapping_add(1);
+                    }
+                }
+                Ok(())
+            }
+            mir::VectorOp::Select(mask, a_op, b_op) => {
+                if let View::Simd(lane_ty, count) = self.types.view(dst_info.ty) {
+                    let lsz = self.ty_size(lane_ty).max(1);
+                    let cond_tmp = self.alloc_extra_local(VAL_I64);
+                    let a_tmp = self.alloc_extra_local(VAL_I64);
+                    let b_tmp = self.alloc_extra_local(VAL_I64);
+                    let mut i: u64 = 0;
+                    while i < count {
+                        self.emit_mask_lane_i64(mask, i)?;
+                        emit_local_set(&mut self.code, cond_tmp);
+                        self.load_lane_i64(a_op, i, a_tmp)?;
+                        self.load_lane_i64(b_op, i, b_tmp)?;
+                        emit_local_get(&mut self.code, dst_info.wasm_idx);
+                        emit_local_get(&mut self.code, a_tmp);
+                        emit_local_get(&mut self.code, b_tmp);
+                        emit_local_get(&mut self.code, cond_tmp);
+                        self.code.push(OP_I32_WRAP_I64);
+                        self.code.push(OP_SELECT);
+                        emit_store_sized(&mut self.code, lsz, i.wrapping_mul(lsz));
+                        i = i.wrapping_add(1);
+                    }
+                }
+                Ok(())
+            }
+            mir::VectorOp::ToBools(mask) => {
+                if let View::Simd(lane_ty, count) = self.types.view(dst_info.ty) {
+                    let lsz = self.ty_size(lane_ty).max(1);
+                    let mut i: u64 = 0;
+                    while i < count {
+                        emit_local_get(&mut self.code, dst_info.wasm_idx);
+                        self.emit_mask_lane_i64(mask, i)?;
+                        emit_store_sized(&mut self.code, lsz, i.wrapping_mul(lsz));
+                        i = i.wrapping_add(1);
+                    }
+                }
+                Ok(())
+            }
+            mir::VectorOp::Fold(..) => Err(String::from("wasm64: unsupported VectorOp::Fold")),
+            mir::VectorOp::Shuffle(..) => Err(String::from("wasm64: unsupported VectorOp::Shuffle")),
+            mir::VectorOp::ShuffleBy(..) => Err(String::from("wasm64: unsupported VectorOp::ShuffleBy")),
+            mir::VectorOp::Swizzle(..) => Err(String::from("wasm64: unsupported VectorOp::Swizzle")),
+            mir::VectorOp::MaskedLoad(..) => Err(String::from("wasm64: unsupported VectorOp::MaskedLoad")),
+            mir::VectorOp::Gather(..) => Err(String::from("wasm64: unsupported VectorOp::Gather")),
+            mir::VectorOp::MaskedStore(..) => Err(String::from("wasm64: unsupported VectorOp::MaskedStore")),
+            mir::VectorOp::Scatter(..) => Err(String::from("wasm64: unsupported VectorOp::Scatter")),
+            mir::VectorOp::Sha256Rounds(..) => Err(String::from("wasm64: unsupported VectorOp::Sha256Rounds")),
+            mir::VectorOp::Sha256Schedule(..) => Err(String::from("wasm64: unsupported VectorOp::Sha256Schedule")),
         }
     }
 
