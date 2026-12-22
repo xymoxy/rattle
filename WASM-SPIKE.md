@@ -1,11 +1,11 @@
 # Rattle WASM Spike Raporu (`wasm64`)
 
-> **Güncel Özet (6. tur sonu):**
-> - **Testler:** `check_wasm.py --native-suite --std-suite`: **18/24 PASS** (`--std-suite` **10/10 PASS**: `vec_test`, `string_fmt`, `dyn_box`, `u128_test`, `panic_test`; `native-suite` **8/14 PASS**: `smoke`, `registers`, `remainder`, `extremes` hem `--baseline` hem `-O3`).
-> - **Hız (`-O3`, sıcak medyan vs `arm64-macos`):** `bench_vec` 1M **75,6 ms** vs 102,1 ms (1,35× hızlı), `bench_big` **78,05 ms** vs 209,1 ms (2,68× hızlı), `fmod_10M` **209,2 ms** vs 766,2 ms (3,66× hızlı), `bench_str` 100K `format!` **30,8 ms** vs 14,8 ms (2,08× yavaş; `mmap`: 7 / `munmap`: 5, sorun JS çağrısı değil CPU/skaler SIMD).
-> - **Mevcut hedefler:** `rebuild_local.py -j 4` tüm aşamalarda geçti, 2. ve 3. aşama bit bit aynı (`2865201b275872c6593cffbb4329635e5aaaef11aa59d3fc8eaac0bec2eaf0ce`).
-> - **Kalan işler:** `casts_rt` (OOB trap giderildi, 30K iterasyon bitiyor, `h[1]` eşleşti; 128-bit↔float ve saturating cast hassasiyeti kaldı), `trait_objects` (`WithWitness` özyinelemeli `Wrapped<T>` / `dispatch.rt`), `features` (iş parçacığı `core::spawn_thread`, kapsam dışı), `bench_str` için `v128` SIMD.
-> - **Tahmin:** Tam tek iş parçacıklı `wasm64` portu (tarayıcı/oyun köprüsü hariç) ~**3–5 gün** ek iş gerektirir (tahmin).
+> **Güncel Özet (7. tur sonu):**
+> - **Testler:** `check_wasm.py --native-suite --std-suite`: **22/24 PASS** (tek iş parçacıklı tüm testler geçti; `--std-suite` **10/10 PASS**, `native-suite` **12/14 PASS**: `smoke`, `registers`, `remainder`, `extremes`, `casts_rt`, `trait_objects` hem `--baseline` hem `-O3`). Kalan tek fark `features` x2 (`rc=60`, `core::spawn_thread` — iş parçacıkları kapsam dışı).
+> - **Hız (`-O3`, sıcak medyan vs `arm64-macos`):** `bench_vec` 1M **75,6 ms** vs 102,1 ms (1,35× hızlı), `bench_big` **78,05 ms** vs 209,1 ms (2,68× hızlı), `fmod_10M` **209,2 ms** vs 766,2 ms (3,66× hızlı), `bench_str` 100K `format!` **16,74 ms** vs 15,87 ms (1,05× — **30,8 ms'den 1,84× hızlandı**, ARM64 ile neredeyse eşit).
+> - **Mevcut hedefler:** `rebuild_local.py -j 4` tüm aşamalarda geçti, 2. ve 3. aşama bit bit aynı (`bc57d09d907ba7aa507130716f836356bc3cdf7f3d7dda93b1948db1ce3a0f93`).
+> - **Kalan işler:** Yalnızca iş parçacıkları (`features` — `SharedArrayBuffer` / WASM threads proposal, kapsam dışı) ve tarayıcı/WASI host köprüsü.
+> - **Durum:** Tek iş parçacıklı `wasm64` çekirdeği tüm `std` ve `native` testlerini geçti; bir sonraki mantıklı adım WASI / tarayıcı köprüsü veya isteğe bağlı threads desteğidir.
 
 Tarih: 2026-12-22
 Dal: `experiment/wasm` (taban: `origin/main` `a841c50c1`)
@@ -375,4 +375,50 @@ ARM64 (`rattle/compiler/backend/arm64/src/emit.rt`) `WithWitness` açılımları
 - 1., 2. ve 3. aşama derlendi ve `codesign --verify` geçti.
 - `check_native.py` her üç aşamada da hem `--baseline` hem `-O3` ile tamamen geçti.
 - 2. ve 3. aşama derleyicileri **bit bit aynı**: `2865201b275872c6593cffbb4329635e5aaaef11aa59d3fc8eaac0bec2eaf0ce`.
+- Yeni derleyici `build/rattle` olarak güncellendi.
+
+---
+
+# 7. Tur: `bench_str` SIMD128, `casts_rt` 128-bit Cast ve `trait_objects` (22/24 PASS)
+
+## 1. `bench_str` (`format!`) hızlandırması: **30,8 ms → 16,74 ms** (1,84×)
+
+- `rattle/compiler/backend/wasm/src/enc.rt`: `simd128` (`0xFD` önekli) talimat kodlayıcıları eklendi (`v128.load/store`, `i8x16.splat`, `i8x16.eq/ne/lt/le/gt/ge`, `i8x16.bitmask`, `i8x16.add/sub/neg`, `v128.and/or/xor/not`).
+- `rattle/compiler/backend/wasm/src/emit.rt`:
+  - `emit_copy_bytes` küçük sabit uzunluklar için (`1, 2, 4, 8, 16, 24, 32` byte) doğrudan `i64`/`v128` load+store olarak açıldı (`memory.copy` çağrı yükü kaldırıldı; 16/24/32 byte `String`/`Vec`/dilim kopyalarında büyük kazanç).
+  - `emit_vector` içinde 16×8-bit vektörler (`View::Simd(_, 16)`) için yerel `v128` SIMD yolu eklendi (`ToBitmask`, `EachLane`, `AllOnesIf`).
+- **Ölçüm (`-O3`, 5 koşu medyan, `100K format!`):**
+  - `arm64-macos`: **15,87 ms**
+  - `wasm64` toplam (Node açılışı dahil): 59,3 ms → **49,02 ms**
+  - `wasm64` sıcak: 30,8 ms → **16,74 ms** (1,84× hızlanma, ARM64'ün sadece %5 gerisinde).
+
+## 2. `casts_rt`: **PASS (`55 == 55`)** hem `--baseline` hem `-O3`
+
+- `arm64/src/ops.rt` (1610–1789) içindeki `emit_cast_128`, `emit_float_to_128` ve `emit_128_to_float` bit-birebir `wasm64`'e taşındı (`emit_cast` artık `saturating: bool` alıyor).
+- `load_u128_into` içinde `Operand::Copy(l)` dalındaki hata düzeltildi: 128-bit olmayan kaydırma sayıları (`u32`, `i32`, `usize`) artık bellek adresi gibi dereference edilmiyor.
+- `is_nan` karşılaştırma sonucu `VAL_I32` yerelinde tutuluyor.
+- **Sonuç:** `h[0]..h[5]` tamamı ARM64 ile bit-birebir eşleşti (`rc=55`).
+
+## 3. `trait_objects`: **PASS (`42 == 42`)** hem `--baseline` hem `-O3`
+
+- `is_excused` / `has_excused_term` eklendi: derinlik sınırını aşan özyinelemeli `Wrapped<T>` fonksiyonları derleme hatası yerine doğru imzaya (`sret` + param/result tipleri eşleşerek) sahip `OP_UNREACHABLE` trap stub'ına derleniyor.
+- `WithWitness` sabit-nokta yeniden derleme (`with_witness_sites`) eklendi: sonradan keşfedilen witness'lar (ör. `Wrapped^7<Square>`) varsa ilgili fonksiyonlar yeniden üretiliyor.
+- `emit_call` içine `dyn` generic metod dispatch eklendi (`FromTable` / `TablePart` ile `extra_args.len() != 0`, `Tree::walk<V>` için).
+- `Intrinsic::Wide` içinde word sonuçlu (`(u32, bool)` vb., `dst_info.is_word == true`) checked aritmetik yazma yolu düzeltildi (`names * 10`, `Square::area()` `self.0 * self.0`).
+- **Sonuç:** Tüm 7 alt kontrol (`upcasts`, `boxes`, `ways_out`, `pairs`, `closures`, `deeper`, `generic_methods`) geçti (`rc=42`).
+
+## 4. Test Özeti (7. Tur)
+
+`python3 -B rattle/bootstrap/wasm/check_wasm.py --native-suite --std-suite`: **22/24 PASS**
+- `--std-suite` (**10/10 PASS**): `vec_test`, `string_fmt`, `dyn_box`, `u128_test`, `panic_test` (`--baseline` ve `-O3`).
+- `--native-suite` (**12/14 PASS**): `smoke`, `registers`, `remainder`, `extremes`, `casts_rt`, `trait_objects` (`--baseline` ve `-O3`).
+- Kalan tek fark: `features` x2 (`rc=60`, `core::spawn_thread` — iş parçacıkları kapsam dışı).
+
+## 5. Mevcut Hedeflerin Doğrulaması (7. Tur)
+
+`python3 -B rattle/bootstrap/macos/rebuild_local.py -j 4` (sandbox dışında) — **başarıyla geçti** (6 dk 26 sn):
+
+- 1., 2. ve 3. aşama derlendi ve `codesign --verify` geçti.
+- `check_native.py` her üç aşamada da hem `--baseline` hem `-O3` ile tamamen geçti.
+- 2. ve 3. aşama derleyicileri **bit bit aynı**: `bc57d09d907ba7aa507130716f836356bc3cdf7f3d7dda93b1948db1ce3a0f93`.
 - Yeni derleyici `build/rattle` olarak güncellendi.

@@ -436,3 +436,44 @@ pub fn emit_trunc_sat_i64(out: &mut Vec<u8>, is_f64: bool, is_signed: bool) {
     };
     out.push(sub);
 }
+
+// SIMD128 (0xFD prefix) encodings
+pub const SIMD_V128_LOAD: u64 = 0x00;
+pub const SIMD_V128_STORE: u64 = 0x0B;
+pub const SIMD_I8X16_SPLAT: u64 = 0x0F;
+pub const SIMD_I8X16_EQ: u64 = 0x23;
+pub const SIMD_I8X16_NE: u64 = 0x24;
+pub const SIMD_I8X16_LT_S: u64 = 0x25;
+pub const SIMD_I8X16_LT_U: u64 = 0x26;
+pub const SIMD_I8X16_GT_S: u64 = 0x27;
+pub const SIMD_I8X16_GT_U: u64 = 0x28;
+pub const SIMD_I8X16_LE_S: u64 = 0x29;
+pub const SIMD_I8X16_LE_U: u64 = 0x2A;
+pub const SIMD_I8X16_GE_S: u64 = 0x2B;
+pub const SIMD_I8X16_GE_U: u64 = 0x2C;
+pub const SIMD_V128_NOT: u64 = 0x4D;
+pub const SIMD_V128_AND: u64 = 0x4E;
+pub const SIMD_V128_OR: u64 = 0x50;
+pub const SIMD_V128_XOR: u64 = 0x51;
+pub const SIMD_I8X16_NEG: u64 = 0x61;
+pub const SIMD_I8X16_BITMASK: u64 = 0x64;
+pub const SIMD_I8X16_ADD: u64 = 0x6E;
+pub const SIMD_I8X16_SUB: u64 = 0x71;
+
+#[partial]
+pub fn emit_simd(out: &mut Vec<u8>, sub: u64) {
+    out.push(0xFD);
+    write_uleb(out, sub);
+}
+
+#[partial]
+pub fn emit_v128_load(out: &mut Vec<u8>, offset: u64) {
+    emit_simd(out, SIMD_V128_LOAD);
+    emit_memarg(out, 0, offset);
+}
+
+#[partial]
+pub fn emit_v128_store(out: &mut Vec<u8>, offset: u64) {
+    emit_simd(out, SIMD_V128_STORE);
+    emit_memarg(out, 0, offset);
+}

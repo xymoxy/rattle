@@ -94,6 +94,9 @@ pub struct ModuleState {
     pub relocs: Vec<(usize, StaticReloc)>, // (byte offset in data_buf, reloc)
     pub compiled: Vec<CompiledFunc>,
     pub trap_func_idx: u32,
+    /// Functions containing `WithWitness` and the witness counts seen when compiled.
+    pub with_witness_sites: HashMap<u32, Vec<(ItemId, usize)>>,
+    pub cur_func_idx: u32,
 }
 
 impl ModuleState {
@@ -114,6 +117,8 @@ impl ModuleState {
             relocs: Vec::new(),
             compiled: Vec::new(),
             trap_func_idx: 0,
+            with_witness_sites: HashMap::new(),
+            cur_func_idx: 0,
         };
         // Type 0: (i32) -> ()  for env.exit
         let _ = st.intern_type(&[VAL_I32], &[]);
@@ -617,39 +622,78 @@ pub fn compile_program(
 
     let main_func_idx = state.intern_callee(main_id, Vec::new());
 
-    // Monomorphization worklist loop (functions + tables)
-    while !state.worklist.is_empty() || !state.table_queue.is_empty() {
-        while !state.worklist.is_empty() {
-            let idx = state.worklist.remove(0);
-            let entry_pos = idx.wrapping_sub(NUM_IMPORTS) as usize;
-            let callee = match state.func_entries.get(entry_pos).cloned() {
-                Some(c) => c,
-                None => return Err(String::from("wasm64: internal worklist mismatch")),
-            };
-            let compiled = emit::compile_function(
-                &callee,
-                &funcs,
-                &statics,
-                &tls_locals,
-                &mut types,
-                &mut state,
-            )?;
-            while state.compiled.len() < entry_pos {
-                state.compiled.push(CompiledFunc {
-                    type_idx: 0,
-                    locals: Vec::new(),
-                    code: Vec::new(),
-                });
+    // Monomorphization worklist loop (functions + tables + WithWitness fixed-point)
+    let mut ww_rounds: u32 = 0;
+    loop {
+        while !state.worklist.is_empty() || !state.table_queue.is_empty() {
+            while !state.worklist.is_empty() {
+                let idx = state.worklist.remove(0);
+                let entry_pos = idx.wrapping_sub(NUM_IMPORTS) as usize;
+                let callee = match state.func_entries.get(entry_pos).cloned() {
+                    Some(c) => c,
+                    None => return Err(String::from("wasm64: internal worklist mismatch")),
+                };
+                state.cur_func_idx = idx;
+                let _ = state.with_witness_sites.remove(&idx);
+                let compiled = emit::compile_function(
+                    &callee,
+                    &funcs,
+                    &statics,
+                    &tls_locals,
+                    &mut types,
+                    &mut state,
+                )?;
+                while state.compiled.len() < entry_pos {
+                    state.compiled.push(CompiledFunc {
+                        type_idx: 0,
+                        locals: Vec::new(),
+                        code: Vec::new(),
+                    });
+                }
+                if entry_pos == state.compiled.len() {
+                    state.compiled.push(compiled);
+                } else if let Some(slot) = state.compiled.get_mut(entry_pos) {
+                    *slot = compiled;
+                }
             }
-            if entry_pos == state.compiled.len() {
-                state.compiled.push(compiled);
-            } else if let Some(slot) = state.compiled.get_mut(entry_pos) {
-                *slot = compiled;
+            while !state.table_queue.is_empty() {
+                let target = state.table_queue.remove(0);
+                materialize_table(target, &mut types, &mut state);
             }
         }
-        while !state.table_queue.is_empty() {
-            let target = state.table_queue.remove(0);
-            materialize_table(target, &mut types, &mut state);
+        // Re-emit any function whose `WithWitness` saw fewer witnesses than now exist.
+        let mut stale: Vec<u32> = Vec::new();
+        for (&fidx, sites) in &state.with_witness_sites {
+            let mut needs_recompile = false;
+            let mut si: usize = 0;
+            while si < sites.len() {
+                if let Some(&(tid, seen_len)) = sites.get(si) {
+                    let cur_len = state
+                        .witnesses_by_trait
+                        .get(&tid)
+                        .map(|v| v.len())
+                        .unwrap_or(0);
+                    if cur_len > seen_len {
+                        needs_recompile = true;
+                        break;
+                    }
+                }
+                si = si.wrapping_add(1);
+            }
+            if needs_recompile {
+                stale.push(fidx);
+            }
+        }
+        if stale.is_empty() || ww_rounds >= 32 {
+            break;
+        }
+        ww_rounds = ww_rounds.wrapping_add(1);
+        let mut k: usize = 0;
+        while k < stale.len() {
+            if let Some(&fidx) = stale.get(k) {
+                state.worklist.push(fidx);
+            }
+            k = k.wrapping_add(1);
         }
     }
 

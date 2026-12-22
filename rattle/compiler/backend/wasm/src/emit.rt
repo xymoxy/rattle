@@ -11,7 +11,7 @@ use crate::{
     wasm_valtype,
 };
 use base::ItemId;
-use layout::{Concrete, Environment, Types, View};
+use layout::{Concrete, Environment, Error, Types, View};
 use mir::{
     BinaryOp, Body, BulkOp, Declaration, Format, FunctionRef, GenericArg, Generics, ImplConstant,
     IntTy, Intrinsic, List, Local, Operand, PackedDeclaration, PackedFunction, Place, Projection,
@@ -216,15 +216,90 @@ fn emit_store_sized(code: &mut Vec<u8>, size: u64, offset: u64) {
     }
 }
 
+fn is_excused(error: Error) -> bool {
+    !matches!(error, Error::Missing(_))
+}
+
+#[partial]
+fn has_excused_term(types: &mut Types<'_>, env: &Environment) -> bool {
+    let mut i: u32 = 0;
+    while i < env.len() {
+        let error = match env.lookup(i) {
+            Ok(value) => match types.view(value) {
+                View::Witness(_) | View::Const(_) => None,
+                _ => types.layout(value).err(),
+            },
+            Err(error) => Some(error),
+        };
+        if matches!(error, Some(error) if is_excused(error)) {
+            return true;
+        }
+        i = i.wrapping_add(1);
+    }
+    false
+}
+
 #[partial]
 fn emit_copy_bytes(code: &mut Vec<u8>, dst: u32, src: u32, len: u64) {
-    if len == 0 {
-        return;
+    match len {
+        0 => {}
+        1 => {
+            emit_local_get(code, dst);
+            emit_local_get(code, src);
+            emit_load_sized(code, 1, false, 0);
+            emit_store_sized(code, 1, 0);
+        }
+        2 => {
+            emit_local_get(code, dst);
+            emit_local_get(code, src);
+            emit_load_sized(code, 2, false, 0);
+            emit_store_sized(code, 2, 0);
+        }
+        4 => {
+            emit_local_get(code, dst);
+            emit_local_get(code, src);
+            emit_load_sized(code, 4, false, 0);
+            emit_store_sized(code, 4, 0);
+        }
+        8 => {
+            emit_local_get(code, dst);
+            emit_local_get(code, src);
+            emit_load_sized(code, 8, false, 0);
+            emit_store_sized(code, 8, 0);
+        }
+        16 => {
+            emit_local_get(code, dst);
+            emit_local_get(code, src);
+            emit_v128_load(code, 0);
+            emit_v128_store(code, 0);
+        }
+        24 => {
+            emit_local_get(code, dst);
+            emit_local_get(code, src);
+            emit_v128_load(code, 0);
+            emit_v128_store(code, 0);
+            emit_local_get(code, dst);
+            emit_local_get(code, src);
+            emit_load_sized(code, 8, false, 16);
+            emit_store_sized(code, 8, 16);
+        }
+        32 => {
+            emit_local_get(code, dst);
+            emit_local_get(code, src);
+            emit_v128_load(code, 0);
+            emit_v128_store(code, 0);
+            emit_local_get(code, dst);
+            emit_local_get(code, src);
+            emit_v128_load(code, 16);
+            emit_v128_store(code, 16);
+        }
+        _ => {
+            emit_local_get(code, dst);
+            emit_local_get(code, src);
+            emit_i64_const(code, len as i64);
+            emit_memory_copy(code);
+        }
     }
-    emit_local_get(code, dst);
-    emit_local_get(code, src);
-    emit_i64_const(code, len as i64);
-    emit_memory_copy(code);
 }
 
 impl<'a, 'b> FnCtx<'a, 'b> {
@@ -392,14 +467,28 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             }
             Operand::Copy(l) => {
                 let info = self.local_info(l);
-                let signed = is_128_ty(self.types, info.ty).unwrap_or(false);
-                emit_local_get(&mut self.code, info.wasm_idx);
-                emit_load_sized(&mut self.code, 8, false, 0);
-                emit_local_set(&mut self.code, lo_loc);
-                emit_local_get(&mut self.code, info.wasm_idx);
-                emit_load_sized(&mut self.code, 8, false, 8);
-                emit_local_set(&mut self.code, hi_loc);
-                Ok(signed)
+                if let Some(signed) = is_128_ty(self.types, info.ty) {
+                    emit_local_get(&mut self.code, info.wasm_idx);
+                    emit_load_sized(&mut self.code, 8, false, 0);
+                    emit_local_set(&mut self.code, lo_loc);
+                    emit_local_get(&mut self.code, info.wasm_idx);
+                    emit_load_sized(&mut self.code, 8, false, 8);
+                    emit_local_set(&mut self.code, hi_loc);
+                    Ok(signed)
+                } else {
+                    let signed = self.ty_signed(info.ty);
+                    emit_local_get(&mut self.code, info.wasm_idx);
+                    emit_local_set(&mut self.code, lo_loc);
+                    if signed {
+                        emit_local_get(&mut self.code, lo_loc);
+                        emit_i64_const(&mut self.code, 63);
+                        self.code.push(OP_I64_SHR_S);
+                    } else {
+                        emit_i64_const(&mut self.code, 0);
+                    }
+                    emit_local_set(&mut self.code, hi_loc);
+                    Ok(signed)
+                }
             }
         }
     }
@@ -810,6 +899,13 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     .get(&trait_id)
                     .cloned()
                     .unwrap_or_else(Vec::new);
+                let cur_fidx = self.state.cur_func_idx;
+                let entry = self
+                    .state
+                    .with_witness_sites
+                    .entry(cur_fidx)
+                    .or_insert_with(Vec::new);
+                entry.push((trait_id, witnesses.len()));
                 if witnesses.is_empty() {
                     // No concrete witness instantiated yet for this trait -> unreachable path.
                     self.code.push(OP_UNREACHABLE);
@@ -846,6 +942,10 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                             continue;
                         }
                     };
+                    if has_excused_term(self.types, &opened_env) {
+                        wi = wi.wrapping_add(1);
+                        continue;
+                    }
                     emit_local_get(&mut self.code, wnum);
                     emit_i64_const(&mut self.code, wi as i64);
                     self.code.push(OP_I64_EQ);
@@ -1151,8 +1251,23 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         Ok(())
     }
 
-    /// Scalar lane expansion for `VectorOp` (shortcut matching `arm64/src/emit.rt`;
-    /// arbitrary-width `View::Simd` is supported; `v128` can accelerate 16-byte vectors later).
+    #[partial]
+    fn emit_simd16_operand(&mut self, op: Operand) -> Result<(), String> {
+        let op_ty = match op {
+            Operand::Copy(l) => self.local_info(l).ty,
+            Operand::Constant(ty, _) | Operand::WideConstant(ty, _) => self.resolve_ty(ty)?,
+        };
+        if matches!(self.types.view(op_ty), View::Simd(_, 16)) {
+            let _ = self.emit_operand_i64(op)?;
+            emit_v128_load(&mut self.code, 0);
+        } else {
+            let _ = self.emit_operand_i64(op)?;
+            self.code.push(OP_I32_WRAP_I64);
+            emit_simd(&mut self.code, SIMD_I8X16_SPLAT);
+        }
+        Ok(())
+    }
+
     #[partial]
     fn emit_vector(&mut self, dst: Local, vop: mir::VectorOp<'_>) -> Result<(), String> {
         let dst_info = self.local_info(dst);
@@ -1225,6 +1340,22 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     Operand::Copy(l) => self.local_info(l).ty,
                     Operand::Constant(ty, _) | Operand::WideConstant(ty, _) => self.resolve_ty(ty)?,
                 };
+                if let View::Simd(lane_ty, 16) = self.types.view(mty) {
+                    if self.ty_size(lane_ty) == 1 {
+                        let is_bool = matches!(self.types.view(lane_ty), View::Scalar(Ty::Bool));
+                        let _ = self.emit_operand_i64(mask_op)?;
+                        emit_v128_load(&mut self.code, 0);
+                        if is_bool {
+                            emit_i32_const(&mut self.code, 0);
+                            emit_simd(&mut self.code, SIMD_I8X16_SPLAT);
+                            emit_simd(&mut self.code, SIMD_I8X16_NE);
+                        }
+                        emit_simd(&mut self.code, SIMD_I8X16_BITMASK);
+                        self.code.push(OP_I64_EXTEND_I32_U);
+                        emit_local_set(&mut self.code, dst_info.wasm_idx);
+                        return Ok(());
+                    }
+                }
                 emit_i64_const(&mut self.code, 0);
                 emit_local_set(&mut self.code, dst_info.wasm_idx);
                 if let View::Simd(lane_ty, count) = self.types.view(mty) {
@@ -1261,6 +1392,63 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         View::Scalar(s) => scalar_int_info(s).unwrap_or((lsz.wrapping_mul(8) as u32, false)),
                         _ => (lsz.wrapping_mul(8) as u32, false),
                     };
+                    // Fast path: native WASM SIMD128 for 16 x 8-bit lane vectors.
+                    if count == 16 && lsz == 1 {
+                        match inner {
+                            Rvalue::Operand(splat_op) if !all_ones => {
+                                emit_local_get(&mut self.code, dst_info.wasm_idx);
+                                self.emit_simd16_operand(splat_op)?;
+                                emit_v128_store(&mut self.code, 0);
+                                return Ok(());
+                            }
+                            Rvalue::Binary(bop, ty, a, b_op) => {
+                                let bc = self.resolve_ty(ty).unwrap_or(lane_ty);
+                                let bs = match self.types.view(bc) {
+                                    View::Scalar(s) => scalar_int_info(s).map(|(_, sg)| sg).unwrap_or(signed),
+                                    _ => signed,
+                                };
+                                let simd_sub: Option<(u64, bool)> = match bop {
+                                    BinaryOp::Add(_) => Some((SIMD_I8X16_ADD, false)),
+                                    BinaryOp::Sub(_) => Some((SIMD_I8X16_SUB, false)),
+                                    BinaryOp::BitAnd => Some((SIMD_V128_AND, false)),
+                                    BinaryOp::BitOr => Some((SIMD_V128_OR, false)),
+                                    BinaryOp::BitXor => Some((SIMD_V128_XOR, false)),
+                                    BinaryOp::Eq => Some((SIMD_I8X16_EQ, true)),
+                                    BinaryOp::Ne => Some((SIMD_I8X16_NE, true)),
+                                    BinaryOp::Lt => Some((if bs { SIMD_I8X16_LT_S } else { SIMD_I8X16_LT_U }, true)),
+                                    BinaryOp::Le => Some((if bs { SIMD_I8X16_LE_S } else { SIMD_I8X16_LE_U }, true)),
+                                    BinaryOp::Gt => Some((if bs { SIMD_I8X16_GT_S } else { SIMD_I8X16_GT_U }, true)),
+                                    BinaryOp::Ge => Some((if bs { SIMD_I8X16_GE_S } else { SIMD_I8X16_GE_U }, true)),
+                                    _ => None,
+                                };
+                                if let Some((sub, is_cmp)) = simd_sub {
+                                    if !is_cmp || all_ones {
+                                        emit_local_get(&mut self.code, dst_info.wasm_idx);
+                                        self.emit_simd16_operand(a)?;
+                                        self.emit_simd16_operand(b_op)?;
+                                        emit_simd(&mut self.code, sub);
+                                        emit_v128_store(&mut self.code, 0);
+                                        return Ok(());
+                                    }
+                                }
+                            }
+                            Rvalue::Unary(UnaryOp::Neg, _, a) if !all_ones => {
+                                emit_local_get(&mut self.code, dst_info.wasm_idx);
+                                self.emit_simd16_operand(a)?;
+                                emit_simd(&mut self.code, SIMD_I8X16_NEG);
+                                emit_v128_store(&mut self.code, 0);
+                                return Ok(());
+                            }
+                            Rvalue::Unary(UnaryOp::Not, _, a) if !all_ones && width == 8 => {
+                                emit_local_get(&mut self.code, dst_info.wasm_idx);
+                                self.emit_simd16_operand(a)?;
+                                emit_simd(&mut self.code, SIMD_V128_NOT);
+                                emit_v128_store(&mut self.code, 0);
+                                return Ok(());
+                            }
+                            _ => {}
+                        }
+                    }
                     let la = self.alloc_extra_local(VAL_I64);
                     let lb = self.alloc_extra_local(VAL_I64);
                     let mut i: u64 = 0;
@@ -1412,9 +1600,11 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             Rvalue::Unary(op, ty, arg) => self.emit_unary(dst, op, ty, arg),
             Rvalue::Binary(op, ty, lhs, rhs) => self.emit_binary(dst, op, ty, lhs, rhs),
             Rvalue::Cast(from_ty, to_ty, arg)
-            | Rvalue::TruncatingCast(from_ty, to_ty, arg)
-            | Rvalue::SaturatingCast(from_ty, to_ty, arg) => {
-                self.emit_cast(dst, from_ty, to_ty, arg)
+            | Rvalue::TruncatingCast(from_ty, to_ty, arg) => {
+                self.emit_cast(dst, from_ty, to_ty, arg, false)
+            }
+            Rvalue::SaturatingCast(from_ty, to_ty, arg) => {
+                self.emit_cast(dst, from_ty, to_ty, arg, true)
             }
             Rvalue::BitCast(from_ty, to_ty, arg) => self.emit_bitcast(dst, from_ty, to_ty, arg),
             Rvalue::Load(place) => {
@@ -1869,7 +2059,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 emit_local_set(&mut self.code, dst_info.wasm_idx);
                 Ok(())
             }
-            Rvalue::RoundingCast(_, from_ty, to_ty, arg) => self.emit_cast(dst, from_ty, to_ty, arg),
+            Rvalue::RoundingCast(_, from_ty, to_ty, arg) => self.emit_cast(dst, from_ty, to_ty, arg, false),
             Rvalue::ChooseBits(_, op) => {
                 let (src_vt, _) = self.emit_operand(op)?;
                 self.coerce_valtype(src_vt, dst_info.valtype);
@@ -2790,8 +2980,357 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         Ok(())
     }
 
+    /// Exact port of `arm64/src/ops.rt::emit_float_to_128`.
     #[partial]
-    fn emit_cast(&mut self, dst: Local, from_ty: Ty, to_ty: Ty, arg: Operand) -> Result<(), String> {
+    fn emit_float_to_128(&mut self, bits_loc: u32, double: bool, signed: bool, out_lo: u32, out_hi: u32) {
+        let exp = self.alloc_extra_local(VAL_I64);
+        let frac = self.alloc_extra_local(VAL_I64);
+        let sign_w = self.alloc_extra_local(VAL_I64);
+        let x5 = self.alloc_extra_local(VAL_I64);
+        let x6 = self.alloc_extra_local(VAL_I64);
+        let x7 = self.alloc_extra_local(VAL_I64);
+        let tmp = self.alloc_extra_local(VAL_I64);
+        let tmp2 = self.alloc_extra_local(VAL_I64);
+
+        if double {
+            emit_local_get(&mut self.code, bits_loc);
+            emit_i64_const(&mut self.code, 52);
+            self.code.push(OP_I64_SHR_U);
+            emit_i64_const(&mut self.code, 0x7FF);
+            self.code.push(OP_I64_AND);
+            emit_i64_const(&mut self.code, 1023);
+            self.code.push(OP_I64_SUB);
+            emit_local_set(&mut self.code, exp);
+
+            emit_local_get(&mut self.code, bits_loc);
+            emit_i64_const(&mut self.code, 11);
+            self.code.push(OP_I64_SHL);
+            emit_i64_const(&mut self.code, -9223372036854775808i64); // 0x8000_0000_0000_0000
+            self.code.push(OP_I64_OR);
+            emit_local_set(&mut self.code, frac);
+
+            emit_local_get(&mut self.code, bits_loc);
+            emit_local_set(&mut self.code, sign_w);
+        } else {
+            emit_local_get(&mut self.code, bits_loc);
+            emit_i64_const(&mut self.code, 23);
+            self.code.push(OP_I64_SHR_U);
+            emit_i64_const(&mut self.code, 0xFF);
+            self.code.push(OP_I64_AND);
+            emit_i64_const(&mut self.code, 127);
+            self.code.push(OP_I64_SUB);
+            emit_local_set(&mut self.code, exp);
+
+            emit_local_get(&mut self.code, bits_loc);
+            emit_i64_const(&mut self.code, 40);
+            self.code.push(OP_I64_SHL);
+            emit_i64_const(&mut self.code, -9223372036854775808i64);
+            self.code.push(OP_I64_OR);
+            emit_local_set(&mut self.code, frac);
+
+            emit_local_get(&mut self.code, bits_loc);
+            emit_i64_const(&mut self.code, 32);
+            self.code.push(OP_I64_SHL);
+            emit_local_set(&mut self.code, sign_w);
+        }
+
+        // x5 = frac >> ((~exp) & 63)
+        emit_local_get(&mut self.code, frac);
+        emit_local_get(&mut self.code, exp);
+        emit_i64_const(&mut self.code, -1);
+        self.code.push(OP_I64_XOR);
+        self.code.push(OP_I64_SHR_U);
+        emit_local_set(&mut self.code, x5);
+
+        // x6 = (frac << 1) << (exp & 63)
+        emit_local_get(&mut self.code, frac);
+        emit_i64_const(&mut self.code, 1);
+        self.code.push(OP_I64_SHL);
+        emit_local_get(&mut self.code, exp);
+        self.code.push(OP_I64_SHL);
+        emit_local_set(&mut self.code, x6);
+
+        // if exp >= 64: (x7=x6, out_hi=x5) else (x7=x5, out_hi=0)
+        emit_local_get(&mut self.code, x6);
+        emit_local_get(&mut self.code, x5);
+        emit_local_get(&mut self.code, exp);
+        emit_i64_const(&mut self.code, 64);
+        self.code.push(OP_I64_GE_S);
+        self.code.push(OP_SELECT);
+        emit_local_set(&mut self.code, x7);
+
+        emit_local_get(&mut self.code, x5);
+        emit_i64_const(&mut self.code, 0);
+        emit_local_get(&mut self.code, exp);
+        emit_i64_const(&mut self.code, 64);
+        self.code.push(OP_I64_GE_S);
+        self.code.push(OP_SELECT);
+        emit_local_set(&mut self.code, out_hi);
+
+        // Below 1 it is 0.
+        emit_i64_const(&mut self.code, 0);
+        emit_local_get(&mut self.code, x7);
+        emit_local_get(&mut self.code, exp);
+        emit_i64_const(&mut self.code, 0);
+        self.code.push(OP_I64_LT_S);
+        self.code.push(OP_SELECT);
+        emit_local_set(&mut self.code, x7);
+
+        emit_i64_const(&mut self.code, 0);
+        emit_local_get(&mut self.code, out_hi);
+        emit_local_get(&mut self.code, exp);
+        emit_i64_const(&mut self.code, 0);
+        self.code.push(OP_I64_LT_S);
+        self.code.push(OP_SELECT);
+        emit_local_set(&mut self.code, out_hi);
+
+        if signed {
+            // If sign_w < 0: negate (x7, out_hi)
+            emit_i64_const(&mut self.code, 0);
+            emit_local_get(&mut self.code, x7);
+            self.code.push(OP_I64_SUB);
+            emit_local_set(&mut self.code, tmp); // neg_lo
+
+            emit_i64_const(&mut self.code, 0);
+            emit_local_get(&mut self.code, out_hi);
+            self.code.push(OP_I64_SUB);
+            emit_local_get(&mut self.code, x7);
+            emit_i64_const(&mut self.code, 0);
+            self.code.push(OP_I64_NE);
+            self.code.push(OP_I64_EXTEND_I32_U);
+            self.code.push(OP_I64_SUB);
+            emit_local_set(&mut self.code, tmp2); // neg_hi
+
+            emit_local_get(&mut self.code, tmp);
+            emit_local_get(&mut self.code, x7);
+            emit_local_get(&mut self.code, sign_w);
+            emit_i64_const(&mut self.code, 0);
+            self.code.push(OP_I64_LT_S);
+            self.code.push(OP_SELECT);
+            emit_local_set(&mut self.code, x7);
+
+            emit_local_get(&mut self.code, tmp2);
+            emit_local_get(&mut self.code, out_hi);
+            emit_local_get(&mut self.code, sign_w);
+            emit_i64_const(&mut self.code, 0);
+            self.code.push(OP_I64_LT_S);
+            self.code.push(OP_SELECT);
+            emit_local_set(&mut self.code, out_hi);
+
+            // From 2^127 on, and for infinity, saturate to signed end of range.
+            emit_local_get(&mut self.code, sign_w);
+            emit_i64_const(&mut self.code, 63);
+            self.code.push(OP_I64_SHR_S);
+            emit_local_set(&mut self.code, tmp); // s = 0 or -1
+
+            emit_local_get(&mut self.code, tmp);
+            emit_i64_const(&mut self.code, -1);
+            self.code.push(OP_I64_XOR); // ~s
+            emit_local_get(&mut self.code, x7);
+            emit_local_get(&mut self.code, exp);
+            emit_i64_const(&mut self.code, 127);
+            self.code.push(OP_I64_GE_S);
+            self.code.push(OP_SELECT);
+            emit_local_set(&mut self.code, x7);
+
+            emit_local_get(&mut self.code, tmp);
+            emit_i64_const(&mut self.code, 0x7FFF_FFFF_FFFF_FFFFi64);
+            self.code.push(OP_I64_XOR);
+            emit_local_get(&mut self.code, out_hi);
+            emit_local_get(&mut self.code, exp);
+            emit_i64_const(&mut self.code, 127);
+            self.code.push(OP_I64_GE_S);
+            self.code.push(OP_SELECT);
+            emit_local_set(&mut self.code, out_hi);
+        } else {
+            // Unsigned: >= 2^128 saturates to u128::MAX; negative saturates to 0.
+            emit_i64_const(&mut self.code, -1);
+            emit_local_get(&mut self.code, x7);
+            emit_local_get(&mut self.code, exp);
+            emit_i64_const(&mut self.code, 128);
+            self.code.push(OP_I64_GE_S);
+            self.code.push(OP_SELECT);
+            emit_local_set(&mut self.code, x7);
+
+            emit_i64_const(&mut self.code, -1);
+            emit_local_get(&mut self.code, out_hi);
+            emit_local_get(&mut self.code, exp);
+            emit_i64_const(&mut self.code, 128);
+            self.code.push(OP_I64_GE_S);
+            self.code.push(OP_SELECT);
+            emit_local_set(&mut self.code, out_hi);
+
+            emit_i64_const(&mut self.code, 0);
+            emit_local_get(&mut self.code, x7);
+            emit_local_get(&mut self.code, sign_w);
+            emit_i64_const(&mut self.code, 0);
+            self.code.push(OP_I64_LT_S);
+            self.code.push(OP_SELECT);
+            emit_local_set(&mut self.code, x7);
+
+            emit_i64_const(&mut self.code, 0);
+            emit_local_get(&mut self.code, out_hi);
+            emit_local_get(&mut self.code, sign_w);
+            emit_i64_const(&mut self.code, 0);
+            self.code.push(OP_I64_LT_S);
+            self.code.push(OP_SELECT);
+            emit_local_set(&mut self.code, out_hi);
+        }
+
+        // NaN -> 0
+        let is_nan = self.alloc_extra_local(VAL_I32);
+        if double {
+            emit_local_get(&mut self.code, bits_loc);
+            emit_i64_const(&mut self.code, 1);
+            self.code.push(OP_I64_SHL);
+            emit_i64_const(&mut self.code, 0xFFE0_0000_0000_0000u64 as i64);
+        } else {
+            emit_local_get(&mut self.code, bits_loc);
+            emit_i64_const(&mut self.code, 33);
+            self.code.push(OP_I64_SHL);
+            emit_i64_const(&mut self.code, 0xFF00_0000_0000_0000u64 as i64);
+        }
+        self.code.push(OP_I64_GT_U);
+        emit_local_set(&mut self.code, is_nan);
+
+        emit_i64_const(&mut self.code, 0);
+        emit_local_get(&mut self.code, x7);
+        emit_local_get(&mut self.code, is_nan);
+        self.code.push(OP_SELECT);
+        emit_local_set(&mut self.code, out_lo);
+
+        emit_i64_const(&mut self.code, 0);
+        emit_local_get(&mut self.code, out_hi);
+        emit_local_get(&mut self.code, is_nan);
+        self.code.push(OP_SELECT);
+        emit_local_set(&mut self.code, out_hi);
+    }
+
+    /// Exact port of `arm64/src/ops.rt::emit_128_to_float`. Leaves float value on WASM stack.
+    #[partial]
+    fn emit_128_to_float(&mut self, lo: u32, hi: u32, signed: bool, double: bool) {
+        let sign = self.alloc_extra_local(VAL_I64);
+        let top = self.alloc_extra_local(VAL_I64);
+        let rest = self.alloc_extra_local(VAL_I64);
+        let shift_base = self.alloc_extra_local(VAL_I64);
+        let clz = self.alloc_extra_local(VAL_I64);
+
+        if signed {
+            emit_local_get(&mut self.code, hi);
+            emit_i64_const(&mut self.code, 63);
+            self.code.push(OP_I64_SHR_U);
+            emit_local_set(&mut self.code, sign);
+
+            emit_local_get(&mut self.code, hi);
+            emit_i64_const(&mut self.code, 0);
+            self.code.push(OP_I64_LT_S);
+            emit_if_void(&mut self.code);
+            let nlo = self.alloc_extra_local(VAL_I64);
+            emit_i64_const(&mut self.code, 0);
+            emit_local_get(&mut self.code, lo);
+            self.code.push(OP_I64_SUB);
+            emit_local_set(&mut self.code, nlo);
+            emit_i64_const(&mut self.code, 0);
+            emit_local_get(&mut self.code, hi);
+            self.code.push(OP_I64_SUB);
+            emit_local_get(&mut self.code, lo);
+            emit_i64_const(&mut self.code, 0);
+            self.code.push(OP_I64_NE);
+            self.code.push(OP_I64_EXTEND_I32_U);
+            self.code.push(OP_I64_SUB);
+            emit_local_set(&mut self.code, hi);
+            emit_local_get(&mut self.code, nlo);
+            emit_local_set(&mut self.code, lo);
+            self.code.push(OP_END);
+        }
+
+        emit_local_get(&mut self.code, lo);
+        emit_local_get(&mut self.code, hi);
+        emit_local_get(&mut self.code, hi);
+        self.code.push(OP_I64_EQZ);
+        self.code.push(OP_SELECT);
+        emit_local_set(&mut self.code, top);
+
+        emit_i64_const(&mut self.code, 0);
+        emit_local_get(&mut self.code, lo);
+        emit_local_get(&mut self.code, hi);
+        self.code.push(OP_I64_EQZ);
+        self.code.push(OP_SELECT);
+        emit_local_set(&mut self.code, rest);
+
+        emit_i64_const(&mut self.code, 64);
+        emit_i64_const(&mut self.code, 0);
+        emit_local_get(&mut self.code, hi);
+        self.code.push(OP_I64_EQZ);
+        self.code.push(OP_SELECT);
+        emit_local_set(&mut self.code, shift_base);
+
+        emit_local_get(&mut self.code, top);
+        self.code.push(OP_I64_CLZ);
+        emit_local_set(&mut self.code, clz);
+
+        // top = (top << clz) | ((rest >> 1) >> (~clz)) | ((rest << clz) != 0)
+        emit_local_get(&mut self.code, top);
+        emit_local_get(&mut self.code, clz);
+        self.code.push(OP_I64_SHL);
+        emit_local_get(&mut self.code, rest);
+        emit_i64_const(&mut self.code, 1);
+        self.code.push(OP_I64_SHR_U);
+        emit_local_get(&mut self.code, clz);
+        emit_i64_const(&mut self.code, -1);
+        self.code.push(OP_I64_XOR);
+        self.code.push(OP_I64_SHR_U);
+        self.code.push(OP_I64_OR);
+        emit_local_get(&mut self.code, rest);
+        emit_local_get(&mut self.code, clz);
+        self.code.push(OP_I64_SHL);
+        emit_i64_const(&mut self.code, 0);
+        self.code.push(OP_I64_NE);
+        self.code.push(OP_I64_EXTEND_I32_U);
+        self.code.push(OP_I64_OR);
+
+        self.code.push(if double { OP_F64_CONVERT_I64_U } else { OP_F32_CONVERT_I64_U });
+
+        // Multiply by exact power of two: exp = (1087 or 191) - (shift_base + clz)
+        emit_i64_const(&mut self.code, if double { 1087 } else { 191 });
+        emit_local_get(&mut self.code, shift_base);
+        emit_local_get(&mut self.code, clz);
+        self.code.push(OP_I64_ADD);
+        self.code.push(OP_I64_SUB);
+        emit_i64_const(&mut self.code, if double { 52 } else { 23 });
+        self.code.push(OP_I64_SHL);
+        if double {
+            self.code.push(OP_F64_REINTERPRET_I64);
+            self.code.push(OP_F64_MUL);
+        } else {
+            self.code.push(OP_I32_WRAP_I64);
+            self.code.push(OP_F32_REINTERPRET_I32);
+            self.code.push(OP_F32_MUL);
+        }
+
+        if signed {
+            if double {
+                self.code.push(OP_I64_REINTERPRET_F64);
+                emit_local_get(&mut self.code, sign);
+                emit_i64_const(&mut self.code, 63);
+                self.code.push(OP_I64_SHL);
+                self.code.push(OP_I64_OR);
+                self.code.push(OP_F64_REINTERPRET_I64);
+            } else {
+                self.code.push(OP_I32_REINTERPRET_F32);
+                self.code.push(OP_I64_EXTEND_I32_U);
+                emit_local_get(&mut self.code, sign);
+                emit_i64_const(&mut self.code, 31);
+                self.code.push(OP_I64_SHL);
+                self.code.push(OP_I64_OR);
+                self.code.push(OP_I32_WRAP_I64);
+                self.code.push(OP_F32_REINTERPRET_I32);
+            }
+        }
+    }
+
+    #[partial]
+    fn emit_cast(&mut self, dst: Local, from_ty: Ty, to_ty: Ty, arg: Operand, saturating: bool) -> Result<(), String> {
         let dst_info = self.local_info(dst);
         let fc = self.resolve_ty(from_ty)?;
         let tc = self.resolve_ty(to_ty)?;
@@ -2803,30 +3342,41 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             let fvt = self.ty_valtype(fc);
             let lo = self.alloc_extra_local(VAL_I64);
             let hi = self.alloc_extra_local(VAL_I64);
+            let t_signed = t128 == Some(true);
             if fvt == VAL_F32 || fvt == VAL_F64 {
-                let _ = self.emit_operand(arg)?;
-                emit_trunc_sat_i64(&mut self.code, fvt == VAL_F64, t128 == Some(true));
-                emit_local_set(&mut self.code, lo);
-                if t128 == Some(true) {
-                    emit_local_get(&mut self.code, lo);
-                    emit_i64_const(&mut self.code, 63);
-                    self.code.push(OP_I64_SHR_S);
-                } else {
-                    emit_i64_const(&mut self.code, 0);
-                }
-                emit_local_set(&mut self.code, hi);
-            } else {
-                let f_signed = self.ty_signed(fc);
+                let bits_loc = self.alloc_extra_local(VAL_I64);
                 let _ = self.emit_operand_i64(arg)?;
+                emit_local_set(&mut self.code, bits_loc);
+                self.emit_float_to_128(bits_loc, fvt == VAL_F64, t_signed, lo, hi);
+            } else {
+                let (fw, f_signed) = match self.types.view(fc) {
+                    View::Scalar(s) => scalar_int_info(s).unwrap_or((64, false)),
+                    _ => (64, false),
+                };
+                let _ = self.emit_operand_i64(arg)?;
+                if fw < 64 {
+                    emit_mask_i64(&mut self.code, fw, f_signed);
+                }
                 emit_local_set(&mut self.code, lo);
-                if f_signed {
+                if !f_signed {
+                    emit_i64_const(&mut self.code, 0);
+                    emit_local_set(&mut self.code, hi);
+                } else if saturating && !t_signed {
+                    emit_i64_const(&mut self.code, 0);
+                    emit_local_get(&mut self.code, lo);
+                    emit_local_get(&mut self.code, lo);
+                    emit_i64_const(&mut self.code, 0);
+                    self.code.push(OP_I64_LT_S);
+                    self.code.push(OP_SELECT);
+                    emit_local_set(&mut self.code, lo);
+                    emit_i64_const(&mut self.code, 0);
+                    emit_local_set(&mut self.code, hi);
+                } else {
                     emit_local_get(&mut self.code, lo);
                     emit_i64_const(&mut self.code, 63);
                     self.code.push(OP_I64_SHR_S);
-                } else {
-                    emit_i64_const(&mut self.code, 0);
+                    emit_local_set(&mut self.code, hi);
                 }
-                emit_local_set(&mut self.code, hi);
             }
             self.store_u128_from(dst_info.wasm_idx, lo, hi);
             return Ok(());
@@ -2839,34 +3389,106 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             let f_signed = f128 == Some(true);
             let _ = self.load_u128_into(arg, lo, hi)?;
             if tvt == VAL_F32 || tvt == VAL_F64 {
-                // Convert 128-bit integer to float: hi * 2^64 + lo (unsigned low limb)
-                let scale: u64 = 0x43F0_0000_0000_0000; // 2^64 as f64 bits
-                emit_local_get(&mut self.code, hi);
-                self.code.push(if f_signed { OP_F64_CONVERT_I64_S } else { OP_F64_CONVERT_I64_U });
-                emit_f64_const_bits(&mut self.code, scale);
-                self.code.push(OP_F64_MUL);
-                emit_local_get(&mut self.code, lo);
-                self.code.push(OP_F64_CONVERT_I64_U);
-                self.code.push(OP_F64_ADD);
-                if tvt == VAL_F32 {
-                    self.code.push(OP_F32_DEMOTE_F64);
-                }
+                self.emit_128_to_float(lo, hi, f_signed, tvt == VAL_F64);
                 self.coerce_valtype(tvt, dst_info.valtype);
             } else {
-                emit_local_get(&mut self.code, lo);
-                if let View::Scalar(s) = self.types.view(tc) {
-                    if let Some((w, sg)) = scalar_int_info(s) {
-                        emit_mask_i64(&mut self.code, w, sg);
+                let (tw, t_signed) = match self.types.view(tc) {
+                    View::Scalar(s) => scalar_int_info(s).unwrap_or((64, false)),
+                    _ => (64, false),
+                };
+                if saturating {
+                    if !f_signed {
+                        emit_i64_const(&mut self.code, -1);
+                        emit_local_get(&mut self.code, lo);
+                        emit_local_get(&mut self.code, hi);
+                        emit_i64_const(&mut self.code, 0);
+                        self.code.push(OP_I64_NE);
+                        self.code.push(OP_SELECT);
+                        emit_local_set(&mut self.code, lo);
+                        // Saturate u64 -> to
+                        self.emit_sat_int64_to_int(lo, false, tw, t_signed);
+                    } else if t_signed {
+                        emit_local_get(&mut self.code, lo);
+                        emit_local_get(&mut self.code, hi);
+                        emit_i64_const(&mut self.code, 63);
+                        self.code.push(OP_I64_SHR_S);
+                        emit_i64_const(&mut self.code, 0x7FFF_FFFF_FFFF_FFFFi64);
+                        self.code.push(OP_I64_XOR);
+                        emit_local_get(&mut self.code, hi);
+                        emit_local_get(&mut self.code, lo);
+                        emit_i64_const(&mut self.code, 63);
+                        self.code.push(OP_I64_SHR_S);
+                        self.code.push(OP_I64_EQ);
+                        self.code.push(OP_SELECT);
+                        emit_local_set(&mut self.code, lo);
+                        // Saturate i64 -> to
+                        self.emit_sat_int64_to_int(lo, true, tw, t_signed);
+                    } else {
+                        emit_i64_const(&mut self.code, -1);
+                        emit_local_get(&mut self.code, lo);
+                        emit_local_get(&mut self.code, hi);
+                        emit_i64_const(&mut self.code, 0);
+                        self.code.push(OP_I64_GT_S);
+                        self.code.push(OP_SELECT);
+                        emit_local_set(&mut self.code, lo);
+                        emit_i64_const(&mut self.code, 0);
+                        emit_local_get(&mut self.code, lo);
+                        emit_local_get(&mut self.code, hi);
+                        emit_i64_const(&mut self.code, 0);
+                        self.code.push(OP_I64_LT_S);
+                        self.code.push(OP_SELECT);
+                        emit_local_set(&mut self.code, lo);
+                        // Saturate u64 -> to
+                        self.emit_sat_int64_to_int(lo, false, tw, t_signed);
                     }
+                } else {
+                    emit_local_get(&mut self.code, lo);
+                    emit_mask_i64(&mut self.code, tw, t_signed);
                 }
             }
             emit_local_set(&mut self.code, dst_info.wasm_idx);
             return Ok(());
         }
         if f128.is_some() && t128.is_some() {
-            let _ = self.emit_operand_i64(arg)?;
-            emit_local_set(&mut self.code, self.scratch0);
-            emit_copy_bytes(&mut self.code, dst_info.wasm_idx, self.scratch0, 16);
+            let lo = self.alloc_extra_local(VAL_I64);
+            let hi = self.alloc_extra_local(VAL_I64);
+            let _ = self.load_u128_into(arg, lo, hi)?;
+            if saturating && f128 != t128 {
+                let is_neg = self.alloc_extra_local(VAL_I64);
+                emit_local_get(&mut self.code, hi);
+                emit_i64_const(&mut self.code, 0);
+                self.code.push(OP_I64_LT_S);
+                self.code.push(OP_I64_EXTEND_I32_U);
+                emit_local_set(&mut self.code, is_neg);
+                if t128 == Some(true) {
+                    emit_i64_const(&mut self.code, -1);
+                    emit_local_get(&mut self.code, lo);
+                    emit_local_get(&mut self.code, is_neg);
+                    self.code.push(OP_I32_WRAP_I64);
+                    self.code.push(OP_SELECT);
+                    emit_local_set(&mut self.code, lo);
+                    emit_i64_const(&mut self.code, 0x7FFF_FFFF_FFFF_FFFFi64);
+                    emit_local_get(&mut self.code, hi);
+                    emit_local_get(&mut self.code, is_neg);
+                    self.code.push(OP_I32_WRAP_I64);
+                    self.code.push(OP_SELECT);
+                    emit_local_set(&mut self.code, hi);
+                } else {
+                    emit_i64_const(&mut self.code, 0);
+                    emit_local_get(&mut self.code, lo);
+                    emit_local_get(&mut self.code, is_neg);
+                    self.code.push(OP_I32_WRAP_I64);
+                    self.code.push(OP_SELECT);
+                    emit_local_set(&mut self.code, lo);
+                    emit_i64_const(&mut self.code, 0);
+                    emit_local_get(&mut self.code, hi);
+                    emit_local_get(&mut self.code, is_neg);
+                    self.code.push(OP_I32_WRAP_I64);
+                    self.code.push(OP_SELECT);
+                    emit_local_set(&mut self.code, hi);
+                }
+            }
+            self.store_u128_from(dst_info.wasm_idx, lo, hi);
             return Ok(());
         }
 
@@ -2904,6 +3526,64 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         }
         emit_local_set(&mut self.code, dst_info.wasm_idx);
         Ok(())
+    }
+
+    #[partial]
+    fn emit_sat_int64_to_int(&mut self, val_loc: u32, f_signed: bool, tw: u32, t_signed: bool) {
+        if tw >= 64 {
+            emit_local_get(&mut self.code, val_loc);
+            if f_signed != t_signed {
+                if t_signed {
+                    // u64 -> i64
+                    emit_i64_const(&mut self.code, 0x7FFF_FFFF_FFFF_FFFFi64);
+                    emit_local_get(&mut self.code, val_loc);
+                    emit_local_get(&mut self.code, val_loc);
+                    emit_i64_const(&mut self.code, 0);
+                    self.code.push(OP_I64_LT_S);
+                    self.code.push(OP_SELECT);
+                } else {
+                    // i64 -> u64
+                    emit_i64_const(&mut self.code, 0);
+                    emit_local_get(&mut self.code, val_loc);
+                    emit_local_get(&mut self.code, val_loc);
+                    emit_i64_const(&mut self.code, 0);
+                    self.code.push(OP_I64_LT_S);
+                    self.code.push(OP_SELECT);
+                }
+            }
+            return;
+        }
+        let max_val: i64 = if t_signed {
+            (1i64 << (tw.wrapping_sub(1))) - 1
+        } else {
+            (1i64 << tw) - 1
+        };
+        let min_val: i64 = if t_signed {
+            0i64.wrapping_sub(1i64 << (tw.wrapping_sub(1)))
+        } else {
+            0
+        };
+        emit_local_get(&mut self.code, val_loc);
+        emit_local_set(&mut self.code, self.scratch0);
+        // Clamp above max_val
+        emit_i64_const(&mut self.code, max_val);
+        emit_local_get(&mut self.code, self.scratch0);
+        emit_local_get(&mut self.code, self.scratch0);
+        emit_i64_const(&mut self.code, max_val);
+        self.code.push(if f_signed { OP_I64_GT_S } else { OP_I64_GT_U });
+        self.code.push(OP_SELECT);
+        emit_local_set(&mut self.code, self.scratch0);
+        // Clamp below min_val (only if signed source)
+        if f_signed {
+            emit_i64_const(&mut self.code, min_val);
+            emit_local_get(&mut self.code, self.scratch0);
+            emit_local_get(&mut self.code, self.scratch0);
+            emit_i64_const(&mut self.code, min_val);
+            self.code.push(OP_I64_LT_S);
+            self.code.push(OP_SELECT);
+        } else {
+            emit_local_get(&mut self.code, self.scratch0);
+        }
     }
 
     #[partial]
@@ -2958,10 +3638,15 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                             .env
                             .lookup(widx)
                             .map_err(|_| String::from("wasm64: method witness lookup failed"))?;
-                        let (fn_id, mut fn_args) = self
-                            .types
-                            .method(witness, *trait_id, *method_idx)
-                            .map_err(|_| String::from("wasm64: types.method failed"))?;
+                        let (fn_id, mut fn_args) =
+                            match self.types.method(witness, *trait_id, *method_idx) {
+                                Ok(found) => found,
+                                Err(error) if is_excused(error) => {
+                                    emit_i64_const(&mut self.code, 0);
+                                    return Ok(None);
+                                }
+                                Err(_) => return Err(String::from("wasm64: types.method failed")),
+                            };
                         for ga in extra_args.clone() {
                             if let GenericArg::Known(idx) = ga {
                                 if let Ok(c) = self.env.lookup(idx) {
@@ -2997,6 +3682,109 @@ impl<'a, 'b> FnCtx<'a, 'b> {
     #[partial]
     fn emit_call(&mut self, dst: Local, callee: FunctionRef<'_>, args: List<'_, Operand>) -> Result<(), String> {
         let dst_info = self.local_info(dst);
+        // Dynamic dispatch for generic methods on `dyn` trait objects:
+        // the table has no entry because only the caller has `extra_args`.
+        if let FunctionRef::Method(witness_arg, trait_id, method_idx, extra_args) = &callee {
+            if extra_args.len() != 0 {
+                if let GenericArg::FromTable(tab_op) | GenericArg::TablePart(tab_op, _) = *witness_arg {
+                    let witnesses: Vec<Concrete> = self
+                        .state
+                        .witnesses_by_trait
+                        .get(trait_id)
+                        .cloned()
+                        .unwrap_or_else(Vec::new);
+                    let cur_fidx = self.state.cur_func_idx;
+                    let entry = self
+                        .state
+                        .with_witness_sites
+                        .entry(cur_fidx)
+                        .or_insert_with(Vec::new);
+                    entry.push((*trait_id, witnesses.len()));
+                    if witnesses.is_empty() {
+                        self.code.push(OP_UNREACHABLE);
+                        return Ok(());
+                    }
+                    // Resolve extra generic args in current env.
+                    let mut concrete_extra = Vec::new();
+                    for ga in extra_args.clone() {
+                        if let GenericArg::Known(idx) = ga {
+                            if let Ok(c) = self.env.lookup(idx) {
+                                concrete_extra.push(c);
+                            }
+                        }
+                    }
+                    // Stash call args in locals so each branch gets the exact values once.
+                    let mut arg_locals: Vec<u32> = Vec::new();
+                    for a in args.clone() {
+                        let (vt, _) = self.emit_operand(a)?;
+                        let loc = self.alloc_extra_local(vt);
+                        emit_local_set(&mut self.code, loc);
+                        arg_locals.push(loc);
+                    }
+                    // Read witness number at [table - TABLE_HEAD].
+                    let wnum = self.alloc_extra_local(VAL_I64);
+                    let _ = self.emit_operand_i64(tab_op)?;
+                    if let GenericArg::TablePart(_, pidx) = *witness_arg {
+                        let poff = (pidx as u64).wrapping_mul(16).wrapping_add(8);
+                        emit_load_sized(&mut self.code, 8, false, poff);
+                    }
+                    emit_i64_const(&mut self.code, TABLE_HEAD as i64);
+                    self.code.push(OP_I64_SUB);
+                    emit_load_sized(&mut self.code, 8, false, 0);
+                    emit_local_set(&mut self.code, wnum);
+
+                    let mut open_ifs: u32 = 0;
+                    let mut wi: usize = 0;
+                    while wi < witnesses.len() {
+                        let witness = *witnesses.get(wi).unwrap_or(&Concrete::scalar(Ty::Unit));
+                        let (fn_id, mut fn_args) = match self.types.method(witness, *trait_id, *method_idx) {
+                            Ok(found) => found,
+                            Err(error) if is_excused(error) => {
+                                wi = wi.wrapping_add(1);
+                                continue;
+                            }
+                            Err(_) => {
+                                wi = wi.wrapping_add(1);
+                                continue;
+                            }
+                        };
+                        fn_args.extend_from_slice(&concrete_extra);
+                        let fidx = self.state.intern_callee(fn_id, fn_args);
+                        emit_local_get(&mut self.code, wnum);
+                        emit_i64_const(&mut self.code, wi as i64);
+                        self.code.push(OP_I64_EQ);
+                        emit_if_void(&mut self.code);
+                        self.wasm_depth = self.wasm_depth.wrapping_add(1);
+                        open_ifs = open_ifs.wrapping_add(1);
+
+                        if !dst_info.is_word {
+                            emit_local_get(&mut self.code, dst_info.wasm_idx);
+                        }
+                        let mut ai: usize = 0;
+                        while ai < arg_locals.len() {
+                            if let Some(&loc) = arg_locals.get(ai) {
+                                emit_local_get(&mut self.code, loc);
+                            }
+                            ai = ai.wrapping_add(1);
+                        }
+                        emit_call(&mut self.code, fidx);
+                        if dst_info.is_word && dst_info.size > 0 {
+                            emit_local_set(&mut self.code, dst_info.wasm_idx);
+                        }
+                        self.code.push(OP_ELSE);
+                        wi = wi.wrapping_add(1);
+                    }
+                    self.code.push(OP_UNREACHABLE);
+                    let mut k: u32 = 0;
+                    while k < open_ifs {
+                        self.code.push(OP_END);
+                        self.wasm_depth = self.wasm_depth.wrapping_sub(1);
+                        k = k.wrapping_add(1);
+                    }
+                    return Ok(());
+                }
+            }
+        }
         let mut param_types = Vec::new();
         let mut result_types = Vec::new();
 
@@ -3321,11 +4109,26 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         }
                         WideOp::OverflowingMul => {
                             self.emit_mul_u64_wide(a, b, lo, hi);
-                            emit_local_get(&mut self.code, hi);
-                            emit_i64_const(&mut self.code, 0);
-                            self.code.push(OP_I64_NE);
-                            self.code.push(OP_I64_EXTEND_I32_U);
+                            if width == 64 && !signed {
+                                emit_local_get(&mut self.code, hi);
+                                emit_i64_const(&mut self.code, 0);
+                                self.code.push(OP_I64_NE);
+                                self.code.push(OP_I64_EXTEND_I32_U);
+                            } else {
+                                emit_local_get(&mut self.code, hi);
+                                emit_i64_const(&mut self.code, 0);
+                                self.code.push(OP_I64_NE);
+                                emit_local_get(&mut self.code, lo);
+                                emit_mask_i64(&mut self.code, width, signed);
+                                emit_local_get(&mut self.code, lo);
+                                self.code.push(OP_I64_NE);
+                                self.code.push(OP_I32_OR);
+                                self.code.push(OP_I64_EXTEND_I32_U);
+                            }
                             emit_local_set(&mut self.code, hi);
+                            emit_local_get(&mut self.code, lo);
+                            emit_mask_i64(&mut self.code, width, signed);
+                            emit_local_set(&mut self.code, lo);
                         }
                         _ => {
                             emit_i64_const(&mut self.code, 0);
@@ -3335,24 +4138,44 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         }
                     }
                     // Write (lo, hi) to dst struct (or shadow stack if non-word)
+                    let _ = self.types.layout(dst_info.ty);
+                    let o0 = self
+                        .types
+                        .try_shape(dst_info.ty)
+                        .and_then(|s| s.offset(0, 0))
+                        .unwrap_or(0);
+                    let o1 = self
+                        .types
+                        .try_shape(dst_info.ty)
+                        .and_then(|s| s.offset(0, 1))
+                        .unwrap_or(if dst_info.is_word { (width / 8).max(1) as u64 } else { 8 });
                     if !dst_info.is_word {
-                        let _ = self.types.layout(dst_info.ty);
-                        let o0 = self
-                            .types
-                            .try_shape(dst_info.ty)
-                            .and_then(|s| s.offset(0, 0))
-                            .unwrap_or(0);
-                        let o1 = self
-                            .types
-                            .try_shape(dst_info.ty)
-                            .and_then(|s| s.offset(0, 1))
-                            .unwrap_or(8);
                         emit_local_get(&mut self.code, dst_info.wasm_idx);
                         emit_local_get(&mut self.code, lo);
                         emit_store_sized(&mut self.code, (width / 8).max(1) as u64, o0);
                         emit_local_get(&mut self.code, dst_info.wasm_idx);
                         emit_local_get(&mut self.code, hi);
                         emit_store_sized(&mut self.code, if matches!(wop, WideOp::WideningMul) { 8 } else { 1 }, o1);
+                    } else {
+                        emit_local_get(&mut self.code, lo);
+                        emit_mask_i64(&mut self.code, width, false);
+                        if o0 != 0 {
+                            emit_i64_const(&mut self.code, (o0 * 8) as i64);
+                            self.code.push(OP_I64_SHL);
+                        }
+                        emit_local_get(&mut self.code, hi);
+                        if matches!(wop, WideOp::WideningMul) {
+                            emit_mask_i64(&mut self.code, width, false);
+                        } else {
+                            emit_i64_const(&mut self.code, 1);
+                            self.code.push(OP_I64_AND);
+                        }
+                        if o1 != 0 {
+                            emit_i64_const(&mut self.code, (o1 * 8) as i64);
+                            self.code.push(OP_I64_SHL);
+                        }
+                        self.code.push(OP_I64_OR);
+                        emit_local_set(&mut self.code, dst_info.wasm_idx);
                     }
                 }
                 Ok(())
@@ -3655,9 +4478,60 @@ pub fn compile_function(
         return Err(format!("wasm64: missing MIR function id={}", callee.id.to_bits()));
     };
     let func = packed.get();
-    let env = types
-        .instantiate(&func.generics, &callee.args)
-        .map_err(|_| String::from("wasm64: failed to instantiate generics"))?;
+    let env = match types.instantiate(&func.generics, &callee.args) {
+        Ok(e) => e,
+        Err(error) if is_excused(error) => {
+            // Recursive generic past depth limit -> trap stub.
+            let mut param_types: Vec<u8> = Vec::new();
+            let mut p: usize = 0;
+            while p < func.parameters.len() {
+                param_types.push(VAL_I64);
+                p = p.wrapping_add(1);
+            }
+            let type_idx = state.intern_type(&param_types, &[]);
+            let mut code = Vec::new();
+            code.push(OP_UNREACHABLE);
+            code.push(OP_END);
+            return Ok(crate::CompiledFunc {
+                type_idx,
+                locals: Vec::new(),
+                code,
+            });
+        }
+        Err(_) => return Err(String::from("wasm64: failed to instantiate generics")),
+    };
+    if has_excused_term(types, &env) {
+        let mut param_types: Vec<u8> = Vec::new();
+        let mut result_types: Vec<u8> = Vec::new();
+        if let Ok(rty) = env.resolve(func.result) {
+            let rsz = types.layout(rty).map(|l| l.size()).unwrap_or(0);
+            let r_is_w = is_word_type(types, rty);
+            if !r_is_w {
+                param_types.push(VAL_I64);
+            } else if rsz > 0 {
+                result_types.push(wasm_valtype(types, rty));
+            }
+        } else {
+            param_types.push(VAL_I64);
+        }
+        for pty in func.parameters.clone() {
+            if let Ok(pc) = env.resolve(pty) {
+                let p_is_w = is_word_type(types, pc);
+                param_types.push(if p_is_w { wasm_valtype(types, pc) } else { VAL_I64 });
+            } else {
+                param_types.push(VAL_I64);
+            }
+        }
+        let type_idx = state.intern_type(&param_types, &result_types);
+        let mut code = Vec::new();
+        code.push(OP_UNREACHABLE);
+        code.push(OP_END);
+        return Ok(crate::CompiledFunc {
+            type_idx,
+            locals: Vec::new(),
+            code,
+        });
+    }
 
     let result_ty = env
         .resolve(func.result)
