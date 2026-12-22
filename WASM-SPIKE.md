@@ -279,3 +279,59 @@ Taban commit: `8f6f28985`
 - `check_native.py` her üç aşamada da hem `--baseline` hem `-O3` ile tamamen geçti.
 - 2. ve 3. aşama derleyicileri **bit bit aynı**: `f144b43abe33a0f6bb597e6fe5057875ca27b5fd8ddafedac9a01a4f20708472`.
 - Yeni derleyici `build/rattle` olarak güncellendi.
+
+---
+
+# 5. Tur: `dyn_box`, `string_fmt` (`format!`/`println!`) ve `bench_str` — **`--std-suite` 10/10, Toplam 18/24 PASS**
+
+## 1. Çözülenler
+
+1. **`VectorOp` (`string_fmt` + `bench_str`):** `emit_vector` (`FromArray`, `ToArray`, `Reinterpret`, `GetLane`, `SetLane`, `ToBitmask`, `EachLane`, `AllOnesIf`) eklendi. **Kestirme notu:** `arm64/src/emit.rt` (satır 1921–2045) gibi keyfi genişlikli `View::Simd` için skaler lane açılımı kullanıldı; 16-byte SIMD vektörler gelecekte WASM `v128` (`simd128`) ile hızlandırılabilir.
+   - **`string_fmt` (`--baseline` ve `-O3`):** ✅ **PASS** (`42`, `hello wasm64: 19 + 23 = 42\n`, 243 KB / 272 KB).
+   - **`bench_str` (100K `format!`/`String`, `-O3`):** ✅ **PASS** (`rc=185 == 185`).
+2. **`Statement::WithWitness` (`dyn_box`):** Tanılama çıktısı `dyn_box`'ın `TablePointer lookup failed idx=3 env_len=2 fn=16221401196669742061` noktasında durduğunu gösterdi (`idx=3`, açılmamış `WithWitness` ortamından geliyordu). `open_environment` + `[table - 8]` witness numarası üzerinden inline dispatch eklendi.
+   - **`dyn_box` (`Box<dyn Trait>`, `--baseline` ve `-O3`):** ✅ **PASS** (`42`, 163 KB / 176 KB).
+   - **`trait_objects`:** `failed to resolve MIR type` hatasını geçip `failed to instantiate generics` aşamasına ilerledi (recursive `Wrapped<Wrapped<...>>` / `WithWitness` depth sınırı açık).
+
+## 2. Geçen / Geçmeyen Tablosu (`check_wasm.py --native-suite --std-suite`: **18/24 PASS**)
+
+İlerleme: **7/24 (2. tur) → 11/24 (3. tur) → 14/24 (4. tur) → 18/24 (5. tur)**
+
+| Suite | Test | `--baseline` | `-O3` | Not |
+|---|---|---|---|---|
+| `std-suite` | `vec_test` | ✅ **PASS** (`171`) | ✅ **PASS** (`171`) | |
+| `std-suite` | `string_fmt` | ✅ **PASS** (`42`, exact stdout) | ✅ **PASS** (`42`, exact stdout) | `String`, `format!`, `println!` |
+| `std-suite` | `dyn_box` | ✅ **PASS** (`42`) | ✅ **PASS** (`42`) | `Box<dyn Trait>` |
+| `std-suite` | `u128_test` | ✅ **PASS** (`42`) | ✅ **PASS** (`42`) | |
+| `std-suite` | `panic_test` | ✅ **PASS** (`-5`, `SIGTRAP`) | ✅ **PASS** (`-5`, `SIGTRAP`) | |
+| `native-suite` | `smoke` | ✅ **PASS** (`55`, exact stdout) | ✅ **PASS** (`55`, exact stdout) | |
+| `native-suite` | `registers` | ✅ **PASS** (`0`) | ✅ **PASS** (`0`) | |
+| `native-suite` | `remainder` | ✅ **PASS** (`55`) | ✅ **PASS** (`55`) | Bit-exact IEEE `fmod` |
+| `native-suite` | `extremes` | ✅ **PASS** (`55`) | ✅ **PASS** (`55`) | |
+| `native-suite` | `features` | ⚠️ `DIFF` (`rc=60`) | ⚠️ `DIFF` (`rc=60`) | Tüm tek iş parçacıklı bölümler geçti; `core::spawn_thread` satır 111 (kapsam dışı) |
+| `native-suite` | `casts_rt` | ❌ `DIFF` (OOB trap) | ❌ `DIFF` (OOB trap) | `app::main` içinde bellek sınırı hatası (`name` section ile yeri saptandı) |
+| `native-suite` | `trait_objects` | ❌ Derleme (`failed to instantiate generics`) | ❌ Derleme (`failed to instantiate generics`) | `WithWitness` özyinelemeli `Wrapped<T>` / `dispatch.rt` |
+
+## 3. Hız Ölçümleri (`-O3`, 5 koşu medyan)
+
+| Program | `arm64-macos` | `wasm64` toplam (Node açılışı dahil) | `wasm64` soğuk | `wasm64` sıcak | Oran (sıcak / ARM64) |
+|---|---|---|---|---|---|
+| `bench_vec` (1M push + `sort_unstable` + sum, `rc=211`) | 102,1 ms | 119,3 ms | 91,5 ms | **75,6 ms** | **1,35× daha hızlı** |
+| `bench_str` (100K `format!`/`String`, `rc=185`) | **14,8 ms** | 59,3 ms | 37,3 ms | 30,8 ms | 2,08× daha yavaş (JS `mmap`/`munmap` çağrı yükü + skaler SIMD) |
+| `fmod_10M` (10M `f64 % 7.3`, `rc=227`) | 766,2 ms | — | 225,1 ms | **209,2 ms** | **3,66× daha hızlı** |
+| `bench_big` (100M int + 25M `f64`, `rc=252`) | 209,1 ms | 276,4 ms | 251,1 ms | **78,05 ms** | **2,68× daha hızlı** |
+
+## 4. Kalan İşler
+
+1. `trait_objects`: `WithWitness` ortamında `Wrapped<T>` gibi derin/özyinelemeli `dyn` metodları için ayrı `Dispatch` fonksiyonu + `MAX_TYPE_DEPTH` sınırı.
+2. `casts_rt`: `app::main` içindeki OOB trap'inin kök nedeni.
+3. `bench_str` hızlandırma (isteğe bağlı): `v128` SIMD + 16-byte/64-byte küçük `mmap` önbellekleme.
+
+## 5. Mevcut Hedeflerin Doğrulaması (5. Tur)
+
+`python3 -B rattle/bootstrap/macos/rebuild_local.py -j 4` (sandbox dışında) — **başarıyla geçti** (6 dk 47 sn):
+
+- 1., 2. ve 3. aşama derlendi ve `codesign --verify` geçti.
+- `check_native.py` her üç aşamada da hem `--baseline` hem `-O3` ile tamamen geçti.
+- 2. ve 3. aşama derleyicileri **bit bit aynı**: `df84070602fc5f042b9e3dfa233d759bb136cb7a31c7a22a3702523731a9d41e`.
+- Yeni derleyici `build/rattle` olarak güncellendi.
