@@ -109,3 +109,73 @@ Aynı program (`rattle/bootstrap/wasm/tests/bench.rt` ve 5× büyük sürümü) 
 - `check_native.py` her üç aşamada da hem `--baseline` hem `-O3` ile tamamen geçti (`smoke`, `features`, `registers`, `remainder`, `extremes`, `sockets`, `thread_stack`, `epoll`, `casts`, `trait_objects`, `target_cfg`).
 - 2. ve 3. aşama derleyicileri **bit bit aynı**: `de47db4959ebcce484f51a548e6883cb0b8357eb391e0187531cca633a9e01b0`.
 - Yeni derleyici `build/rattle` olarak güncellendi.
+
+---
+
+# 2. Aşama: Gerçek Kütüphane (`Vec` ve `std`)
+
+Taban commit: `8f6f28985`
+
+## 1. Eklenenler
+
+- **Witness / method / `dyn` dispatch altyapısı:** `FunctionRef::Method` (`Known`, `FromTable`, `TablePart`), `ReadConstant` (`InStatic`, `ConstParameter`, `Forwarded`), `TablePointer` (`TABLE_HEAD = 8` başlıklı vtable + `[size, align]` tip tabloları), `SizeFrom`, `AlignFrom`, `ConstValue`, `IsSame`.
+- **Statik relocasyonlar:** `StaticPtr`, `TlsPtr`, `FuncPtr`, `TablePtr` (`data_buf` içinde gerçek adreslere/tablo indekslerine yamalanıyor; slot 0 `unreachable` trap stub'ı).
+- **Tam 128-bit (`u128`/`i128`) desteği:** iki 64-bit limb üzerinde toplama, çıkarma, çarpma, **128-bit uzun bölme/kalan**, bitwise, shift, karşılaştırma ve **`u128`/`i128` ↔ `f32`/`f64`** dahil cast'ler.
+- **`WideOp` ve eksik `Intrinsic`'ler:** `OverflowingAdd`/`Sub`/`Mul`, `WideningMul`, `FunnelShl`/`Shr`, `Select`, `Repeat`, `ChooseBits`; tek iş parçacıklı atomikler düz load/store/RMW olarak yorumlandı.
+- **`ThreadLocalPointer`:** tek iş parçacıklı WASM'da sıfırlanmış sabit doğrusal bellek yuvası.
+- **Sistem çağrıları (`env.*` içe aktarmaları, `run_wasm.mjs`):** `exit`, `write`, `clock_gettime`, `getrandom`, `mmap`, `munmap`, `mremap`. `mmap`/`munmap`/`mremap` **`memory.grow` tabanlı, sıralı ve birleştirmeli (coalescing) free-list sayfa ayırıcı** kullanıyor.
+- **Hız kestirmeleri kaldırıldı:** yoğun `Switch` durumları (`>= 4` kol, aralık `<= 64`) için **`br_table`**; `intern_callee` doğrusal aramadan **`HashMap<CalleeKey, u32>`**'e geçti.
+- **Doğruluk düzeltmeleri:** `MaybeUninit` `Projection::Field`, `try_shape` öncesi `layout()` çağrısı, `f64`/`f32` ↔ `i64` yerel tür uyumu (`coerce_valtype`), `CompareBytes` `i32` koşulu, `BinaryOp::Min`/`Max` ilk-operand/NaN semantiği (`extremes`).
+
+## 2. Test Sonuçları (`arm64-macos` ile `(çıkış kodu, stdout)` karşılaştırması)
+
+### `check_wasm.py --native-suite`
+
+| Test | `--baseline` | `-O3` | Not |
+|---|---|---|---|
+| `smoke` | ✅ **PASS** (`55`, exact stdout, 824 B) | ✅ **PASS** (`55`, exact stdout, 736 B) | Gerçek stdout çıktısı birebir aynı |
+| `registers` | ✅ **PASS** (`0`, 3.081 B) | ✅ **PASS** (`0`, 2.894 B) | |
+| `extremes` | ❌ `DIFF` (trap `rc=4`, 3.418 B) | ✅ **PASS** (`55`, 4.911 B) | `-O3` birebir aynı |
+| `features` | ❌ `DIFF` (`rc=42`, 4.392 B) | ❌ `DIFF` (`rc=42`, 3.429 B) | Geçerli WASM; dosya G/Ç (`openat`) kapsam dışı |
+| `remainder` | ❌ `DIFF` (`rc=1`, 1.903 B) | ❌ `DIFF` (`rc=1`, 2.107 B) | Bit-exact IEEE `fmod` (`env.fmod`/`fmodf`) gerekiyor |
+| `casts_rt` | ❌ `DIFF` (OOB trap, 20.360 B) | ❌ `DIFF` (OOB trap, 23.761 B) | Geçerli WASM; çalışma zamanında bellek sınırı hatası |
+| `trait_objects` | ❌ Derleme hatası | ❌ Derleme hatası | `WithWitness` ortam örneklemesi eksik |
+
+### `check_wasm.py --std-suite` (gerçek `core,os,global,access,alloc,heap,std`)
+
+| Test | `--baseline` | `-O3` | Not |
+|---|---|---|---|
+| `u128_test` | ✅ **PASS** (`42`, 1.629 B) | ✅ **PASS** (`42`, 1.487 B) | Gerçek stdlib ile birebir aynı |
+| `vec_test` | ❌ `DIFF` (`rc=118` vs `171`, 159.689 B) | ❌ `DIFF` (trap, 179.867 B) | Geçerli WASM, `env.mmap` çalışıyor; sonuç farkı açık |
+| `string_fmt` | ❌ Derleme hatası | ❌ Derleme hatası | `SIMD VectorOp` desteklenmiyor (`std` format/UTF-8) |
+| `dyn_box` | ❌ Derleme hatası | ❌ Derleme hatası | `TablePointer lookup failed` |
+| `panic_test` | ⚠️ İkisi de trap (`arm=-5`, `wasm=4`) | ⚠️ İkisi de trap (`arm=-5`, `wasm=4`) | ARM64 `SIGTRAP`, WASM `unreachable` |
+
+1. aşamanın 5 temel testi (`check_wasm.py --both`) Stage-2 derleyicisiyle hâlâ **10/10 PASS**.
+
+## 3. Hız Ölçümleri (`-O3`, 5 koşu medyan)
+
+| Program | `arm64-macos` | `wasm64` toplam (Node açılışı dahil) | `wasm64` soğuk | `wasm64` sıcak | Boyut |
+|---|---|---|---|---|---|
+| `bench_big` (100M int + 25M `f64`, `rc=252`) | 209,1 ms | 276,4 ms | 251,10 ms | **78,05 ms** | 486 B |
+| `u128_test` (gerçek stdlib, `rc=42`) | 3,0 ms | 21,8 ms | 0,08 ms | **0,00 ms** | 1.487 B |
+
+- **`bench_vec` (1M eleman push+sort+sum):** Geçerli `.wasm` olarak derlendi (187.656 B), ancak `vec_test` ile aynı `Vec`/ayırıcı sorunu yüzünden çalışma zamanında trap verdi; ölçüm alınamadı.
+- **`bench_str` (`format!`/`String`):** `SIMD VectorOp` eksikliği yüzünden derlenemedi; ölçüm alınamadı.
+
+## 4. Kalan Kestirmeler ve Açık İşler
+
+1. **`WithWitness` ortam örneklemesi:** `trait_objects` ve `dyn_box` için açılan `WithWitness` gövdelerinin `open_environment` ile ayrı derlenmesi (`arm64/src/dispatch.rt` gibi).
+2. **`Vec`/ayırıcı hatasının ayıklanması:** `vec_test` (`rc=118` vs `171`), `casts_rt` (OOB trap) ve `extremes --baseline` (trap) için tek tek MIR izleme.
+3. **`SIMD VectorOp`:** `std`'nin `format!`/`String`/UTF-8 yollarının kullandığı temel `VectorOp`'lar (skaler döngü veya WASM `v128`).
+4. **Bit-exact `fmod`/`fmodf`:** `remainder` testi için `env.fmod`/`env.fmodf` veya yazılım IEEE `fmod`.
+5. **Tahmini kalan süre (ölçüme değil, 2. aşamadaki hıza dayalı tahmin):** yukarıdaki 4 maddenin tamamlanıp tüm `native-suite` ve `std-suite`'in yeşil olması **~3–5 gün**.
+
+## 5. Mevcut Hedeflerin Doğrulaması (2. Aşama)
+
+`python3 -B rattle/bootstrap/macos/rebuild_local.py -j 4` (sandbox dışında) — **başarıyla geçti** (6 dk 36 sn):
+
+- 1., 2. ve 3. aşama derlendi ve `codesign --verify` geçti.
+- `check_native.py` her üç aşamada da hem `--baseline` hem `-O3` ile tamamen geçti.
+- 2. ve 3. aşama derleyicileri **bit bit aynı**: `f68c9ead263c26039248b32ae85a56d6b0c89f24b2e3f90506fca8c402b55a73`.
+- Yeni derleyici `build/rattle` olarak güncellendi.

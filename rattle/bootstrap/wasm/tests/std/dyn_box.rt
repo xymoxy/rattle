@@ -1,0 +1,31 @@
+trait Eval {
+    fn eval(&self) -> i64;
+}
+
+#[derive(Drop)]
+struct Const(i64);
+
+impl Eval for Const {
+    fn eval(&self) -> i64 {
+        self.0
+    }
+}
+
+#[derive(Drop)]
+struct Add(i64, i64);
+
+impl Eval for Add {
+    fn eval(&self) -> i64 {
+        self.0 + self.1
+    }
+}
+
+fn run_eval(x: &dyn Eval) -> i64 {
+    x.eval()
+}
+
+fn main() -> u8 {
+    let a: Box<dyn Eval + Drop> = Box::new(Const(17));
+    let b: Box<dyn Eval + Drop> = Box::new(Add(20, 5));
+    (run_eval(&*a) + run_eval(&*b)) as u8 // 42
+}

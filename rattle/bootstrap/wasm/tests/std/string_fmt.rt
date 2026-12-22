@@ -1,0 +1,10 @@
+#[unconfined]
+fn main() -> u8 {
+    let mut s = String::new();
+    s.push_str("hello");
+    s.push(' ');
+    s.push_str("wasm64");
+    let msg = format!("{s}: {} + {} = {}", 19, 23, 19 + 23);
+    println!("{msg}");
+    42
+}

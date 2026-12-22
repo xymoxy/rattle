@@ -1,7 +1,7 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Experimental WebAssembly (`wasm64` / memory64) backend for Rattle.
+//! WebAssembly (`wasm64` / memory64) backend for Rattle.
 //!
 //! Compiles MIR [`Unit`]s directly into a valid standalone `.wasm` binary
 //! with zero external tools or linkers.
@@ -18,40 +18,42 @@ use base::ItemId;
 use codegen::Unit;
 use layout::{Concrete, ItemMap, Types, View};
 use limits::CompilationConfig;
-use mir::{
-    Constant, Constants, Declaration, Format, Generics, IntTy, PackedDeclaration, PackedFunction,
-    Repeated, Ty,
-};
-use std::collections::{HashMap, HashSet};
+use mir::{Constant, Declaration, Format, IntTy, PackedDeclaration, PackedFunction, Ty};
+use std::collections::HashMap;
 
 pub const IMPORT_EXIT_FN: u32 = 0;
 pub const IMPORT_WRITE_FN: u32 = 1;
-pub const NUM_IMPORTS: u32 = 2;
+pub const IMPORT_CLOCK_GETTIME_FN: u32 = 2;
+pub const IMPORT_GETRANDOM_FN: u32 = 3;
+pub const IMPORT_MMAP_FN: u32 = 4;
+pub const IMPORT_MUNMAP_FN: u32 = 5;
+pub const IMPORT_MREMAP_FN: u32 = 6;
+pub const NUM_IMPORTS: u32 = 7;
 
 pub const GLOBAL_SP: u32 = 0;
 pub const GLOBAL_HEAP: u32 = 1;
 
 pub const DATA_BASE: u64 = 0x1000;
-pub const INITIAL_PAGES: u64 = 32; // 2 MiB
-pub const STACK_SIZE_BYTES: u64 = 1024 * 1024; // 1 MiB shadow stack
+pub const INITIAL_PAGES: u64 = 64; // 4 MiB
+pub const STACK_SIZE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB shadow stack
 
-#[derive(Clone, Drop, PartialEq, Eq)]
+/// Bytes before the pointer held by a `dyn` table (stores witness number for dispatch).
+pub const TABLE_HEAD: u64 = 8;
+
+#[derive(Clone, PartialEq, Eq, Hash, Drop)]
 pub struct CalleeKey {
     pub id: ItemId,
     pub args: Vec<Concrete>,
-}
-
-#[derive(Drop)]
-pub struct StaticData {
-    pub bytes: Vec<u8>,
-    pub offset: u64,
-    pub relocs: Vec<(usize, StaticReloc)>,
+    /// Enclosing `WithWitness` openings (number among openings in outer body, witness concrete).
+    pub opened: Vec<(u32, Concrete)>,
 }
 
 #[derive(Clone, Copy)]
 pub enum StaticReloc {
-    StaticPtr(u64, u64), // static_bits, addend
-    FuncPtr(u32),        // table index (1-based; 0 = null)
+    StaticPtr(u64, u64),   // static id bits, addend
+    TlsPtr(u64, u64),      // tls id bits, addend
+    FuncPtr(u32),          // funcref table index (1-based; 0 = trap)
+    TablePtr(Concrete, u64), // table Concrete, addend (usually TABLE_HEAD)
 }
 
 #[derive(Drop)]
@@ -77,13 +79,19 @@ pub struct CompiledFunc {
 pub struct ModuleState {
     pub types: Vec<FuncTypeSig>,
     pub func_entries: Vec<CalleeKey>,
-    pub func_map: HashMap<String, u32>, // key -> func index (including NUM_IMPORTS)
-    pub worklist: Vec<u32>,             // queue of func indices to compile
-    pub func_table: Vec<u32>,           // funcref table entries (index 0 unused/self-id)
-    pub func_table_map: HashMap<u32, u32>, // func_idx -> table_idx
-    pub statics_map: HashMap<u64, u64>, // static id bits -> linear memory offset
+    pub func_map: HashMap<CalleeKey, u32>, // key -> func index (including NUM_IMPORTS)
+    pub worklist: Vec<u32>,                // queue of func indices to compile
+    pub func_table: Vec<u32>,              // funcref table entries (slot 0 = trap stub)
+    pub func_table_map: HashMap<u32, u32>, // func_idx -> table_idx (1-based)
+    pub statics_map: HashMap<u64, u64>,    // static id bits -> linear memory offset
+    pub tls_map: HashMap<u64, u64>,        // thread-local id bits -> linear memory offset
+    pub table_map: HashMap<Concrete, u64>, // table Concrete -> linear memory offset (base, before TABLE_HEAD)
+    pub table_queue: Vec<Concrete>,
+    pub witnesses_by_trait: HashMap<ItemId, Vec<Concrete>>,
     pub data_buf: Vec<u8>,
+    pub relocs: Vec<(usize, StaticReloc)>, // (byte offset in data_buf, reloc)
     pub compiled: Vec<CompiledFunc>,
+    pub trap_func_idx: u32,
 }
 
 impl ModuleState {
@@ -96,13 +104,31 @@ impl ModuleState {
             func_table: Vec::new(),
             func_table_map: HashMap::new(),
             statics_map: HashMap::new(),
+            tls_map: HashMap::new(),
+            table_map: HashMap::new(),
+            table_queue: Vec::new(),
+            witnesses_by_trait: HashMap::new(),
             data_buf: Vec::new(),
+            relocs: Vec::new(),
             compiled: Vec::new(),
+            trap_func_idx: 0,
         };
-        // Reserve type 0: (i32) -> ()  for env.exit
+        // Type 0: (i32) -> ()  for env.exit
         let _ = st.intern_type(&[VAL_I32], &[]);
-        // Reserve type 1: (i32, i64, i64) -> (i64)  for env.write
+        // Type 1: (i32, i64, i64) -> (i64)  for env.write
         let _ = st.intern_type(&[VAL_I32, VAL_I64, VAL_I64], &[VAL_I64]);
+        // Type 2: (i32, i64) -> (i64)  for env.clock_gettime
+        let _ = st.intern_type(&[VAL_I32, VAL_I64], &[VAL_I64]);
+        // Type 3: (i64, i64, i32) -> (i64)  for env.getrandom
+        let _ = st.intern_type(&[VAL_I64, VAL_I64, VAL_I32], &[VAL_I64]);
+        // Type 4: (i64) -> (i64)  for env.mmap
+        let _ = st.intern_type(&[VAL_I64], &[VAL_I64]);
+        // Type 5: (i64, i64) -> (i64)  for env.munmap
+        let _ = st.intern_type(&[VAL_I64, VAL_I64], &[VAL_I64]);
+        // Type 6: (i64, i64, i64) -> (i64)  for env.mremap
+        let _ = st.intern_type(&[VAL_I64, VAL_I64, VAL_I64], &[VAL_I64]);
+        // Reserve slot 0 in funcref table for trap stub (patched once trap_func_idx is assigned)
+        st.func_table.push(0);
         st
     }
 
@@ -127,17 +153,20 @@ impl ModuleState {
 
     #[partial]
     pub fn intern_callee(&mut self, id: ItemId, args: Vec<Concrete>) -> u32 {
-        let mut i: usize = 0;
-        while i < self.func_entries.len() {
-            if let Some(entry) = self.func_entries.get(i) {
-                if entry.id == id && entry.args == args {
-                    return NUM_IMPORTS.wrapping_add(i as u32);
-                }
-            }
-            i = i.wrapping_add(1);
+        self.intern_body(CalleeKey {
+            id,
+            args,
+            opened: Vec::new(),
+        })
+    }
+
+    pub fn intern_body(&mut self, key: CalleeKey) -> u32 {
+        if let Some(&idx) = self.func_map.get(&key) {
+            return idx;
         }
         let idx = NUM_IMPORTS.wrapping_add(self.func_entries.len() as u32);
-        self.func_entries.push(CalleeKey { id, args });
+        self.func_map.insert(key.clone(), idx);
+        self.func_entries.push(key);
         self.worklist.push(idx);
         idx
     }
@@ -152,8 +181,54 @@ impl ModuleState {
         tidx
     }
 
+    pub fn intern_table(&mut self, types: &Types<'_>, c: Concrete) -> u64 {
+        if let Some(&addr) = self.table_map.get(&c) {
+            return addr;
+        }
+        // Mark as queued with sentinel 0; actual address assigned when materialized.
+        self.table_map.insert(c, 0);
+        self.table_queue.push(c);
+        // Record witness under its trait for dynamic dispatch.
+        if let View::Witness(impl_id) = types.view(c) {
+            if let Some(Declaration::Impl(imp)) = types.declaration(impl_id) {
+                let trait_id = imp.trait_id;
+                let entry = self.witnesses_by_trait.entry(trait_id).or_insert_with(Vec::new);
+                let mut found = false;
+                let mut i: usize = 0;
+                while i < entry.len() {
+                    if entry.get(i).copied() == Some(c) {
+                        found = true;
+                        break;
+                    }
+                    i = i.wrapping_add(1);
+                }
+                if !found {
+                    entry.push(c);
+                }
+            }
+        }
+        0
+    }
+
+    pub fn witness_number(&self, types: &Types<'_>, c: Concrete) -> u64 {
+        if let View::Witness(impl_id) = types.view(c) {
+            if let Some(Declaration::Impl(imp)) = types.declaration(impl_id) {
+                if let Some(list) = self.witnesses_by_trait.get(&imp.trait_id) {
+                    let mut i: usize = 0;
+                    while i < list.len() {
+                        if list.get(i).copied() == Some(c) {
+                            return i as u64;
+                        }
+                        i = i.wrapping_add(1);
+                    }
+                }
+            }
+        }
+        0
+    }
+
     #[partial]
-    pub fn alloc_data(&mut self, bytes: &[u8], align: u64) -> u64 {
+    pub fn alloc_data(&mut self, bytes: &[u8], align: u64) -> (u64, usize) {
         let a = align.max(1);
         let cur = DATA_BASE.wrapping_add(self.data_buf.len() as u64);
         let aligned = align_up(cur, a);
@@ -163,12 +238,13 @@ impl ModuleState {
             self.data_buf.push(0);
             p = p.wrapping_add(1);
         }
+        let buf_off = self.data_buf.len();
         let mut i: usize = 0;
         while i < bytes.len() {
             self.data_buf.push(*bytes.get(i).unwrap_or(&0));
             i = i.wrapping_add(1);
         }
-        aligned
+        (aligned, buf_off)
     }
 }
 
@@ -201,66 +277,158 @@ pub fn wasm_valtype(types: &mut Types<'_>, c: Concrete) -> u8 {
     }
 }
 
+pub fn write_le_at(buf: &mut Vec<u8>, pos: usize, size: usize, value: u128) {
+    let mut v = value;
+    let mut i: usize = 0;
+    while i < size {
+        if let Some(slot) = buf.get_mut(pos.wrapping_add(i)) {
+            *slot = (v & 0xFF) as u8;
+        }
+        v >>= 8;
+        i = i.wrapping_add(1);
+    }
+}
+
 #[partial]
-fn encode_constant_bytes(
+fn encode_constant_at(
     types: &mut Types<'_>,
+    env: &layout::Environment,
+    ty: Concrete,
     constant: &Constant<'_>,
-    out: &mut Vec<u8>,
+    buf: &mut Vec<u8>,
+    base: usize,
+    state: &mut ModuleState,
 ) {
     match constant {
-        Constant::Scalar(ty, bits) => {
-            let sz = match ty {
-                Ty::Unit => 0,
-                Ty::Bool | Ty::Int(IntTy::U8 | IntTy::I8) => 1,
-                Ty::Int(IntTy::U16 | IntTy::I16) => 2,
-                Ty::Int(IntTy::U32 | IntTy::I32) | Ty::Float(Format::Binary32) | Ty::MaybeNan(Format::Binary32) => 4,
-                Ty::Int(IntTy::U128 | IntTy::I128) => 16,
-                _ => 8,
+        Constant::Scalar(_, bits) => {
+            let sz = types.layout(ty).map(|l| l.size() as usize).unwrap_or(8);
+            write_le_at(buf, base, sz, *bits);
+        }
+        Constant::Static(id, addend) => {
+            state.relocs.push((base, StaticReloc::StaticPtr(id.to_bits(), *addend)));
+        }
+        Constant::Function(id, gargs) => {
+            let mut concrete_args = Vec::new();
+            for ga in gargs.clone() {
+                if let Ok(c) = env.lookup(ga) {
+                    concrete_args.push(c);
+                }
+            }
+            let fidx = state.intern_callee(*id, concrete_args);
+            let tidx = state.intern_table_func(fidx);
+            state.relocs.push((base, StaticReloc::FuncPtr(tidx)));
+        }
+        Constant::Table(widx) => {
+            if let Ok(c) = env.lookup(*widx) {
+                let _ = state.intern_table(types, c);
+                state.relocs.push((base, StaticReloc::TablePtr(c, TABLE_HEAD)));
+            }
+        }
+        Constant::Repeat(_, count, elem) => {
+            let elem_ty = match types.view(ty) {
+                View::Array(e, _) | View::Simd(e, _) => e,
+                _ => return,
             };
-            let mut b = *bits;
-            let mut i: usize = 0;
-            while i < sz {
-                out.push((b & 0xFF) as u8);
-                b >>= 8;
-                i = i.wrapping_add(1);
+            let step = types.layout(elem_ty).map(|l| l.size() as usize).unwrap_or(0);
+            let elem_c = elem.get();
+            let reloc_before = state.relocs.len();
+            if *count > 0 {
+                encode_constant_at(types, env, elem_ty, &elem_c, buf, base, state);
+                if state.relocs.len() == reloc_before {
+                    let mut idx: u64 = 1;
+                    while idx < *count {
+                        let dst = base.wrapping_add((idx as usize).wrapping_mul(step));
+                        let mut b: usize = 0;
+                        while b < step {
+                            let byte = *buf.get(base.wrapping_add(b)).unwrap_or(&0);
+                            if let Some(slot) = buf.get_mut(dst.wrapping_add(b)) {
+                                *slot = byte;
+                            }
+                            b = b.wrapping_add(1);
+                        }
+                        idx = idx.wrapping_add(1);
+                    }
+                } else {
+                    let mut idx: u64 = 1;
+                    while idx < *count {
+                        let dst = base.wrapping_add((idx as usize).wrapping_mul(step));
+                        encode_constant_at(types, env, elem_ty, &elem_c, buf, dst, state);
+                        idx = idx.wrapping_add(1);
+                    }
+                }
             }
         }
-        Constant::Aggregate(_, _, fields) => {
-            if let Some(raw) = fields.as_bytes() {
-                let mut i: usize = 0;
-                while i < raw.len() {
-                    out.push(*raw.get(i).unwrap_or(&0));
-                    i = i.wrapping_add(1);
-                }
-            } else {
-                for f in fields.clone() {
-                    encode_constant_bytes(types, &f, out);
+        Constant::Aggregate(_, variant, fields) => {
+            if let Some(raw_bytes) = fields.as_bytes() {
+                if !raw_bytes.is_empty() && matches!(types.view(ty), View::Array(_, _)) {
+                    let mut i: usize = 0;
+                    while i < raw_bytes.len() {
+                        if let (Some(&b), Some(slot)) =
+                            (raw_bytes.get(i), buf.get_mut(base.wrapping_add(i)))
+                        {
+                            *slot = b;
+                        }
+                        i = i.wrapping_add(1);
+                    }
+                    return;
                 }
             }
-        }
-        Constant::Repeat(_, count, rep) => {
-            let mut elem = Vec::new();
-            let inner = rep.get();
-            encode_constant_bytes(types, &inner, &mut elem);
-            let mut i: u64 = 0;
-            while i < *count {
-                let mut j: usize = 0;
-                while j < elem.len() {
-                    out.push(*elem.get(j).unwrap_or(&0));
-                    j = j.wrapping_add(1);
+            if let View::MaybeUninit(inner) = types.view(ty) {
+                for field_const in fields.clone() {
+                    encode_constant_at(types, env, inner, &field_const, buf, base, state);
+                    break;
                 }
-                i = i.wrapping_add(1);
+                return;
             }
-        }
-        _ => {
-            // Function/Table/Static pointers in statics: reserve 8 bytes (zero placeholder for spike)
-            write_u64_le(out, 0);
+            let (tag_off, tag_sz, tag_val, field_specs): (
+                u64,
+                u64,
+                Option<u64>,
+                Vec<(u64, Concrete)>,
+            ) = {
+                let _ = types.layout(ty);
+                let Some(shape) = types.try_shape(ty) else {
+                    return;
+                };
+                let t = shape.tag();
+                let tv = shape.tag_of_variant(*variant);
+                let fcount = shape.field_count(*variant).unwrap_or(0);
+                let mut specs = Vec::with_capacity(fcount as usize);
+                let mut fi: u64 = 0;
+                while fi < fcount {
+                    if let Some(pair) = shape.field(*variant, fi) {
+                        specs.push(pair);
+                    }
+                    fi = fi.wrapping_add(1);
+                }
+                (t.offset(), t.size(), tv, specs)
+            };
+            if let Some(tv) = tag_val {
+                if tag_sz > 0 {
+                    write_le_at(buf, base.wrapping_add(tag_off as usize), tag_sz as usize, tv as u128);
+                }
+            }
+            let mut fi: usize = 0;
+            for field_const in fields.clone() {
+                if let Some(&(foff, fty)) = field_specs.get(fi) {
+                    encode_constant_at(
+                        types,
+                        env,
+                        fty,
+                        &field_const,
+                        buf,
+                        base.wrapping_add(foff as usize),
+                        state,
+                    );
+                }
+                fi = fi.wrapping_add(1);
+            }
         }
     }
 }
 
 #[partial]
-fn materialize_static(
+pub fn materialize_static(
     id: ItemId,
     statics: &HashMap<u64, &PackedDeclaration>,
     types: &mut Types<'_>,
@@ -277,11 +445,128 @@ fn materialize_static(
     let Declaration::Static(st) = decl else {
         return 0;
     };
-    let mut bytes = Vec::new();
-    encode_constant_bytes(types, &st.initial, &mut bytes);
-    let off = state.alloc_data(&bytes, 8);
-    state.statics_map.insert(bits, off);
-    off
+    let gens = mir::Generics {
+        parameter_count: 0,
+        terms: st.terms.clone(),
+    };
+    let Ok(env) = types.instantiate(&gens, &[]) else {
+        return 0;
+    };
+    let Ok(ty) = env.resolve(st.ty) else {
+        return 0;
+    };
+    let (sz, align) = match types.layout(ty) {
+        Ok(l) => (l.size() as usize, l.align().max(8)),
+        Err(_) => (8, 8),
+    };
+    let mut bytes = vec![0u8; sz];
+    let reloc_start = state.relocs.len();
+    encode_constant_at(types, &env, ty, &st.initial, &mut bytes, 0, state);
+    let (addr, buf_off) = state.alloc_data(&bytes, align);
+    state.statics_map.insert(bits, addr);
+    let mut ri = reloc_start;
+    while ri < state.relocs.len() {
+        if let Some((off, _)) = state.relocs.get_mut(ri) {
+            *off = off.wrapping_add(buf_off);
+        }
+        ri = ri.wrapping_add(1);
+    }
+    addr
+}
+
+#[partial]
+pub fn materialize_tls(
+    id: ItemId,
+    locals: &HashMap<u64, &PackedDeclaration>,
+    types: &mut Types<'_>,
+    state: &mut ModuleState,
+) -> u64 {
+    let bits = id.to_bits();
+    if let Some(&off) = state.tls_map.get(&bits) {
+        return off;
+    }
+    let (sz, align) = match locals.get(&bits) {
+        Some(packed) => match packed.get() {
+            Declaration::ThreadLocal(tl) => {
+                let gens = mir::Generics {
+                    parameter_count: 0,
+                    terms: tl.terms.clone(),
+                };
+                match types.instantiate(&gens, &[]) {
+                    Ok(env) => match env.resolve(tl.ty) {
+                        Ok(ty) => match types.layout(ty) {
+                            Ok(l) => (l.size().max(8) as usize, l.align().max(8)),
+                            Err(_) => (8, 8),
+                        },
+                        Err(_) => (8, 8),
+                    },
+                    Err(_) => (8, 8),
+                }
+            }
+            _ => (8, 8),
+        },
+        None => (8, 8),
+    };
+    let bytes = vec![0u8; sz];
+    let (addr, _) = state.alloc_data(&bytes, align);
+    state.tls_map.insert(bits, addr);
+    addr
+}
+
+#[partial]
+fn materialize_table(
+    target: Concrete,
+    types: &mut Types<'_>,
+    state: &mut ModuleState,
+) {
+    if let Some(&existing) = state.table_map.get(&target) {
+        if existing != 0 {
+            return;
+        }
+    }
+    if let View::Witness(impl_id) = types.view(target) {
+        if let Some(Declaration::Impl(imp)) = types.declaration(impl_id) {
+            let trait_id = imp.trait_id;
+            let mcount = imp.methods.len();
+            let pcount = imp.parts.len();
+            let rows = mcount.max(pcount).wrapping_add(1);
+            let total_sz = rows.wrapping_mul(16).wrapping_add(TABLE_HEAD as usize);
+            let number = state.witness_number(types, target);
+            let mut bytes = vec![0u8; total_sz];
+            write_le_at(&mut bytes, 0, 8, number as u128);
+            let (addr, buf_off) = state.alloc_data(&bytes, 8);
+            state.table_map.insert(target, addr);
+            let mut i: usize = 0;
+            while i < rows {
+                let row_off = buf_off.wrapping_add(i.wrapping_mul(16)).wrapping_add(TABLE_HEAD as usize);
+                if i < mcount {
+                    if let Ok((fn_id, fn_args)) = types.method(target, trait_id, i as u32) {
+                        let fidx = state.intern_callee(fn_id, fn_args);
+                        let tidx = state.intern_table_func(fidx);
+                        state.relocs.push((row_off, StaticReloc::FuncPtr(tidx)));
+                    }
+                }
+                if i < pcount {
+                    if let Ok(part_c) = types.part(target, i as u32) {
+                        let _ = state.intern_table(types, part_c);
+                        state.relocs.push((row_off.wrapping_add(8), StaticReloc::TablePtr(part_c, TABLE_HEAD)));
+                    }
+                }
+                i = i.wrapping_add(1);
+            }
+            return;
+        }
+    }
+    // Type table: [size, align]
+    let (sz, al) = match types.layout(target) {
+        Ok(l) => (l.size(), l.align().max(1)),
+        Err(_) => (0, 1),
+    };
+    let mut bytes = vec![0u8; 16];
+    write_le_at(&mut bytes, 0, 8, sz as u128);
+    write_le_at(&mut bytes, 8, 8, al as u128);
+    let (addr, _) = state.alloc_data(&bytes, 8);
+    state.table_map.insert(target, addr);
 }
 
 #[partial]
@@ -293,6 +578,7 @@ pub fn compile_program(
     let mut item_map = ItemMap::new(limits);
     let mut funcs: HashMap<u64, &PackedFunction> = HashMap::new();
     let mut statics: HashMap<u64, &PackedDeclaration> = HashMap::new();
+    let mut tls_locals: HashMap<u64, &PackedDeclaration> = HashMap::new();
 
     for unit in crates {
         for f in unit.functions() {
@@ -301,8 +587,14 @@ pub fn compile_program(
         for d in unit.declarations() {
             let decl = d.item().get();
             item_map.insert(d.id(), &decl);
-            if matches!(decl, Declaration::Static(_)) {
-                statics.insert(d.id().to_bits(), d.item());
+            match &decl {
+                Declaration::Static(_) => {
+                    statics.insert(d.id().to_bits(), d.item());
+                }
+                Declaration::ThreadLocal(_) => {
+                    tls_locals.insert(d.id().to_bits(), d.item());
+                }
+                _ => {}
             }
         }
     }
@@ -317,27 +609,56 @@ pub fn compile_program(
 
     let main_func_idx = state.intern_callee(main_id, Vec::new());
 
-    // Pre-reserve space for compiled function entries
-    while !state.worklist.is_empty() {
-        let idx = state.worklist.remove(0);
-        let entry_pos = idx.wrapping_sub(NUM_IMPORTS) as usize;
-        let callee = match state.func_entries.get(entry_pos).cloned() {
-            Some(c) => c,
-            None => return Err(String::from("wasm64: internal worklist mismatch")),
-        };
-        let compiled = emit::compile_function(&callee, &funcs, &statics, &mut types, &mut state)?;
-        while state.compiled.len() < entry_pos {
-            state.compiled.push(CompiledFunc {
-                type_idx: 0,
-                locals: Vec::new(),
-                code: Vec::new(),
-            });
+    // Monomorphization worklist loop (functions + tables)
+    while !state.worklist.is_empty() || !state.table_queue.is_empty() {
+        while !state.worklist.is_empty() {
+            let idx = state.worklist.remove(0);
+            let entry_pos = idx.wrapping_sub(NUM_IMPORTS) as usize;
+            let callee = match state.func_entries.get(entry_pos).cloned() {
+                Some(c) => c,
+                None => return Err(String::from("wasm64: internal worklist mismatch")),
+            };
+            let compiled = emit::compile_function(
+                &callee,
+                &funcs,
+                &statics,
+                &tls_locals,
+                &mut types,
+                &mut state,
+            )?;
+            while state.compiled.len() < entry_pos {
+                state.compiled.push(CompiledFunc {
+                    type_idx: 0,
+                    locals: Vec::new(),
+                    code: Vec::new(),
+                });
+            }
+            if entry_pos == state.compiled.len() {
+                state.compiled.push(compiled);
+            } else if let Some(slot) = state.compiled.get_mut(entry_pos) {
+                *slot = compiled;
+            }
         }
-        if entry_pos == state.compiled.len() {
-            state.compiled.push(compiled);
-        } else if let Some(slot) = state.compiled.get_mut(entry_pos) {
-            *slot = compiled;
+        while !state.table_queue.is_empty() {
+            let target = state.table_queue.remove(0);
+            materialize_table(target, &mut types, &mut state);
         }
+    }
+
+    // Build trap stub (for null function table slot 0)
+    let trap_type_idx = state.intern_type(&[], &[]);
+    let mut trap_code = Vec::new();
+    trap_code.push(OP_UNREACHABLE);
+    trap_code.push(OP_END);
+    let trap_func_idx = NUM_IMPORTS.wrapping_add(state.compiled.len() as u32);
+    state.trap_func_idx = trap_func_idx;
+    state.compiled.push(CompiledFunc {
+        type_idx: trap_type_idx,
+        locals: Vec::new(),
+        code: trap_code,
+    });
+    if let Some(slot0) = state.func_table.get_mut(0) {
+        *slot0 = trap_func_idx;
     }
 
     // Build _start function: calls main(), then calls env.exit(code)
@@ -348,7 +669,7 @@ pub fn compile_program(
         .and_then(|cf| state.types.get(cf.type_idx as usize))
         .map(|sig| !sig.results.is_empty())
         .unwrap_or(false);
-    let start_type_idx = state.intern_type(&[], &[]);
+    let start_type_idx = trap_type_idx;
     let mut start_code = Vec::new();
     emit_call(&mut start_code, main_func_idx);
     if main_has_result {
@@ -365,12 +686,36 @@ pub fn compile_program(
         code: start_code,
     });
 
-    // Ensure any referenced statics were materialized
-    let mut static_ids = Vec::new();
-    for (&bits, _) in &state.statics_map {
-        static_ids.push(bits);
+    // Patch all static relocations in data_buf!
+    let mut ri: usize = 0;
+    while ri < state.relocs.len() {
+        if let Some(&(buf_off, reloc)) = state.relocs.get(ri) {
+            let val: u64 = match reloc {
+                StaticReloc::StaticPtr(sid, addend) => {
+                    let base_addr = match state.statics_map.get(&sid) {
+                        Some(&a) => a,
+                        None => {
+                            let id = ItemId::from_bits(sid);
+                            materialize_static(id, &statics, &mut types, &mut state)
+                        }
+                    };
+                    base_addr.wrapping_add(addend)
+                }
+                StaticReloc::TlsPtr(tid, addend) => {
+                    state.tls_map.get(&tid).copied().unwrap_or(0).wrapping_add(addend)
+                }
+                StaticReloc::FuncPtr(tidx) => tidx as u64,
+                StaticReloc::TablePtr(c, addend) => {
+                    state.table_map.get(&c).copied().unwrap_or(0).wrapping_add(addend)
+                }
+            };
+            write_le_at(&mut state.data_buf, buf_off, 8, val as u128);
+        }
+        ri = ri.wrapping_add(1);
     }
-    let _ = static_ids;
+
+    // Also patch any table addresses referenced by StaticReloc::TablePtr in data_buf
+    // (if materialize_static during patching added new entries, loop isn't needed for spike unless nested).
 
     // Memory layout
     let data_end = DATA_BASE.wrapping_add(state.data_buf.len() as u64);
@@ -381,7 +726,6 @@ pub fn compile_program(
 
     // Emit WASM binary
     let mut out = Vec::new();
-    // Magic + version 1
     out.push(0x00);
     out.push(0x61);
     out.push(0x73);
@@ -403,17 +747,28 @@ pub fn compile_program(
     }
     write_section(&mut out, SEC_TYPE, &sec);
 
-    // Section 2: Import (env.exit, env.write)
+    // Section 2: Import (env.exit, write, clock_gettime, getrandom, mmap, munmap, mremap)
     sec.clear();
-    write_uleb(&mut sec, 2);
-    write_str(&mut sec, "env");
-    write_str(&mut sec, "exit");
-    sec.push(KIND_FUNC);
-    write_uleb(&mut sec, 0); // type 0: (i32) -> ()
-    write_str(&mut sec, "env");
-    write_str(&mut sec, "write");
-    sec.push(KIND_FUNC);
-    write_uleb(&mut sec, 1); // type 1: (i32, i64, i64) -> (i64)
+    write_uleb(&mut sec, NUM_IMPORTS as u64);
+    let import_specs: [(&str, u64); 7] = [
+        ("exit", 0),
+        ("write", 1),
+        ("clock_gettime", 2),
+        ("getrandom", 3),
+        ("mmap", 4),
+        ("munmap", 5),
+        ("mremap", 6),
+    ];
+    i = 0;
+    while i < import_specs.len() {
+        if let Some(&(name, type_id)) = import_specs.get(i) {
+            write_str(&mut sec, "env");
+            write_str(&mut sec, name);
+            sec.push(KIND_FUNC);
+            write_uleb(&mut sec, type_id);
+        }
+        i = i.wrapping_add(1);
+    }
     write_section(&mut out, SEC_IMPORT, &sec);
 
     // Section 3: Function
@@ -428,15 +783,13 @@ pub fn compile_program(
     }
     write_section(&mut out, SEC_FUNCTION, &sec);
 
-    // Section 4: Table (funcref for indirect calls)
-    if !state.func_table.is_empty() {
-        sec.clear();
-        write_uleb(&mut sec, 1);
-        sec.push(VAL_FUNCREF);
-        sec.push(0x00); // min only
-        write_uleb(&mut sec, state.func_table.len() as u64);
-        write_section(&mut out, SEC_TABLE, &sec);
-    }
+    // Section 4: Table (funcref for indirect calls & dyn tables)
+    sec.clear();
+    write_uleb(&mut sec, 1);
+    sec.push(VAL_FUNCREF);
+    sec.push(0x00); // min only
+    write_uleb(&mut sec, state.func_table.len() as u64);
+    write_section(&mut out, SEC_TABLE, &sec);
 
     // Section 5: Memory (memory64: flags = 0x04, min pages as u64 LEB)
     sec.clear();
@@ -448,12 +801,10 @@ pub fn compile_program(
     // Section 6: Global ($sp, $heap_top)
     sec.clear();
     write_uleb(&mut sec, 2);
-    // global 0: mut i64 = stack_top
     sec.push(VAL_I64);
     sec.push(0x01);
     emit_i64_const(&mut sec, stack_top as i64);
     sec.push(OP_END);
-    // global 1: mut i64 = heap_start
     sec.push(VAL_I64);
     sec.push(0x01);
     emit_i64_const(&mut sec, heap_start as i64);
@@ -472,21 +823,19 @@ pub fn compile_program(
     write_section(&mut out, SEC_EXPORT, &sec);
 
     // Section 9: Element (funcref table init)
-    if !state.func_table.is_empty() {
-        sec.clear();
-        write_uleb(&mut sec, 1);
-        sec.push(0x00); // active, table 0
-        emit_i32_const(&mut sec, 0);
-        sec.push(OP_END);
-        write_uleb(&mut sec, state.func_table.len() as u64);
-        i = 0;
-        while i < state.func_table.len() {
-            let fidx = *state.func_table.get(i).unwrap_or(&0);
-            write_uleb(&mut sec, fidx as u64);
-            i = i.wrapping_add(1);
-        }
-        write_section(&mut out, SEC_ELEMENT, &sec);
+    sec.clear();
+    write_uleb(&mut sec, 1);
+    sec.push(0x00); // active, table 0
+    emit_i32_const(&mut sec, 0);
+    sec.push(OP_END);
+    write_uleb(&mut sec, state.func_table.len() as u64);
+    i = 0;
+    while i < state.func_table.len() {
+        let fidx = *state.func_table.get(i).unwrap_or(&trap_func_idx);
+        write_uleb(&mut sec, fidx as u64);
+        i = i.wrapping_add(1);
     }
+    write_section(&mut out, SEC_ELEMENT, &sec);
 
     // Section 10: Code
     sec.clear();

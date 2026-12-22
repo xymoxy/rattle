@@ -1,0 +1,19 @@
+fn main() -> u8 {
+    let n: usize = 1000000;
+    let mut v: Vec<u64> = Vec::with_capacity(n);
+    let mut x: u64 = 123456789;
+    let mut i: usize = 0;
+    while i < n {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        v.push(x >> 33);
+        i = i + 1;
+    }
+    v.sort_unstable();
+    let mut sum: u64 = 0;
+    let mut j: usize = 0;
+    while j < n {
+        sum = sum.wrapping_add(v[j]);
+        j = j + 1;
+    }
+    (sum & 0xFF) as u8
+}

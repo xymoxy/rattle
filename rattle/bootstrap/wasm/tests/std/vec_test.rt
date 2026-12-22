@@ -1,0 +1,40 @@
+fn main() -> u8 {
+    let mut v: Vec<u64> = Vec::new();
+    let mut i: u64 = 0;
+    while i < 50 {
+        v.push((i * 37 + 13) % 100);
+        i = i + 1;
+    }
+    // Simple insertion sort
+    let mut a: usize = 1;
+    while a < v.len() {
+        let key = v[a];
+        let mut b: usize = a;
+        while b > 0 && v[b - 1] > key {
+            v[b] = v[b - 1];
+            b = b - 1;
+        }
+        v[b] = key;
+        a = a + 1;
+    }
+    let mut sum: u64 = 0;
+    let mut j: usize = 0;
+    while j < v.len() {
+        sum = sum + v[j];
+        j = j + 1;
+    }
+    // Check sorted order
+    let mut sorted = true;
+    let mut k: usize = 1;
+    while k < v.len() {
+        if v[k - 1] > v[k] {
+            sorted = false;
+        }
+        k = k + 1;
+    }
+    if sorted {
+        (sum % 256) as u8
+    } else {
+        255
+    }
+}

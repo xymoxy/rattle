@@ -1,0 +1,10 @@
+fn main() -> u8 {
+    let mut acc: usize = 0;
+    let mut i: u64 = 0;
+    while i < 100000 {
+        let s = format!("item-{i}: val={}", i * 3 + 7);
+        acc = acc.wrapping_add(s.len());
+        i = i + 1;
+    }
+    (acc & 0xFF) as u8
+}
