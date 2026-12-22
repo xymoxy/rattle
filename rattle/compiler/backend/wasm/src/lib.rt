@@ -623,7 +623,7 @@ pub fn compile_program(
     let main_func_idx = state.intern_callee(main_id, Vec::new());
 
     // Export well-known web entry points when defined in `main_crate`.
-    let web_export_names: [&str; 5] = ["web_init", "web_frame", "web_key", "web_mouse", "web_resize"];
+    let web_export_names: [&str; 6] = ["web_init", "web_frame", "web_key", "web_mouse", "web_resize", "web_audio_block"];
     let mut web_exports: Vec<(&str, u32)> = Vec::new();
     let mut wi: usize = 0;
     while wi < web_export_names.len() {

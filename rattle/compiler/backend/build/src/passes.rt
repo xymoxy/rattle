@@ -80,7 +80,7 @@ pub(crate) fn web_roots(units: &[Unit], main: ItemId) -> Vec<ItemId> {
     if main_krate.is_empty() {
         return found;
     }
-    let names: [&str; 5] = ["web_init", "web_frame", "web_key", "web_mouse", "web_resize"];
+    let names: [&str; 6] = ["web_init", "web_frame", "web_key", "web_mouse", "web_resize", "web_audio_block"];
     for unit in units {
         for f in unit.functions() {
             for &name in &names {
