@@ -2214,6 +2214,119 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     emit_local_get(&mut self.code, new_lo);
                     emit_local_set(&mut self.code, lo);
                 }
+                UnaryOp::Abs(_) => {
+                    let is_neg = self.alloc_extra_local(VAL_I64);
+                    let new_lo = self.alloc_extra_local(VAL_I64);
+                    let new_hi = self.alloc_extra_local(VAL_I64);
+                    emit_local_get(&mut self.code, hi);
+                    emit_i64_const(&mut self.code, 0);
+                    self.code.push(OP_I64_LT_S);
+                    self.code.push(OP_I64_EXTEND_I32_U);
+                    emit_local_set(&mut self.code, is_neg);
+                    // Compute -((hi << 64) | lo)
+                    emit_i64_const(&mut self.code, 0);
+                    emit_local_get(&mut self.code, lo);
+                    self.code.push(OP_I64_SUB);
+                    emit_local_set(&mut self.code, new_lo);
+                    emit_i64_const(&mut self.code, 0);
+                    emit_local_get(&mut self.code, hi);
+                    self.code.push(OP_I64_SUB);
+                    emit_local_get(&mut self.code, lo);
+                    emit_i64_const(&mut self.code, 0);
+                    self.code.push(OP_I64_NE);
+                    self.code.push(OP_I64_EXTEND_I32_U);
+                    self.code.push(OP_I64_SUB);
+                    emit_local_set(&mut self.code, new_hi);
+                    // Select negated if is_neg != 0
+                    emit_local_get(&mut self.code, new_lo);
+                    emit_local_get(&mut self.code, lo);
+                    emit_local_get(&mut self.code, is_neg);
+                    self.code.push(OP_I32_WRAP_I64);
+                    self.code.push(OP_SELECT);
+                    emit_local_set(&mut self.code, lo);
+                    emit_local_get(&mut self.code, new_hi);
+                    emit_local_get(&mut self.code, hi);
+                    emit_local_get(&mut self.code, is_neg);
+                    self.code.push(OP_I32_WRAP_I64);
+                    self.code.push(OP_SELECT);
+                    emit_local_set(&mut self.code, hi);
+                }
+                UnaryOp::LeadingZeros => {
+                    emit_local_get(&mut self.code, hi);
+                    self.code.push(OP_I64_CLZ);
+                    emit_local_get(&mut self.code, lo);
+                    self.code.push(OP_I64_CLZ);
+                    emit_i64_const(&mut self.code, 64);
+                    self.code.push(OP_I64_ADD);
+                    emit_local_get(&mut self.code, hi);
+                    emit_i64_const(&mut self.code, 0);
+                    self.code.push(OP_I64_NE);
+                    self.code.push(OP_SELECT);
+                    emit_local_set(&mut self.code, lo);
+                    emit_i64_const(&mut self.code, 0);
+                    emit_local_set(&mut self.code, hi);
+                }
+                UnaryOp::TrailingZeros => {
+                    emit_local_get(&mut self.code, lo);
+                    self.code.push(OP_I64_CTZ);
+                    emit_local_get(&mut self.code, hi);
+                    self.code.push(OP_I64_CTZ);
+                    emit_i64_const(&mut self.code, 64);
+                    self.code.push(OP_I64_ADD);
+                    emit_local_get(&mut self.code, lo);
+                    emit_i64_const(&mut self.code, 0);
+                    self.code.push(OP_I64_NE);
+                    self.code.push(OP_SELECT);
+                    emit_local_set(&mut self.code, lo);
+                    emit_i64_const(&mut self.code, 0);
+                    emit_local_set(&mut self.code, hi);
+                }
+                UnaryOp::CountOnes => {
+                    emit_local_get(&mut self.code, lo);
+                    self.code.push(OP_I64_POPCNT);
+                    emit_local_get(&mut self.code, hi);
+                    self.code.push(OP_I64_POPCNT);
+                    self.code.push(OP_I64_ADD);
+                    emit_local_set(&mut self.code, lo);
+                    emit_i64_const(&mut self.code, 0);
+                    emit_local_set(&mut self.code, hi);
+                }
+                UnaryOp::SwapBytes => {
+                    let new_lo = self.alloc_extra_local(VAL_I64);
+                    let new_hi = self.alloc_extra_local(VAL_I64);
+                    emit_i64_const(&mut self.code, 0);
+                    emit_local_set(&mut self.code, new_lo);
+                    emit_i64_const(&mut self.code, 0);
+                    emit_local_set(&mut self.code, new_hi);
+                    let mut b: u32 = 0;
+                    while b < 8 {
+                        let sh_in = (b * 8) as i64;
+                        let sh_out = ((7 - b) * 8) as i64;
+                        // new_lo gets reversed hi
+                        emit_local_get(&mut self.code, new_lo);
+                        emit_local_get(&mut self.code, hi);
+                        if sh_in > 0 { emit_i64_const(&mut self.code, sh_in); self.code.push(OP_I64_SHR_U); }
+                        emit_i64_const(&mut self.code, 0xFF);
+                        self.code.push(OP_I64_AND);
+                        if sh_out > 0 { emit_i64_const(&mut self.code, sh_out); self.code.push(OP_I64_SHL); }
+                        self.code.push(OP_I64_OR);
+                        emit_local_set(&mut self.code, new_lo);
+                        // new_hi gets reversed lo
+                        emit_local_get(&mut self.code, new_hi);
+                        emit_local_get(&mut self.code, lo);
+                        if sh_in > 0 { emit_i64_const(&mut self.code, sh_in); self.code.push(OP_I64_SHR_U); }
+                        emit_i64_const(&mut self.code, 0xFF);
+                        self.code.push(OP_I64_AND);
+                        if sh_out > 0 { emit_i64_const(&mut self.code, sh_out); self.code.push(OP_I64_SHL); }
+                        self.code.push(OP_I64_OR);
+                        emit_local_set(&mut self.code, new_hi);
+                        b = b.wrapping_add(1);
+                    }
+                    emit_local_get(&mut self.code, new_lo);
+                    emit_local_set(&mut self.code, lo);
+                    emit_local_get(&mut self.code, new_hi);
+                    emit_local_set(&mut self.code, hi);
+                }
                 _ => return Err(String::from("wasm64: unsupported u128 unary op")),
             }
             self.store_u128_from(dst_info.wasm_idx, lo, hi);
