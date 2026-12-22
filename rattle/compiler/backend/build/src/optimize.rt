@@ -68,7 +68,9 @@ where
 
     // These aren't `Pass`es, since they have to keep the copies, which `main` may not reach.
     let copies = exposed::all(&runs);
-    let roots = exposed::ids(&copies);
+    let mut roots = exposed::ids(&copies);
+    let mut extra = crate::passes::web_roots(source, program.main);
+    roots.append(&mut extra);
     let applied = apply(source, &runs, program.limits)?;
     let recurred = recur::crates(&applied, pool);
     let folded = fold_loads(&recurred, pool);

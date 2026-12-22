@@ -9,7 +9,7 @@ ghost { from RattleLemmas.Results use IfOk };
 use crate::Program;
 use crate::units::Units;
 use base::ItemId;
-use codegen::BuildError;
+use codegen::{BuildError, Unit};
 use mir_library::Bodies;
 use object::{Definition, Symbol};
 use pool::Pool;
@@ -64,6 +64,36 @@ where
     }
 }
 
+pub(crate) fn web_roots(units: &[Unit], main: ItemId) -> Vec<ItemId> {
+    let mut main_krate = String::new();
+    for unit in units {
+        for f in unit.functions() {
+            if f.id() == main {
+                let s = f.name().as_str();
+                if let Some(prefix) = s.strip_suffix("::main") {
+                    main_krate = String::from(prefix);
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    if main_krate.is_empty() {
+        return found;
+    }
+    let names: [&str; 5] = ["web_init", "web_frame", "web_key", "web_mouse", "web_resize"];
+    for unit in units {
+        for f in unit.functions() {
+            for &name in &names {
+                let candidate = ItemId::root(main_krate.as_str()).child(name);
+                if f.id() == candidate {
+                    found.push(candidate);
+                }
+            }
+        }
+    }
+    found
+}
+
 fn prune<'a, level l>(
     units: Units<'a>,
     program: Program<'_>,
@@ -74,7 +104,13 @@ where
     logic l
     ensures { IfOk result (StandsBeside program.limits units program.main) }
 {
-    match pruning::prune(units.as_slice(), program.main, pool) {
+    let extra = web_roots(units.as_slice(), program.main);
+    let pruned = if extra.is_empty() {
+        pruning::prune(units.as_slice(), program.main, pool)
+    } else {
+        pruning::prune_from(units.as_slice(), program.main, extra, pool)
+    };
+    match pruned {
         Ok(kept) => Ok(Units::Changed(kept)),
         Err(same) => return Err(BuildError::SameId(same.0)),
     }
@@ -90,7 +126,8 @@ where
     logic l
     ensures { IfOk result (StandsBeside program.limits units program.main) }
 {
-    let Some(hollowed) = pruning::hollow(units.as_slice(), program.main, &[], pool) else {
+    let extra = web_roots(units.as_slice(), program.main);
+    let Some(hollowed) = pruning::hollow(units.as_slice(), program.main, &extra, pool) else {
         return Ok(units);
     };
     let kept = prune(Units::Changed(hollowed), program, pool)?;
@@ -116,6 +153,10 @@ where
     logic l
     ensures { IfOk result (StandsBeside program.limits units program.main) }
 {
+    let extra = web_roots(units.as_slice(), program.main);
+    if !extra.is_empty() {
+        return Ok(units);
+    }
     let named = named_by(program.assembly);
     let Some(vacated) = pruning::vacate(
         units.as_slice(),
