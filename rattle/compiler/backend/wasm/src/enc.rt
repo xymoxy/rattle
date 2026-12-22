@@ -1,0 +1,421 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Low-level WebAssembly (memory64) binary encoder.
+
+pub const VAL_I32: u8 = 0x7F;
+pub const VAL_I64: u8 = 0x7E;
+pub const VAL_F32: u8 = 0x7D;
+pub const VAL_F64: u8 = 0x7C;
+pub const VAL_FUNCREF: u8 = 0x70;
+pub const BLOCK_VOID: u8 = 0x40;
+
+pub const SEC_TYPE: u8 = 1;
+pub const SEC_IMPORT: u8 = 2;
+pub const SEC_FUNCTION: u8 = 3;
+pub const SEC_TABLE: u8 = 4;
+pub const SEC_MEMORY: u8 = 5;
+pub const SEC_GLOBAL: u8 = 6;
+pub const SEC_EXPORT: u8 = 7;
+pub const SEC_ELEMENT: u8 = 9;
+pub const SEC_CODE: u8 = 10;
+pub const SEC_DATA: u8 = 11;
+
+pub const KIND_FUNC: u8 = 0x00;
+pub const KIND_TABLE: u8 = 0x01;
+pub const KIND_MEMORY: u8 = 0x02;
+pub const KIND_GLOBAL: u8 = 0x03;
+
+// Control opcodes
+pub const OP_UNREACHABLE: u8 = 0x00;
+pub const OP_NOP: u8 = 0x01;
+pub const OP_BLOCK: u8 = 0x02;
+pub const OP_LOOP: u8 = 0x03;
+pub const OP_IF: u8 = 0x04;
+pub const OP_ELSE: u8 = 0x05;
+pub const OP_END: u8 = 0x0B;
+pub const OP_BR: u8 = 0x0C;
+pub const OP_BR_IF: u8 = 0x0D;
+pub const OP_RETURN: u8 = 0x0F;
+pub const OP_CALL: u8 = 0x10;
+pub const OP_CALL_INDIRECT: u8 = 0x11;
+
+// Parametric
+pub const OP_DROP: u8 = 0x1A;
+pub const OP_SELECT: u8 = 0x1B;
+
+// Variable / Global
+pub const OP_LOCAL_GET: u8 = 0x20;
+pub const OP_LOCAL_SET: u8 = 0x21;
+pub const OP_LOCAL_TEE: u8 = 0x22;
+pub const OP_GLOBAL_GET: u8 = 0x23;
+pub const OP_GLOBAL_SET: u8 = 0x24;
+
+// Memory load/store
+pub const OP_I32_LOAD: u8 = 0x28;
+pub const OP_I64_LOAD: u8 = 0x29;
+pub const OP_F32_LOAD: u8 = 0x2A;
+pub const OP_F64_LOAD: u8 = 0x2B;
+pub const OP_I64_LOAD8_S: u8 = 0x30;
+pub const OP_I64_LOAD8_U: u8 = 0x31;
+pub const OP_I64_LOAD16_S: u8 = 0x32;
+pub const OP_I64_LOAD16_U: u8 = 0x33;
+pub const OP_I64_LOAD32_S: u8 = 0x34;
+pub const OP_I64_LOAD32_U: u8 = 0x35;
+pub const OP_I32_STORE: u8 = 0x36;
+pub const OP_I64_STORE: u8 = 0x37;
+pub const OP_F32_STORE: u8 = 0x38;
+pub const OP_F64_STORE: u8 = 0x39;
+pub const OP_I64_STORE8: u8 = 0x3C;
+pub const OP_I64_STORE16: u8 = 0x3D;
+pub const OP_I64_STORE32: u8 = 0x3E;
+pub const OP_MEMORY_SIZE: u8 = 0x3F;
+pub const OP_MEMORY_GROW: u8 = 0x40;
+
+// Constants
+pub const OP_I32_CONST: u8 = 0x41;
+pub const OP_I64_CONST: u8 = 0x42;
+pub const OP_F32_CONST: u8 = 0x43;
+pub const OP_F64_CONST: u8 = 0x44;
+
+// i32 ops
+pub const OP_I32_EQZ: u8 = 0x45;
+pub const OP_I32_EQ: u8 = 0x46;
+pub const OP_I32_NE: u8 = 0x47;
+pub const OP_I32_LT_U: u8 = 0x49;
+pub const OP_I32_ADD: u8 = 0x6A;
+pub const OP_I32_SUB: u8 = 0x6B;
+
+// i64 comparisons
+pub const OP_I64_EQZ: u8 = 0x50;
+pub const OP_I64_EQ: u8 = 0x51;
+pub const OP_I64_NE: u8 = 0x52;
+pub const OP_I64_LT_S: u8 = 0x53;
+pub const OP_I64_LT_U: u8 = 0x54;
+pub const OP_I64_GT_S: u8 = 0x55;
+pub const OP_I64_GT_U: u8 = 0x56;
+pub const OP_I64_LE_S: u8 = 0x57;
+pub const OP_I64_LE_U: u8 = 0x58;
+pub const OP_I64_GE_S: u8 = 0x59;
+pub const OP_I64_GE_U: u8 = 0x5A;
+
+// f32 comparisons
+pub const OP_F32_EQ: u8 = 0x5B;
+pub const OP_F32_NE: u8 = 0x5C;
+pub const OP_F32_LT: u8 = 0x5D;
+pub const OP_F32_GT: u8 = 0x5E;
+pub const OP_F32_LE: u8 = 0x5F;
+pub const OP_F32_GE: u8 = 0x60;
+
+// f64 comparisons
+pub const OP_F64_EQ: u8 = 0x61;
+pub const OP_F64_NE: u8 = 0x62;
+pub const OP_F64_LT: u8 = 0x63;
+pub const OP_F64_GT: u8 = 0x64;
+pub const OP_F64_LE: u8 = 0x65;
+pub const OP_F64_GE: u8 = 0x66;
+
+// i64 numeric
+pub const OP_I64_CLZ: u8 = 0x79;
+pub const OP_I64_CTZ: u8 = 0x7A;
+pub const OP_I64_POPCNT: u8 = 0x7B;
+pub const OP_I64_ADD: u8 = 0x7C;
+pub const OP_I64_SUB: u8 = 0x7D;
+pub const OP_I64_MUL: u8 = 0x7E;
+pub const OP_I64_DIV_S: u8 = 0x7F;
+pub const OP_I64_DIV_U: u8 = 0x80;
+pub const OP_I64_REM_S: u8 = 0x81;
+pub const OP_I64_REM_U: u8 = 0x82;
+pub const OP_I64_AND: u8 = 0x83;
+pub const OP_I64_OR: u8 = 0x84;
+pub const OP_I64_XOR: u8 = 0x85;
+pub const OP_I64_SHL: u8 = 0x86;
+pub const OP_I64_SHR_S: u8 = 0x87;
+pub const OP_I64_SHR_U: u8 = 0x88;
+pub const OP_I64_ROTL: u8 = 0x89;
+pub const OP_I64_ROTR: u8 = 0x8A;
+
+// f32 numeric
+pub const OP_F32_ABS: u8 = 0x8B;
+pub const OP_F32_NEG: u8 = 0x8C;
+pub const OP_F32_CEIL: u8 = 0x8D;
+pub const OP_F32_FLOOR: u8 = 0x8E;
+pub const OP_F32_TRUNC: u8 = 0x8F;
+pub const OP_F32_NEAREST: u8 = 0x90;
+pub const OP_F32_SQRT: u8 = 0x91;
+pub const OP_F32_ADD: u8 = 0x92;
+pub const OP_F32_SUB: u8 = 0x93;
+pub const OP_F32_MUL: u8 = 0x94;
+pub const OP_F32_DIV: u8 = 0x95;
+pub const OP_F32_MIN: u8 = 0x96;
+pub const OP_F32_MAX: u8 = 0x97;
+pub const OP_F32_COPYSIGN: u8 = 0x98;
+
+// f64 numeric
+pub const OP_F64_ABS: u8 = 0x99;
+pub const OP_F64_NEG: u8 = 0x9A;
+pub const OP_F64_CEIL: u8 = 0x9B;
+pub const OP_F64_FLOOR: u8 = 0x9C;
+pub const OP_F64_TRUNC: u8 = 0x9D;
+pub const OP_F64_NEAREST: u8 = 0x9E;
+pub const OP_F64_SQRT: u8 = 0x9F;
+pub const OP_F64_ADD: u8 = 0xA0;
+pub const OP_F64_SUB: u8 = 0xA1;
+pub const OP_F64_MUL: u8 = 0xA2;
+pub const OP_F64_DIV: u8 = 0xA3;
+pub const OP_F64_MIN: u8 = 0xA4;
+pub const OP_F64_MAX: u8 = 0xA5;
+pub const OP_F64_COPYSIGN: u8 = 0xA6;
+
+// Conversions
+pub const OP_I32_WRAP_I64: u8 = 0xA7;
+pub const OP_I64_EXTEND_I32_S: u8 = 0xAC;
+pub const OP_I64_EXTEND_I32_U: u8 = 0xAD;
+pub const OP_I64_TRUNC_F32_S: u8 = 0xAE;
+pub const OP_I64_TRUNC_F32_U: u8 = 0xAF;
+pub const OP_I64_TRUNC_F64_S: u8 = 0xB0;
+pub const OP_I64_TRUNC_F64_U: u8 = 0xB1;
+pub const OP_F32_DEMOTE_F64: u8 = 0xB6;
+pub const OP_F64_CONVERT_I64_S: u8 = 0xB9;
+pub const OP_F64_CONVERT_I64_U: u8 = 0xBA;
+pub const OP_F32_CONVERT_I64_S: u8 = 0xB4;
+pub const OP_F32_CONVERT_I64_U: u8 = 0xB5;
+pub const OP_F64_PROMOTE_F32: u8 = 0xBB;
+pub const OP_I32_REINTERPRET_F32: u8 = 0xBC;
+pub const OP_I64_REINTERPRET_F64: u8 = 0xBD;
+pub const OP_F32_REINTERPRET_I32: u8 = 0xBE;
+pub const OP_F64_REINTERPRET_I64: u8 = 0xBF;
+pub const OP_I64_EXTEND8_S: u8 = 0xC2;
+pub const OP_I64_EXTEND16_S: u8 = 0xC3;
+pub const OP_I64_EXTEND32_S: u8 = 0xC4;
+
+#[partial]
+pub fn write_uleb(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let mut byte = (v & 0x7F) as u8;
+        v >>= 7;
+        if v != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+#[partial]
+pub fn write_sleb(out: &mut Vec<u8>, mut v: i64) {
+    loop {
+        let mut byte = (v & 0x7F) as u8;
+        let sign = (byte & 0x40) != 0;
+        v >>= 7;
+        let done = (v == 0 && !sign) || (v == -1 && sign);
+        if !done {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if done {
+            break;
+        }
+    }
+}
+
+pub fn write_u32_le(out: &mut Vec<u8>, v: u32) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push(((v >> 16) & 0xFF) as u8);
+    out.push(((v >> 24) & 0xFF) as u8);
+}
+
+pub fn write_u64_le(out: &mut Vec<u8>, v: u64) {
+    write_u32_le(out, (v & 0xFFFF_FFFF) as u32);
+    write_u32_le(out, ((v >> 32) & 0xFFFF_FFFF) as u32);
+}
+
+#[partial]
+pub fn write_str(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    write_uleb(out, bytes.len() as u64);
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        out.push(*bytes.get(i).unwrap_or(&0));
+        i = i.wrapping_add(1);
+    }
+}
+
+#[partial]
+pub fn write_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    write_uleb(out, bytes.len() as u64);
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        out.push(*bytes.get(i).unwrap_or(&0));
+        i = i.wrapping_add(1);
+    }
+}
+
+#[partial]
+pub fn write_section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
+    if payload.is_empty() {
+        return;
+    }
+    out.push(id);
+    write_uleb(out, payload.len() as u64);
+    let mut i: usize = 0;
+    while i < payload.len() {
+        out.push(*payload.get(i).unwrap_or(&0));
+        i = i.wrapping_add(1);
+    }
+}
+
+#[partial]
+pub fn write_func_type(out: &mut Vec<u8>, params: &[u8], results: &[u8]) {
+    out.push(0x60);
+    write_uleb(out, params.len() as u64);
+    let mut i: usize = 0;
+    while i < params.len() {
+        out.push(*params.get(i).unwrap_or(&VAL_I64));
+        i = i.wrapping_add(1);
+    }
+    write_uleb(out, results.len() as u64);
+    i = 0;
+    while i < results.len() {
+        out.push(*results.get(i).unwrap_or(&VAL_I64));
+        i = i.wrapping_add(1);
+    }
+}
+
+pub fn emit_memarg(out: &mut Vec<u8>, align_pow2: u64, offset: u64) {
+    // Standard memory64 memarg: align (u32), offset (u64 LEB).
+    write_uleb(out, align_pow2);
+    write_uleb(out, offset);
+}
+
+#[partial]
+pub fn emit_i64_const(out: &mut Vec<u8>, v: i64) {
+    out.push(OP_I64_CONST);
+    write_sleb(out, v);
+}
+
+#[partial]
+pub fn emit_i32_const(out: &mut Vec<u8>, v: i32) {
+    out.push(OP_I32_CONST);
+    write_sleb(out, v as i64);
+}
+
+pub fn emit_f32_const_bits(out: &mut Vec<u8>, bits: u32) {
+    out.push(OP_F32_CONST);
+    write_u32_le(out, bits);
+}
+
+pub fn emit_f64_const_bits(out: &mut Vec<u8>, bits: u64) {
+    out.push(OP_F64_CONST);
+    write_u64_le(out, bits);
+}
+
+#[partial]
+pub fn emit_local_get(out: &mut Vec<u8>, idx: u32) {
+    out.push(OP_LOCAL_GET);
+    write_uleb(out, idx as u64);
+}
+
+#[partial]
+pub fn emit_local_set(out: &mut Vec<u8>, idx: u32) {
+    out.push(OP_LOCAL_SET);
+    write_uleb(out, idx as u64);
+}
+
+#[partial]
+pub fn emit_local_tee(out: &mut Vec<u8>, idx: u32) {
+    out.push(OP_LOCAL_TEE);
+    write_uleb(out, idx as u64);
+}
+
+#[partial]
+pub fn emit_global_get(out: &mut Vec<u8>, idx: u32) {
+    out.push(OP_GLOBAL_GET);
+    write_uleb(out, idx as u64);
+}
+
+#[partial]
+pub fn emit_global_set(out: &mut Vec<u8>, idx: u32) {
+    out.push(OP_GLOBAL_SET);
+    write_uleb(out, idx as u64);
+}
+
+#[partial]
+pub fn emit_call(out: &mut Vec<u8>, idx: u32) {
+    out.push(OP_CALL);
+    write_uleb(out, idx as u64);
+}
+
+#[partial]
+pub fn emit_call_indirect(out: &mut Vec<u8>, type_idx: u32) {
+    out.push(OP_CALL_INDIRECT);
+    write_uleb(out, type_idx as u64);
+    write_uleb(out, 0); // table 0
+}
+
+#[partial]
+pub fn emit_br(out: &mut Vec<u8>, depth: u32) {
+    out.push(OP_BR);
+    write_uleb(out, depth as u64);
+}
+
+#[partial]
+pub fn emit_br_if(out: &mut Vec<u8>, depth: u32) {
+    out.push(OP_BR_IF);
+    write_uleb(out, depth as u64);
+}
+
+pub fn emit_block_void(out: &mut Vec<u8>) {
+    out.push(OP_BLOCK);
+    out.push(BLOCK_VOID);
+}
+
+pub fn emit_loop_void(out: &mut Vec<u8>) {
+    out.push(OP_LOOP);
+    out.push(BLOCK_VOID);
+}
+
+pub fn emit_if_void(out: &mut Vec<u8>) {
+    out.push(OP_IF);
+    out.push(BLOCK_VOID);
+}
+
+pub fn emit_memory_grow(out: &mut Vec<u8>) {
+    out.push(OP_MEMORY_GROW);
+    out.push(0x00);
+}
+
+pub fn emit_memory_size(out: &mut Vec<u8>) {
+    out.push(OP_MEMORY_SIZE);
+    out.push(0x00);
+}
+
+/// Emit `memory.copy 0 0` (bulk-memory proposal, opcode 0xFC 0x0A).
+pub fn emit_memory_copy(out: &mut Vec<u8>) {
+    out.push(0xFC);
+    out.push(0x0A);
+    out.push(0x00);
+    out.push(0x00);
+}
+
+/// Emit `memory.fill 0` (bulk-memory proposal, opcode 0xFC 0x0B).
+pub fn emit_memory_fill(out: &mut Vec<u8>) {
+    out.push(0xFC);
+    out.push(0x0B);
+    out.push(0x00);
+}
+
+/// Emit non-trapping float-to-int trunc_sat opcodes (0xFC 0x00..0x07).
+pub fn emit_trunc_sat_i64(out: &mut Vec<u8>, is_f64: bool, is_signed: bool) {
+    out.push(0xFC);
+    let sub: u8 = match (is_f64, is_signed) {
+        (false, true) => 0x04,  // i64.trunc_sat_f32_s
+        (false, false) => 0x05, // i64.trunc_sat_f32_u
+        (true, true) => 0x06,   // i64.trunc_sat_f64_s
+        (true, false) => 0x07,  // i64.trunc_sat_f64_u
+    };
+    out.push(sub);
+}

@@ -76,7 +76,10 @@ fn build_listed<'a>(
     started: &'a Started,
     most_threads: usize,
 ) -> Result<(), String> {
-    let is_arm64 = matches!(arguments.target, Target::Arm64Macos | Target::Arm64Linux);
+    let is_arm64 = matches!(
+        arguments.target,
+        Target::Arm64Macos | Target::Arm64Linux | Target::Wasm64
+    );
     let level = if is_arm64 { Level::O3 } else { arguments.level() };
     let schedule = Schedule::new(arguments.limits, arguments.effort(), level);
     let mut build = Build::new();

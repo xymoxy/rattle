@@ -1,0 +1,19 @@
+fn fib(n: u64) -> u64 {
+    if n <= 1 {
+        return n;
+    }
+    fib(n - 1) + fib(n - 2)
+}
+
+fn fact(n: u64) -> u64 {
+    if n <= 1 {
+        return 1;
+    }
+    n * fact(n - 1)
+}
+
+fn main() -> u8 {
+    let f = fib(10);   // 55
+    let g = fact(5);   // 120
+    (f + g) as u8      // 175
+}

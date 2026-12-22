@@ -1,0 +1,23 @@
+struct Point {
+    x: i64,
+    y: i64,
+    z: i64,
+}
+
+fn sum_point(p: &Point) -> i64 {
+    p.x + p.y + p.z
+}
+
+fn main() -> u8 {
+    let p = Point { x: 10, y: 20, z: 30 };
+    let arr: [i64; 5] = [1, 2, 3, 4, 5];
+    let mut s: i64 = sum_point(&p); // 60
+    let Point { x: _, y: _, z: _ } = p;
+    let mut i: usize = 0;
+    while i < 5 {
+        s = s + arr[i];
+        i = i + 1;
+    }
+    // 60 + 15 = 75
+    s as u8
+}

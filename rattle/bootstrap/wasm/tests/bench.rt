@@ -1,0 +1,16 @@
+fn main() -> u8 {
+    let mut acc: u64 = 0;
+    let mut i: u64 = 0;
+    while i < 20000000 {
+        acc = (acc + ((i * 3 + 7) ^ (i >> 3))) & 0xFFFF_FFFF;
+        i = i + 1;
+    }
+    let mut f: f64 = 1.0001;
+    let mut j: u64 = 0;
+    while j < 5000000 {
+        f = f * 1.0000001 + 0.000001;
+        j = j + 1;
+    }
+    let res = (acc ^ (f as u64)) & 0xFF;
+    res as u8
+}

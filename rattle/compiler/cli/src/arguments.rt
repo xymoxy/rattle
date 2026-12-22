@@ -88,7 +88,7 @@ options:
                             (default: 100 KiB)
   --threads COUNT           how many threads to use (default: 1, or for build, up to one per processor)
   --seed NUMBER             what decides the interpret step's choices, such as its schedule (default: 0)
-  --target TARGET           executable target: arm64-macos (default), aarch64-linux (or arm64-linux), or x86_64-linux
+  --target TARGET           executable target: arm64-macos (default), aarch64-linux (or arm64-linux), x86_64-linux, or wasm64
   --cpu CPU                 ARM64 atomic ISA profile: armv8.0-a (LL/SC; default on aarch64-linux)
                             or armv8.1-lse (LSE atomics; default on arm64-macos)
   --dynamic-linker PATH     ELF PT_INTERP path on aarch64-linux (default: /lib/ld-linux-aarch64.so.1; supports musl & Android Bionic)
@@ -184,6 +184,7 @@ pub enum Target {
     Arm64Macos,
     Arm64Linux,
     X86_64Linux,
+    Wasm64,
 }
 
 /// What `cfg` says about it.
@@ -192,6 +193,7 @@ impl Target {
         match self {
             Target::Arm64Macos | Target::Arm64Linux => "aarch64",
             Target::X86_64Linux => "x86_64",
+            Target::Wasm64 => "wasm64",
         }
     }
 
@@ -199,13 +201,14 @@ impl Target {
         match self {
             Target::Arm64Macos => "macos",
             Target::Arm64Linux | Target::X86_64Linux => "linux",
+            Target::Wasm64 => "unknown",
         }
     }
 
     pub fn vendor(self) -> &'static str {
         match self {
             Target::Arm64Macos => "apple",
-            Target::Arm64Linux | Target::X86_64Linux => "unknown",
+            Target::Arm64Linux | Target::X86_64Linux | Target::Wasm64 => "unknown",
         }
     }
 }
@@ -525,7 +528,7 @@ impl<'a> Arguments<'a> {
         if self.cpu.is_none() {
             return Ok(());
         }
-        if matches!(self.target, Target::X86_64Linux) {
+        if matches!(self.target, Target::X86_64Linux | Target::Wasm64) {
             return Err(String::from(
                 "error: `--cpu` is only supported on ARM64 targets (`arm64-macos` and `aarch64-linux`)",
             ));
@@ -591,7 +594,7 @@ impl<'a> Arguments<'a> {
                     "error: `verdict --crate-type cdylib|staticlib` does not support `--image`",
                 ));
             }
-            if matches!(self.target, Target::X86_64Linux) {
+            if matches!(self.target, Target::X86_64Linux | Target::Wasm64) {
                 return Err(String::from(
                     "error: `--crate-type cdylib|staticlib` is supported on `--target aarch64-linux` and `--target arm64-macos`",
                 ));
@@ -636,7 +639,7 @@ impl<'a> Arguments<'a> {
             ));
         }
         if self.images.len() > 1
-            && (matches!(self.target, Target::X86_64Linux) || matches!(self.step, Step::Link))
+            && (matches!(self.target, Target::X86_64Linux | Target::Wasm64) || matches!(self.step, Step::Link))
         {
             return Err(String::from(
                 "error: multiple `--image` flags are only supported by `build`, `arm64-link` and `verdict` on ARM64 targets (`arm64-macos` and `aarch64-linux`)",
@@ -1023,8 +1026,9 @@ fn parse_target(word: &str) -> Result<Target, String> {
         "arm64-macos" => Ok(Target::Arm64Macos),
         "aarch64-linux" | "arm64-linux" => Ok(Target::Arm64Linux),
         "x86_64-linux" => Ok(Target::X86_64Linux),
+        "wasm64" => Ok(Target::Wasm64),
         _ => Err(format!(
-            "error: unknown target `{word}` (expected `arm64-macos`, `aarch64-linux`, `arm64-linux`, or `x86_64-linux`)"
+            "error: unknown target `{word}` (expected `arm64-macos`, `aarch64-linux`, `arm64-linux`, `x86_64-linux`, or `wasm64`)"
         )),
     }
 }
@@ -1066,7 +1070,7 @@ pub fn effective_soname<'a>(arguments: &'a Arguments<'a>) -> Option<&'a str> {
                 .map_or(arguments.output, |(_, base)| base),
         ),
         Target::Arm64Macos => Some(arguments.output),
-        Target::X86_64Linux => None,
+        Target::X86_64Linux | Target::Wasm64 => None,
     }
 }
 fn parse_size(word: &str) -> Result<u64, String> {
