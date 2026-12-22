@@ -223,3 +223,59 @@ Taban commit: `8f6f28985`
 - `check_native.py` her üç aşamada da hem `--baseline` hem `-O3` ile tamamen geçti.
 - 2. ve 3. aşama derleyicileri **bit bit aynı**: `db8c41eb3d7a55890a02c452795bbf2bd609a6113775625587a3e903bb138931`.
 - Yeni derleyici `build/rattle` olarak güncellendi.
+
+---
+
+# 4. Tur: Niche-Enum Kök Nedeni, `bench_vec` 1M, `panic_test` (`-5`) ve `fmod` Ölçümü
+
+## 1. Bulunan ve düzeltilen kök nedenler
+
+1. **WASM `name` bölümü eklendi (`lib.rt`):** Her fonksiyon gerçek Rattle adıyla `.wasm` custom `"name"` bölümüne yazılıyor. Artık Node yığın izleri doğrudan fonksiyon adını (`core::slice::sort::unstable::quicksort`, `app::clamped_sum`, vb.) gösteriyor.
+2. **Niche-optimized enum kök nedeni (`extremes --baseline` + `bench_vec` 1M):**
+   - `Rvalue::VariantOf` ve `Rvalue::VariantAt` ham tag baytlarını doğrudan döndürüyordu; `Option<&T>` gibi niche-optimized enum'larda varyant indeksine çevrilmediği için `unreachable` trap'i atıyordu. `emit_map_raw_tag` (identity fast-path + `(tags, untagged)` eşlemesi) eklendi.
+   - `Rvalue::Construct` `untagged` varyantta (`shape.tag_of_variant(variant) == None`) payload'un üzerine varyant indeksini yazabiliyordu; artık yalnızca `Some(tv)` olduğunda tag yazılıyor.
+   - Bu iki düzeltmeyle **`extremes --baseline` (55)** ve **`bench_vec` (`N=64`, `1000`, `100000`, `1000000` — gerçek stdlib `Vec::with_capacity` + push + `sort_unstable()` + sum, `rc=211 == 211`)** geçti.
+3. **`panic_test` (`-5` = `SIGTRAP`):** `run_wasm.mjs`, `WebAssembly.RuntimeError: unreachable` yakaladığında `process.kill(process.pid, "SIGTRAP")` ile yerel ARM64 ile birebir aynı `-5` sonucunu veriyor. Tarayıcıda POSIX sinyali yoktur; bunun karşılığı yakalanmamış `WebAssembly.RuntimeError: unreachable` hatasının uygulamanın hata/çökme yöneticisine (veya Worker `onerror`) düşmesidir.
+
+## 2. Geçen / Geçmeyen Tablosu (`check_wasm.py --native-suite --std-suite`: **14/24 PASS**, önceki tur 11/24, 2. tur 7/24)
+
+| Suite | Test | `--baseline` | `-O3` | Not |
+|---|---|---|---|---|
+| `std-suite` | `vec_test` | ✅ **PASS** (`171`, 168.641 B) | ✅ **PASS** (`171`, 181.927 B) | Gerçek `core..std` |
+| `std-suite` | `u128_test` | ✅ **PASS** (`42`, 1.706 B) | ✅ **PASS** (`42`, 1.564 B) | Gerçek `core..std` |
+| `std-suite` | `panic_test` | ✅ **PASS** (`-5`, 417 B) | ✅ **PASS** (`-5`, 331 B) | `SIGTRAP` (`-5`) birebir eşleşiyor |
+| `std-suite` | `string_fmt` | ❌ Derleme (`VectorOp::EachLane`) | ❌ Derleme (`VectorOp::FromArray`) | Skaler/v128 açılım açık |
+| `std-suite` | `dyn_box` | ❌ Derleme (`TablePointer lookup failed`) | ❌ Derleme (`TablePointer lookup failed`) | ARM64'te `rc=42`; `resolve_function_ref`'in `FromTable`/`TablePart` argüman kaydırması incelendi |
+| `native-suite` | `smoke` | ✅ **PASS** (`55`, exact stdout, 911 B) | ✅ **PASS** (`55`, exact stdout, 813 B) | |
+| `native-suite` | `registers` | ✅ **PASS** (`0`, 3.264 B) | ✅ **PASS** (`0`, 3.077 B) | |
+| `native-suite` | `remainder` | ✅ **PASS** (`55`, 2.228 B) | ✅ **PASS** (`55`, 1.760 B) | `env.fmod`/`fmodf` ile bit-exact |
+| `native-suite` | `extremes` | ✅ **PASS** (`55`, 3.936 B) | ✅ **PASS** (`55`, 5.024 B) | İki seviyede de geçti |
+| `native-suite` | `features` | ⚠️ `DIFF` (`rc=60`, 4.659 B) | ⚠️ `DIFF` (`rc=60`, 3.519 B) | Tüm tek iş parçacıklı bölümler geçti; `core::spawn_thread` satır 111 (kapsam dışı) |
+| `native-suite` | `casts_rt` | ❌ `DIFF` (OOB trap, 22.019 B) | ❌ `DIFF` (OOB trap, 24.700 B) | Açık (`app::main` içinde bellek erişim hatası) |
+| `native-suite` | `trait_objects` | ❌ Derleme (`failed to resolve MIR type`) | ❌ Derleme (`failed to resolve MIR type`) | `WithWitness` ortam örneklemesi açık |
+
+## 3. Hız Ölçümleri (`-O3`, 5 koşu medyan)
+
+| Program | `arm64-macos` | `wasm64` toplam (Node açılışı dahil) | `wasm64` soğuk | `wasm64` sıcak | Oran (sıcak / ARM64) | Boyut |
+|---|---|---|---|---|---|---|
+| `bench_vec` (1M eleman push + `sort_unstable` + sum, `rc=211`) | 102,1 ms | 119,3 ms | **91,5 ms** | **75,6 ms** | **1,35× daha hızlı** | 189.858 B |
+| `fmod_10M` (10M `f64 % 7.3`, `rc=227`) | 766,2 ms | — | **225,1 ms** | **209,2 ms** | **3,66× daha hızlı** | 466 B |
+| `bench_big` (100M int + 25M `f64`, `rc=252`) | 209,1 ms | 276,4 ms | 251,1 ms | **78,05 ms** | **2,68× daha hızlı** | 486 B |
+| `u128_test` (gerçek stdlib, `rc=42`) | 3,0 ms | 21,8 ms | 0,08 ms | **0,00 ms** | — | 1.564 B |
+
+**`env.fmod` değerlendirmesi:** 10M `f64 %` çağrısında JS `env.fmod` bile yerel `arm64-macos` yazılım `fmod` döngüsünden **3,66× daha hızlı** (209,2 ms vs 766,2 ms). Şu aşamada WASM içine yazılım `fmod` taşımak hız kazandırmaz; mevcut `env.fmod`/`fmodf` hem bit-exact hem daha hızlı.
+
+## 4. Kalan İşler (5. tur için)
+
+1. `dyn_box` / `trait_objects`: `resolve_function_ref` içinde `FromTable`/`TablePart` generic argümanlarını atlamak yerine koruyarak `dispatch.rt` benzeri `WithWitness` açılımını eklemek.
+2. `string_fmt` / `bench_str`: `VectorOp::EachLane` ve `VectorOp::FromArray` (tercihen WASM `v128`, yoksa skaler açılım).
+3. `casts_rt`: `app::main` içindeki OOB trap'ini izole edip düzeltmek.
+
+## 5. Mevcut Hedeflerin Doğrulaması (4. Tur)
+
+`python3 -B rattle/bootstrap/macos/rebuild_local.py -j 4` (sandbox dışında) — **başarıyla geçti** (6 dk 52 sn):
+
+- 1., 2. ve 3. aşama derlendi ve `codesign --verify` geçti.
+- `check_native.py` her üç aşamada da hem `--baseline` hem `-O3` ile tamamen geçti.
+- 2. ve 3. aşama derleyicileri **bit bit aynı**: `f144b43abe33a0f6bb597e6fe5057875ca27b5fd8ddafedac9a01a4f20708472`.
+- Yeni derleyici `build/rattle` olarak güncellendi.

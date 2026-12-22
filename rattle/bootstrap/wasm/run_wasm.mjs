@@ -207,6 +207,9 @@ try {
 } catch (err) {
   if (err instanceof ExitSignal) {
     exitCode = err.code;
+  } else if (err instanceof WebAssembly.RuntimeError && /unreachable/.test(err.message)) {
+    console.error(err);
+    process.kill(process.pid, "SIGTRAP");
   } else {
     console.error(err);
     process.exit(4);

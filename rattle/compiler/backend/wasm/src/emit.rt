@@ -1063,6 +1063,48 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         }
     }
 
+    /// Map raw tag bytes (on top of WASM stack as i64) to variant index using `(tags, untagged)`.
+    #[partial]
+    fn emit_map_raw_tag(&mut self, tags: &[Option<u64>], untagged: Option<u32>, dst_local: u32) {
+        let mut is_identity = untagged.is_none();
+        let mut vi: usize = 0;
+        while vi < tags.len() {
+            if tags.get(vi).copied().flatten() != Some(vi as u64) {
+                is_identity = false;
+                break;
+            }
+            vi = vi.wrapping_add(1);
+        }
+        if is_identity {
+            emit_local_set(&mut self.code, dst_local);
+            return;
+        }
+        let raw = self.alloc_extra_local(VAL_I64);
+        emit_local_set(&mut self.code, raw);
+        let mut open_ifs: u32 = 0;
+        vi = 0;
+        while vi < tags.len() {
+            if let Some(tag_val) = tags.get(vi).copied().flatten() {
+                emit_local_get(&mut self.code, raw);
+                emit_i64_const(&mut self.code, tag_val as i64);
+                self.code.push(OP_I64_EQ);
+                emit_if_void(&mut self.code);
+                open_ifs = open_ifs.wrapping_add(1);
+                emit_i64_const(&mut self.code, vi as i64);
+                emit_local_set(&mut self.code, dst_local);
+                self.code.push(OP_ELSE);
+            }
+            vi = vi.wrapping_add(1);
+        }
+        emit_i64_const(&mut self.code, untagged.unwrap_or(0) as i64);
+        emit_local_set(&mut self.code, dst_local);
+        let mut k: u32 = 0;
+        while k < open_ifs {
+            self.code.push(OP_END);
+            k = k.wrapping_add(1);
+        }
+    }
+
     #[partial]
     fn emit_rvalue(&mut self, dst: Local, rv: Rvalue<'_>) -> Result<(), String> {
         let dst_info = self.local_info(dst);
@@ -1304,10 +1346,12 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 if let Some(shape) = self.types.try_shape(c) {
                     let t = shape.tag();
                     if t.size() > 0 {
-                        has_tag = true;
-                        tag_off = t.offset();
-                        tag_sz = t.size();
-                        tag_val = shape.tag_of_variant(variant).unwrap_or(variant as u64);
+                        if let Some(tv) = shape.tag_of_variant(variant) {
+                            has_tag = true;
+                            tag_off = t.offset();
+                            tag_sz = t.size();
+                            tag_val = tv;
+                        }
                     }
                     let mut fi: u64 = 0;
                     let fc = fields.len() as u64;
@@ -1463,10 +1507,25 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     Operand::Constant(ty, _) | Operand::WideConstant(ty, _) => self.resolve_ty(ty)?,
                 };
                 let _ = self.types.layout(src_ty);
-                let tag_opt = self.types.try_shape(src_ty).map(|s| s.tag()).filter(|t| t.size() > 0);
-                if let Some(tag) = tag_opt {
-                    let tag_off = tag.offset();
-                    let tag_sz = tag.size();
+                let (vcount, tag_off, tag_sz, untagged, tags): (u32, u64, u64, Option<u32>, Vec<Option<u64>>) = {
+                    if let Some(shape) = self.types.try_shape(src_ty) {
+                        let vc = shape.variant_count();
+                        let t = shape.tag();
+                        let mut ts = Vec::with_capacity(vc as usize);
+                        let mut vi: u32 = 0;
+                        while vi < vc {
+                            ts.push(shape.tag_of_variant(vi));
+                            vi = vi.wrapping_add(1);
+                        }
+                        (vc, t.offset(), t.size(), shape.untagged(), ts)
+                    } else {
+                        (1, 0, 0, None, Vec::new())
+                    }
+                };
+                if vcount <= 1 || tag_sz == 0 {
+                    emit_i64_const(&mut self.code, untagged.unwrap_or(0) as i64);
+                    emit_local_set(&mut self.code, dst_info.wasm_idx);
+                } else {
                     if is_word_type(self.types, src_ty) {
                         let _ = self.emit_operand_i64(src_op)?;
                         if tag_off != 0 {
@@ -1478,23 +1537,36 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         let _ = self.emit_operand_i64(src_op)?;
                         emit_load_sized(&mut self.code, tag_sz, false, tag_off);
                     }
-                } else {
-                    emit_i64_const(&mut self.code, 0);
+                    self.emit_map_raw_tag(&tags, untagged, dst_info.wasm_idx);
                 }
-                emit_local_set(&mut self.code, dst_info.wasm_idx);
                 Ok(())
             }
             Rvalue::VariantAt(place) => {
                 let (ty, off) = self.emit_place_addr(&place)?;
                 let _ = self.types.layout(ty);
-                let tag_opt = self.types.try_shape(ty).map(|s| s.tag()).filter(|t| t.size() > 0);
-                if let Some(tag) = tag_opt {
-                    emit_load_sized(&mut self.code, tag.size(), false, off.wrapping_add(tag.offset()));
-                } else {
+                let (vcount, tag_off, tag_sz, untagged, tags): (u32, u64, u64, Option<u32>, Vec<Option<u64>>) = {
+                    if let Some(shape) = self.types.try_shape(ty) {
+                        let vc = shape.variant_count();
+                        let t = shape.tag();
+                        let mut ts = Vec::with_capacity(vc as usize);
+                        let mut vi: u32 = 0;
+                        while vi < vc {
+                            ts.push(shape.tag_of_variant(vi));
+                            vi = vi.wrapping_add(1);
+                        }
+                        (vc, t.offset(), t.size(), shape.untagged(), ts)
+                    } else {
+                        (1, 0, 0, None, Vec::new())
+                    }
+                };
+                if vcount <= 1 || tag_sz == 0 {
                     self.code.push(OP_DROP);
-                    emit_i64_const(&mut self.code, 0);
+                    emit_i64_const(&mut self.code, untagged.unwrap_or(0) as i64);
+                    emit_local_set(&mut self.code, dst_info.wasm_idx);
+                } else {
+                    emit_load_sized(&mut self.code, tag_sz, false, off.wrapping_add(tag_off));
+                    self.emit_map_raw_tag(&tags, untagged, dst_info.wasm_idx);
                 }
-                emit_local_set(&mut self.code, dst_info.wasm_idx);
                 Ok(())
             }
             Rvalue::Intrinsic(intr, args) => self.emit_intrinsic(dst, intr, args),

@@ -583,12 +583,14 @@ pub fn compile_program(
 ) -> Result<Vec<u8>, String> {
     let mut item_map = ItemMap::new(limits);
     let mut funcs: HashMap<u64, &PackedFunction> = HashMap::new();
+    let mut func_names: HashMap<u64, String> = HashMap::new();
     let mut statics: HashMap<u64, &PackedDeclaration> = HashMap::new();
     let mut tls_locals: HashMap<u64, &PackedDeclaration> = HashMap::new();
 
     for unit in crates {
         for f in unit.functions() {
             funcs.insert(f.id().to_bits(), f.item());
+            func_names.insert(f.id().to_bits(), String::from(f.name().as_str()));
         }
         for d in unit.declarations() {
             let decl = d.item().get();
@@ -886,6 +888,41 @@ pub fn compile_program(
         sec.push(OP_END);
         write_bytes(&mut sec, &state.data_buf);
         write_section(&mut out, SEC_DATA, &sec);
+    }
+
+    // Custom section: "name" (function names for readable V8 stack traces)
+    {
+        let mut name_sub = Vec::new();
+        let count = state.func_entries.len().wrapping_add(2);
+        write_uleb(&mut name_sub, count as u64);
+        let mut fi: usize = 0;
+        while fi < state.func_entries.len() {
+            if let Some(entry) = state.func_entries.get(fi) {
+                let widx = NUM_IMPORTS.wrapping_add(fi as u32);
+                write_uleb(&mut name_sub, widx as u64);
+                let label = func_names
+                    .get(&entry.id.to_bits())
+                    .map(|s| s.as_str())
+                    .unwrap_or("unknown");
+                write_str(&mut name_sub, label);
+            }
+            fi = fi.wrapping_add(1);
+        }
+        write_uleb(&mut name_sub, trap_func_idx as u64);
+        write_str(&mut name_sub, "__wasm_trap");
+        write_uleb(&mut name_sub, start_func_idx as u64);
+        write_str(&mut name_sub, "_start");
+
+        let mut custom = Vec::new();
+        write_str(&mut custom, "name");
+        custom.push(0x01); // subsection 1: function names
+        write_uleb(&mut custom, name_sub.len() as u64);
+        let mut k: usize = 0;
+        while k < name_sub.len() {
+            custom.push(*name_sub.get(k).unwrap_or(&0));
+            k = k.wrapping_add(1);
+        }
+        write_section(&mut out, 0x00, &custom);
     }
 
     Ok(out)
