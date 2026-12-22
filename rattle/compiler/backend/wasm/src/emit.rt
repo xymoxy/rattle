@@ -57,6 +57,9 @@ struct FnCtx<'a, 'b> {
     /// Some(wasm_idx) if function returns non-word via hidden leading pointer parameter.
     sret_param: Option<u32>,
     uses_shadow_stack: bool,
+    /// Fixed prologue shadow-stack slots allocated for `u128`/`i128` constants
+    /// (avoids leaking `$sp` inside loops like `casts_rt`).
+    const128_slots: Vec<u32>,
     callee_key: &'a CalleeKey,
     next_opening: u32,
 }
@@ -225,6 +228,13 @@ fn emit_copy_bytes(code: &mut Vec<u8>, dst: u32, src: u32, len: u64) {
 }
 
 impl<'a, 'b> FnCtx<'a, 'b> {
+    fn alloc_const128_slot(&mut self) -> u32 {
+        let tmp = self.alloc_extra_local(VAL_I64);
+        self.uses_shadow_stack = true;
+        self.const128_slots.push(tmp);
+        tmp
+    }
+
     fn alloc_extra_local(&mut self, vt: u8) -> u32 {
         let idx = self.next_wasm_local;
         self.next_wasm_local = self.next_wasm_local.wrapping_add(1);
@@ -298,8 +308,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     VAL_F64 => emit_f64_const_bits(&mut self.code, bits),
                     _ => {
                         if is_128_ty(self.types, c).is_some() {
-                            let tmp = self.alloc_extra_local(VAL_I64);
-                            self.alloc_shadow(16, 16, tmp);
+                            let tmp = self.alloc_const128_slot();
                             emit_local_get(&mut self.code, tmp);
                             emit_i64_const(&mut self.code, bits as i64);
                             emit_store_sized(&mut self.code, 8, 0);
@@ -329,8 +338,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             Operand::WideConstant(ty, bits) => {
                 let c = self.resolve_ty(ty)?;
                 if is_128_ty(self.types, c).is_some() {
-                    let tmp = self.alloc_extra_local(VAL_I64);
-                    self.alloc_shadow(16, 16, tmp);
+                    let tmp = self.alloc_const128_slot();
                     emit_local_get(&mut self.code, tmp);
                     emit_i64_const(&mut self.code, (bits & 0xFFFF_FFFF_FFFF_FFFF) as i64);
                     emit_store_sized(&mut self.code, 8, 0);
@@ -3575,8 +3583,58 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             }
             Intrinsic::Repeat(_) => {
                 if let Some(a) = it.next() {
-                    let _ = self.emit_operand(a)?;
-                    emit_local_set(&mut self.code, dst_info.wasm_idx);
+                    if dst_info.is_word {
+                        let (src_vt, _) = self.emit_operand(a)?;
+                        self.coerce_valtype(src_vt, dst_info.valtype);
+                        emit_local_set(&mut self.code, dst_info.wasm_idx);
+                    } else if let View::Array(elem_ty, count) = self.types.view(dst_info.ty) {
+                        let esz = self.ty_size(elem_ty);
+                        if esz > 0 && count > 0 {
+                            if is_word_type(self.types, elem_ty) {
+                                let evt = self.ty_valtype(elem_ty);
+                                let val_loc = self.alloc_extra_local(evt);
+                                let _ = self.emit_operand(a)?;
+                                emit_local_set(&mut self.code, val_loc);
+                                let mut idx: u64 = 0;
+                                while idx < count {
+                                    let off = idx.wrapping_mul(esz);
+                                    emit_local_get(&mut self.code, dst_info.wasm_idx);
+                                    emit_local_get(&mut self.code, val_loc);
+                                    match evt {
+                                        VAL_F32 => {
+                                            self.code.push(OP_F32_STORE);
+                                            emit_memarg(&mut self.code, 0, off);
+                                        }
+                                        VAL_F64 => {
+                                            self.code.push(OP_F64_STORE);
+                                            emit_memarg(&mut self.code, 0, off);
+                                        }
+                                        _ => emit_store_sized(&mut self.code, esz, off),
+                                    }
+                                    idx = idx.wrapping_add(1);
+                                }
+                            } else {
+                                let _ = self.emit_operand_i64(a)?;
+                                emit_local_set(&mut self.code, self.scratch1);
+                                let mut idx: u64 = 0;
+                                while idx < count {
+                                    let off = idx.wrapping_mul(esz);
+                                    emit_local_get(&mut self.code, dst_info.wasm_idx);
+                                    if off != 0 {
+                                        emit_i64_const(&mut self.code, off as i64);
+                                        self.code.push(OP_I64_ADD);
+                                    }
+                                    emit_local_set(&mut self.code, self.scratch0);
+                                    emit_copy_bytes(&mut self.code, self.scratch0, self.scratch1, esz);
+                                    idx = idx.wrapping_add(1);
+                                }
+                            }
+                        }
+                    } else {
+                        let _ = self.emit_operand_i64(a)?;
+                        emit_local_set(&mut self.code, self.scratch0);
+                        emit_copy_bytes(&mut self.code, dst_info.wasm_idx, self.scratch0, dst_info.size);
+                    }
                 }
                 Ok(())
             }
@@ -3713,6 +3771,7 @@ pub fn compile_function(
         result_valtype,
         sret_param,
         uses_shadow_stack,
+        const128_slots: Vec::new(),
         callee_key: callee,
         next_opening: 0,
     };
@@ -3731,8 +3790,36 @@ pub fn compile_function(
 
     ctx.emit_body(&func.body)?;
 
+    // If any u128 constant slots were requested during emission, prepend their prologue allocation
+    // right after saving `$sp` (so they are allocated once per call, never inside loops).
+    if !ctx.const128_slots.is_empty() {
+        let mut prefix = Vec::new();
+        if !uses_shadow_stack {
+            emit_global_get(&mut prefix, GLOBAL_SP);
+            emit_local_set(&mut prefix, frame_sp_local);
+        }
+        let mut si: usize = 0;
+        while si < ctx.const128_slots.len() {
+            if let Some(&slot) = ctx.const128_slots.get(si) {
+                emit_global_get(&mut prefix, GLOBAL_SP);
+                emit_i64_const(&mut prefix, 16);
+                prefix.push(OP_I64_SUB);
+                emit_local_tee(&mut prefix, slot);
+                emit_global_set(&mut prefix, GLOBAL_SP);
+            }
+            si = si.wrapping_add(1);
+        }
+        let mut combined = prefix;
+        let mut bi: usize = 0;
+        while bi < ctx.code.len() {
+            combined.push(*ctx.code.get(bi).unwrap_or(&0));
+            bi = bi.wrapping_add(1);
+        }
+        ctx.code = combined;
+    }
+
     // Fallthrough return
-    if uses_shadow_stack {
+    if ctx.uses_shadow_stack {
         emit_local_get(&mut ctx.code, frame_sp_local);
         emit_global_set(&mut ctx.code, GLOBAL_SP);
     }

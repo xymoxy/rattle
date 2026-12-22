@@ -1,5 +1,12 @@
 # Rattle WASM Spike Raporu (`wasm64`)
 
+> **Güncel Özet (6. tur sonu):**
+> - **Testler:** `check_wasm.py --native-suite --std-suite`: **18/24 PASS** (`--std-suite` **10/10 PASS**: `vec_test`, `string_fmt`, `dyn_box`, `u128_test`, `panic_test`; `native-suite` **8/14 PASS**: `smoke`, `registers`, `remainder`, `extremes` hem `--baseline` hem `-O3`).
+> - **Hız (`-O3`, sıcak medyan vs `arm64-macos`):** `bench_vec` 1M **75,6 ms** vs 102,1 ms (1,35× hızlı), `bench_big` **78,05 ms** vs 209,1 ms (2,68× hızlı), `fmod_10M` **209,2 ms** vs 766,2 ms (3,66× hızlı), `bench_str` 100K `format!` **30,8 ms** vs 14,8 ms (2,08× yavaş; `mmap`: 7 / `munmap`: 5, sorun JS çağrısı değil CPU/skaler SIMD).
+> - **Mevcut hedefler:** `rebuild_local.py -j 4` tüm aşamalarda geçti, 2. ve 3. aşama bit bit aynı (`2865201b275872c6593cffbb4329635e5aaaef11aa59d3fc8eaac0bec2eaf0ce`).
+> - **Kalan işler:** `casts_rt` (OOB trap giderildi, 30K iterasyon bitiyor, `h[1]` eşleşti; 128-bit↔float ve saturating cast hassasiyeti kaldı), `trait_objects` (`WithWitness` özyinelemeli `Wrapped<T>` / `dispatch.rt`), `features` (iş parçacığı `core::spawn_thread`, kapsam dışı), `bench_str` için `v128` SIMD.
+> - **Tahmin:** Tam tek iş parçacıklı `wasm64` portu (tarayıcı/oyun köprüsü hariç) ~**3–5 gün** ek iş gerektirir (tahmin).
+
 Tarih: 2026-12-22
 Dal: `experiment/wasm` (taban: `origin/main` `a841c50c1`)
 
@@ -334,4 +341,38 @@ Taban commit: `8f6f28985`
 - 1., 2. ve 3. aşama derlendi ve `codesign --verify` geçti.
 - `check_native.py` her üç aşamada da hem `--baseline` hem `-O3` ile tamamen geçti.
 - 2. ve 3. aşama derleyicileri **bit bit aynı**: `df84070602fc5f042b9e3dfa233d759bb136cb7a31c7a22a3702523731a9d41e`.
+- Yeni derleyici `build/rattle` olarak güncellendi.
+
+---
+
+# 6. Tur (Son Tur): `casts_rt` OOB Kök Nedeni ve `bench_str` Profili
+
+## 1. `casts_rt` OOB trap kök nedenleri bulundu ve giderildi
+
+1. **Gölge yığın sızıntısı (`const128_slots`):** `emit_operand` içinde `u128`/`i128` sabitleri her çağrıda `$sp`'den 16 byte ayırıyordu; bunlar artık fonksiyon prologunda bir kez ayrılıyor (`const128_slots`).
+2. **Asıl OOB kök nedeni (`Intrinsic::Repeat`):** `let mut h = [0xcbf29ce484222325u64; 8]` ifadesinde `Intrinsic::Repeat` dizi hedefi için gölge yığın işaretçisini `0xcbf29ce484222325` sabitiyle eziyordu. Dizi (`View::Array`) ve skaler yolları ayrılıp elemanlar doğru ofsetlere yazıldı.
+3. **Sonuç:** `casts_rt` artık hem `--baseline` hem `-O3`'te **30.000 iterasyonun tamamını trap/OOB olmadan** bitiriyor:
+   - `h[1]` (tüm `u8..isize` / `i8..isize` → `u128`/`i128`): ✅ **MATCH**
+   - `h[0]`, `h[2]`: 128-bit `SaturatingCast`/`TruncatingCast` ve `u128 ↔ i128` ayrımı açık.
+   - `h[3]`, `h[4]`, `h[5]`: 128-bit ↔ `f32`/`f64` cast'lerinde exact IEEE round-to-nearest-even ve `2^128` aralığı açık (`trunc_sat_i64` ve `hi * 2^64 + lo` çift yuvarlama kullanılıyor).
+
+## 2. `bench_str` hız profili (ölçüm)
+
+`bench_str` (`100K format!`, `-O3`) içinde tüm `env.*` çağrıları sayıldı:
+
+- `exit`: 1, `write`: 0, `clock_gettime`: 0, `getrandom`: 0, **`mmap`: 7, `munmap`: 5**, `mremap`: 0, `fmod`: 0, `fmodf`: 0
+- Toplam doğrusal bellek: **14,2 MB**
+- **Sonuç:** `bench_str`'nin ARM64'e (14,8 ms) göre 2,08× yavaş (30,8 ms sıcak) olmasının nedeni **JS `mmap`/`munmap` çağrı yükü değildir** (toplam yalnızca 12 çağrı). Fark saf CPU / skaler `emit_vector` lane açılımı ve `memory.copy` yükünden kaynaklanmaktadır; bu nedenle sonraki optimizasyon adımı doğrudan `v128` (`simd128`) olmalıdır.
+
+## 3. `trait_objects`
+
+ARM64 (`rattle/compiler/backend/arm64/src/emit.rt`) `WithWitness` açılımlarını ayrı `Dispatch::Opening` fonksiyonları olarak derleyip `has_excused_term` / `is_excused` ile özyinelemeli/derin `Wrapped<T>` dallarını `RT_OVERFLOW`'a yönlendiriyor. `wasm64`'te `dyn_box` (`Box<dyn Trait>`) inline witness dispatch ile 2/2 geçiyor; `trait_objects`'in geçmesi için aynı `Dispatch::Opening` + `is_excused` sınırı gerekir.
+
+## 4. Mevcut Hedeflerin Doğrulaması (6. Tur)
+
+`python3 -B rattle/bootstrap/macos/rebuild_local.py -j 4` (sandbox dışında) — **başarıyla geçti** (6 dk 39 sn):
+
+- 1., 2. ve 3. aşama derlendi ve `codesign --verify` geçti.
+- `check_native.py` her üç aşamada da hem `--baseline` hem `-O3` ile tamamen geçti.
+- 2. ve 3. aşama derleyicileri **bit bit aynı**: `2865201b275872c6593cffbb4329635e5aaaef11aa59d3fc8eaac0bec2eaf0ce`.
 - Yeni derleyici `build/rattle` olarak güncellendi.
