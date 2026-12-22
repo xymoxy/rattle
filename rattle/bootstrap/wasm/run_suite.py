@@ -14,6 +14,7 @@ import re
 import subprocess
 import tempfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 PANICKED = 132
 OVERFLOWED = 133
@@ -107,6 +108,14 @@ def classify_skip(t: dict) -> str | None:
         srcs = t.get("srcs") or []
         if isinstance(srcs, list) and len(srcs) == 1 and isinstance(srcs[0], str):
             root = srcs[0]
+        elif (t["build"].parent / "src" / "main.rt").exists():
+            root = "src/main.rt"
+        elif (t["build"].parent / "main.rt").exists():
+            root = "main.rt"
+        elif (t["build"].parent / f"{t.get('name', '')}.rt").exists():
+            root = f"{t.get('name', '')}.rt"
+        elif (t["build"].parent / "src" / "main.rs").exists():
+            root = "src/main.rs"
         else:
             return "no single root .rt"
     t["_root_path"] = t["build"].parent / root
@@ -142,6 +151,31 @@ def compile_wasm(crate_name: str, root_rt: pathlib.Path, out_wasm: pathlib.Path,
     return True, ""
 
 
+def compile_native(crate_name: str, root_rt: pathlib.Path, out_bin: pathlib.Path, opt_flag: str) -> tuple[bool, str]:
+    L = LIB_DIR
+    cmd = [
+        str(RATTLE), "build", "--unproved", "--target", "arm64-macos", opt_flag,
+        "--crate-name", crate_name, "--output", str(out_bin),
+        "--library-crates", "core,os,access,heap,global,alloc,std",
+        f"core={L}/core/src/lib.rt",
+        f"os={L}/os/src/lib.rt,core",
+        f"global={L}/global/src/lib.rt,core",
+        f"access={L}/access/src/lib.rt,core,os",
+        f"alloc={L}/alloc/src/lib.rt,core,global",
+        f"heap={L}/heap/src/lib.rt,core,os,access,alloc",
+        f"std={L}/std/src/lib.rt,core,os,access,heap,global,alloc",
+        f"{crate_name}={root_rt},core,os,std",
+    ]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return False, "compile timeout"
+    if r.returncode != 0:
+        first_err = next((l.strip() for l in (r.stderr + r.stdout).splitlines() if l.strip().startswith("error")), "compile failed")
+        return False, first_err[:120]
+    return True, ""
+
+
 def run_wasm(wasm_path: pathlib.Path) -> tuple[int, bytes, bytes]:
     try:
         r = subprocess.run(["node", str(RUN_WASM), str(wasm_path)], capture_output=True, timeout=10)
@@ -155,12 +189,22 @@ def main():
     ap.add_argument("--opt", default="-O3", choices=["-O3", "--baseline"])
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--filter", default="")
+    ap.add_argument("--only", default="", help="JSON file or comma-separated test labels")
+    ap.add_argument("-j", "--jobs", type=int, default=6)
+    ap.add_argument("--native", action="store_true", help="Also run each test on Mac ARM64")
     ap.add_argument("--json", default="")
     args = ap.parse_args()
 
     tests = []
     for bf in sorted(TESTS_DIR.rglob("BUILD.bazel")):
         tests.extend(parse_program_tests(bf))
+    if args.only:
+        op = pathlib.Path(args.only)
+        if op.exists():
+            allow = {x["test"] for x in json.loads(op.read_text()).get("details", []) if x.get("status") in ("FAIL", "COMPILE_ERR")}
+        else:
+            allow = {x.strip() for x in args.only.split(",") if x.strip()}
+        tests = [t for t in tests if f"{t['build'].parent.relative_to(TESTS_DIR)}:{t.get('name', '?')}" in allow]
     if args.filter:
         tests = [t for t in tests if args.filter in str(t["build"]) or args.filter in str(t.get("name", ""))]
     if args.limit > 0:
@@ -171,51 +215,68 @@ def main():
     skip_reasons = Counter()
     details = []
 
+    def run_one(t: dict, td_path: pathlib.Path) -> dict:
+        rel = str(t["build"].parent.relative_to(TESTS_DIR))
+        name = str(t.get("name", "?"))
+        label = f"{rel}:{name}"
+        sk = classify_skip(t)
+        if sk:
+            return {"test": label, "status": "SKIP", "reason": sk}
+        safe = f"{rel.replace('/', '_')}_{name}"
+        out_wasm = td_path / f"{safe}.wasm"
+        ok, err = compile_wasm(name, t["_root_path"], out_wasm, args.opt)
+        if not ok:
+            return {"test": label, "status": "COMPILE_ERR", "reason": err}
+        exp_status = t.get("status", 0)
+        exp_out = b""
+        if isinstance(t.get("output"), str):
+            op = t["build"].parent / t["output"]
+            if op.exists():
+                exp_out = op.read_bytes()
+        rc, stdout, stderr = run_wasm(out_wasm)
+        trapped = b"RuntimeError: unreachable" in stderr or b"panic" in stderr.lower()
+        status_ok = (rc == exp_status) or (exp_status in (PANICKED, OVERFLOWED) and (rc != 0 or trapped))
+        out_ok = (exp_status in (PANICKED, OVERFLOWED)) or (stdout == exp_out)
+        rec = {"test": label, "status": "PASS" if (status_ok and out_ok) else "FAIL"}
+        if rec["status"] == "FAIL":
+            if not status_ok:
+                err_line = next((l.decode(errors="replace").strip() for l in stderr.splitlines() if l.strip()), f"rc={rc} exp={exp_status}")
+                rec["reason"] = f"rc={rc} exp={exp_status} err={err_line[:100]}"
+                rec["_bucket"] = f"status: {err_line[:70]}"
+            else:
+                rec["reason"] = f"stdout len={len(stdout)} exp={len(exp_out)}"
+                rec["_bucket"] = "stdout mismatch"
+        if args.native:
+            out_bin = td_path / f"{safe}_arm"
+            nok, nerr = compile_native(name, t["_root_path"], out_bin, args.opt)
+            if not nok:
+                rec["native"] = "COMPILE_ERR"
+            else:
+                try:
+                    nr = subprocess.run([str(out_bin)], capture_output=True, timeout=10)
+                    nst = (nr.returncode == exp_status) or (exp_status in (PANICKED, OVERFLOWED) and nr.returncode != 0)
+                    nout = (exp_status in (PANICKED, OVERFLOWED)) or (nr.stdout == exp_out)
+                    rec["native"] = "PASS" if (nst and nout) else "FAIL"
+                except subprocess.TimeoutExpired:
+                    rec["native"] = "TIMEOUT"
+        return rec
+
     with tempfile.TemporaryDirectory(prefix="rattle_suite_") as td:
         td_path = pathlib.Path(td)
-        for t in tests:
-            rel = str(t["build"].parent.relative_to(TESTS_DIR))
-            name = str(t.get("name", "?"))
-            label = f"{rel}:{name}"
-            sk = classify_skip(t)
-            if sk:
-                counts["SKIP"] += 1
-                skip_reasons[sk.split(":")[0] if sk.startswith("N/A") else sk[:40]] += 1
-                details.append({"test": label, "status": "SKIP", "reason": sk})
-                continue
-
-            out_wasm = td_path / f"{rel.replace('/', '_')}_{name}.wasm"
-            ok, err = compile_wasm(name, t["_root_path"], out_wasm, args.opt)
-            if not ok:
-                counts["COMPILE_ERR"] += 1
-                fail_reasons[f"compile: {err[:70]}"] += 1
-                details.append({"test": label, "status": "COMPILE_ERR", "reason": err})
-                continue
-
-            exp_status = t.get("status", 0)
-            exp_out = b""
-            if isinstance(t.get("output"), str):
-                op = t["build"].parent / t["output"]
-                if op.exists():
-                    exp_out = op.read_bytes()
-
-            rc, stdout, stderr = run_wasm(out_wasm)
-            trapped = b"RuntimeError: unreachable" in stderr or b"panic" in stderr.lower()
-            status_ok = (rc == exp_status) or (exp_status in (PANICKED, OVERFLOWED) and (rc != 0 or trapped))
-            out_ok = (exp_status in (PANICKED, OVERFLOWED)) or (stdout == exp_out)
-
-            if status_ok and out_ok:
-                counts["PASS"] += 1
-                details.append({"test": label, "status": "PASS"})
-            else:
-                counts["FAIL"] += 1
-                if not status_ok:
-                    err_line = next((l.decode(errors="replace").strip() for l in stderr.splitlines() if l.strip()), f"rc={rc} exp={exp_status}")
-                    fail_reasons[f"status: {err_line[:70]}"] += 1
-                    details.append({"test": label, "status": "FAIL", "reason": f"rc={rc} exp={exp_status} err={err_line[:100]}"})
-                else:
-                    fail_reasons["stdout mismatch"] += 1
-                    details.append({"test": label, "status": "FAIL", "reason": f"stdout len={len(stdout)} exp={len(exp_out)}"})
+        with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as ex:
+            futs = [ex.submit(run_one, t, td_path) for t in tests]
+            for fut in as_completed(futs):
+                rec = fut.result()
+                st = rec["status"]
+                counts[st] += 1
+                if st == "SKIP":
+                    sk = rec.get("reason", "")
+                    skip_reasons[sk.split(":")[0] if sk.startswith("N/A") else sk[:40]] += 1
+                elif st == "COMPILE_ERR":
+                    fail_reasons[f"compile: {rec.get('reason', '')[:70]}"] += 1
+                elif st == "FAIL":
+                    fail_reasons[rec.pop("_bucket", "fail")] += 1
+                details.append(rec)
 
     total = len(tests)
     ran = counts["PASS"] + counts["FAIL"] + counts["COMPILE_ERR"]

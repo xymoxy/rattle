@@ -14,7 +14,7 @@ use base::ItemId;
 use layout::{Concrete, Environment, Error, Types, View};
 use mir::{
     BinaryOp, Body, BulkOp, Declaration, Format, FunctionRef, GenericArg, Generics, ImplConstant,
-    IntTy, Intrinsic, List, Local, Operand, PackedDeclaration, PackedFunction, Place, Projection,
+    IntTy, Intrinsic, List, Local, Mode, Operand, PackedDeclaration, PackedFunction, Place, Projection,
     Rounding, Rvalue, Statement, Term, Ty, UnaryOp, WideOp,
 };
 use std::collections::HashMap;
@@ -2191,6 +2191,10 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 }
             }
             UnaryOp::TrailingZeros => {
+                if width < 64 {
+                    emit_i64_const(&mut self.code, 1i64 << (width as i64));
+                    self.code.push(OP_I64_OR);
+                }
                 self.code.push(OP_I64_CTZ);
             }
             UnaryOp::CountOnes => {
@@ -2888,17 +2892,107 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         }
 
         match op {
-            BinaryOp::Add(_) => {
-                self.code.push(OP_I64_ADD);
-                emit_mask_i64(&mut self.code, width, signed);
+            BinaryOp::Add(mode) => {
+                if matches!(mode, Mode::Saturating) && !signed {
+                    let b_tmp = self.alloc_extra_local(VAL_I64);
+                    let a_tmp = self.alloc_extra_local(VAL_I64);
+                    let sum_tmp = self.alloc_extra_local(VAL_I64);
+                    emit_local_set(&mut self.code, b_tmp);
+                    emit_local_set(&mut self.code, a_tmp);
+                    if width < 64 {
+                        let max_u = (1u64 << width).wrapping_sub(1) as i64;
+                        emit_local_get(&mut self.code, a_tmp);
+                        emit_mask_i64(&mut self.code, width, false);
+                        emit_local_get(&mut self.code, b_tmp);
+                        emit_mask_i64(&mut self.code, width, false);
+                        self.code.push(OP_I64_ADD);
+                        emit_local_set(&mut self.code, sum_tmp);
+                        emit_i64_const(&mut self.code, max_u);
+                        emit_local_get(&mut self.code, sum_tmp);
+                        emit_local_get(&mut self.code, sum_tmp);
+                        emit_i64_const(&mut self.code, max_u);
+                        self.code.push(OP_I64_GT_U);
+                        self.code.push(OP_SELECT);
+                    } else {
+                        emit_local_get(&mut self.code, a_tmp);
+                        emit_local_get(&mut self.code, b_tmp);
+                        self.code.push(OP_I64_ADD);
+                        emit_local_set(&mut self.code, sum_tmp);
+                        emit_i64_const(&mut self.code, -1);
+                        emit_local_get(&mut self.code, sum_tmp);
+                        emit_local_get(&mut self.code, sum_tmp);
+                        emit_local_get(&mut self.code, a_tmp);
+                        self.code.push(OP_I64_LT_U);
+                        self.code.push(OP_SELECT);
+                    }
+                } else {
+                    self.code.push(OP_I64_ADD);
+                    emit_mask_i64(&mut self.code, width, signed);
+                }
             }
-            BinaryOp::Sub(_) => {
-                self.code.push(OP_I64_SUB);
-                emit_mask_i64(&mut self.code, width, signed);
+            BinaryOp::Sub(mode) => {
+                if matches!(mode, Mode::Saturating) && !signed {
+                    let b_tmp = self.alloc_extra_local(VAL_I64);
+                    let a_tmp = self.alloc_extra_local(VAL_I64);
+                    emit_local_set(&mut self.code, b_tmp);
+                    emit_local_set(&mut self.code, a_tmp);
+                    if width < 64 {
+                        emit_local_get(&mut self.code, a_tmp);
+                        emit_mask_i64(&mut self.code, width, false);
+                        emit_local_set(&mut self.code, a_tmp);
+                        emit_local_get(&mut self.code, b_tmp);
+                        emit_mask_i64(&mut self.code, width, false);
+                        emit_local_set(&mut self.code, b_tmp);
+                    }
+                    emit_i64_const(&mut self.code, 0);
+                    emit_local_get(&mut self.code, a_tmp);
+                    emit_local_get(&mut self.code, b_tmp);
+                    self.code.push(OP_I64_SUB);
+                    emit_local_get(&mut self.code, a_tmp);
+                    emit_local_get(&mut self.code, b_tmp);
+                    self.code.push(OP_I64_LT_U);
+                    self.code.push(OP_SELECT);
+                } else {
+                    self.code.push(OP_I64_SUB);
+                    emit_mask_i64(&mut self.code, width, signed);
+                }
             }
-            BinaryOp::Mul(_) => {
-                self.code.push(OP_I64_MUL);
-                emit_mask_i64(&mut self.code, width, signed);
+            BinaryOp::Mul(mode) => {
+                if matches!(mode, Mode::Saturating) && !signed {
+                    let b_tmp = self.alloc_extra_local(VAL_I64);
+                    let a_tmp = self.alloc_extra_local(VAL_I64);
+                    emit_local_set(&mut self.code, b_tmp);
+                    emit_local_set(&mut self.code, a_tmp);
+                    let max_u: i64 = if width < 64 { (1u64 << width).wrapping_sub(1) as i64 } else { -1 };
+                    if width < 64 {
+                        emit_local_get(&mut self.code, a_tmp);
+                        emit_mask_i64(&mut self.code, width, false);
+                        emit_local_set(&mut self.code, a_tmp);
+                        emit_local_get(&mut self.code, b_tmp);
+                        emit_mask_i64(&mut self.code, width, false);
+                        emit_local_set(&mut self.code, b_tmp);
+                    }
+                    emit_local_get(&mut self.code, a_tmp);
+                    self.code.push(OP_I64_EQZ);
+                    self.code.push(OP_IF);
+                    self.code.push(VAL_I64);
+                    emit_i64_const(&mut self.code, 0);
+                    self.code.push(OP_ELSE);
+                    emit_i64_const(&mut self.code, max_u);
+                    emit_local_get(&mut self.code, a_tmp);
+                    emit_local_get(&mut self.code, b_tmp);
+                    self.code.push(OP_I64_MUL);
+                    emit_local_get(&mut self.code, b_tmp);
+                    emit_i64_const(&mut self.code, max_u);
+                    emit_local_get(&mut self.code, a_tmp);
+                    self.code.push(OP_I64_DIV_U);
+                    self.code.push(OP_I64_GT_U);
+                    self.code.push(OP_SELECT);
+                    self.code.push(OP_END);
+                } else {
+                    self.code.push(OP_I64_MUL);
+                    emit_mask_i64(&mut self.code, width, signed);
+                }
             }
             BinaryOp::Div(_) => {
                 self.code.push(if signed { OP_I64_DIV_S } else { OP_I64_DIV_U });
