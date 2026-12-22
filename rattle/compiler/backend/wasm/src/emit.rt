@@ -2176,7 +2176,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 self.code.push(OP_I64_SUB);
                 emit_local_get(&mut self.code, tmp);
                 emit_i64_const(&mut self.code, 0);
-                self.code.push(OP_I64_LT_S);
+                self.code.push(OP_I64_GE_S);
                 self.code.push(OP_SELECT);
                 emit_mask_i64(&mut self.code, width, signed);
             }
