@@ -41,7 +41,11 @@ function growMemory(pages) {
     return BigInt(memory.grow(pages));
   } catch (error) {
     if (error instanceof TypeError) {
-      return BigInt(memory.grow(Number(pages)));
+      try {
+        return BigInt(memory.grow(Number(pages)));
+      } catch {
+        return -1n;
+      }
     }
     return -1n;
   }
@@ -64,8 +68,13 @@ function coalesceFreeList() {
   }
 }
 
+// Sizes are unsigned: a program that asks for half the address space has to be refused.
 function allocPages(rawLen) {
-  const len = alignUp(rawLen <= 0n ? PAGE_SIZE : rawLen, PAGE_SIZE);
+  const asked = BigInt.asUintN(64, rawLen);
+  if (asked >= 1n << 48n) {
+    return 0n;
+  }
+  const len = alignUp(asked === 0n ? PAGE_SIZE : asked, PAGE_SIZE);
   // First-fit from free list
   for (let i = 0; i < freeList.length; i++) {
     const blk = freeList[i];
@@ -102,6 +111,9 @@ function freePages(ptr, rawLen) {
 
 function remapPages(oldPtr, rawOldLen, rawNewLen) {
   const oldLen = alignUp(rawOldLen, PAGE_SIZE);
+  if (BigInt.asUintN(64, rawNewLen) >= 1n << 48n) {
+    return 0n;
+  }
   const newLen = alignUp(rawNewLen, PAGE_SIZE);
   if (oldPtr === 0n) {
     return allocPages(newLen);
