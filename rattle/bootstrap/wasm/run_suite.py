@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -123,8 +124,6 @@ def classify_skip(t: dict) -> str | None:
     t["_root_path"] = t["build"].parent / root
     if not t["_root_path"].exists():
         return f"missing root: {root}"
-    if t.get("input") or t.get("arguments") or t.get("variables"):
-        return "N/A: runner needs stdin/args/env wiring"
     return None
 
 
@@ -178,9 +177,11 @@ def compile_native(crate_name: str, root_rt: pathlib.Path, out_bin: pathlib.Path
     return True, ""
 
 
-def run_wasm(wasm_path: pathlib.Path) -> tuple[int, bytes, bytes]:
+def run_wasm(wasm_path: pathlib.Path, args: list[str], stdin_data: bytes, env_vars: dict[str, str]) -> tuple[int, bytes, bytes]:
+    env = os.environ.copy()
+    env.update(env_vars)
     try:
-        r = subprocess.run(["node", str(RUN_WASM), str(wasm_path)], capture_output=True, timeout=10)
+        r = subprocess.run(["node", str(RUN_WASM), str(wasm_path), *args], input=stdin_data, env=env, capture_output=True, timeout=10)
         return r.returncode, r.stdout, r.stderr
     except subprocess.TimeoutExpired:
         return -9, b"", b"runtime timeout"
@@ -235,10 +236,21 @@ def main():
             op = t["build"].parent / t["output"]
             if op.exists():
                 exp_out = op.read_bytes()
-        rc, stdout, stderr = run_wasm(out_wasm)
-        trapped = b"RuntimeError: unreachable" in stderr or b"panic" in stderr.lower()
-        status_ok = (rc == exp_status) or (exp_status in (PANICKED, OVERFLOWED) and (rc != 0 or trapped))
-        out_ok = (exp_status in (PANICKED, OVERFLOWED)) or (stdout == exp_out)
+        stdin_data = b""
+        if isinstance(t.get("input"), str):
+            ip = t["build"].parent / t["input"]
+            if ip.exists():
+                stdin_data = ip.read_bytes()
+        scratch_dir = td_path / f"{safe}_tmp"
+        scratch_dir.mkdir(exist_ok=True)
+        raw_args = t.get("arguments")
+        prog_args = [str(a) for a in raw_args] if isinstance(raw_args, list) and len(raw_args) > 0 else [str(scratch_dir)]
+        raw_vars = t.get("variables")
+        env_vars = {str(k): str(v) for k, v in raw_vars.items()} if isinstance(raw_vars, dict) else {}
+        rc, stdout, stderr = run_wasm(out_wasm, prog_args, stdin_data, env_vars)
+        # Strict upstream defs.bzl contract: exact exit status AND exact stdout byte equality.
+        status_ok = (rc == exp_status)
+        out_ok = (stdout == exp_out)
         rec = {"test": label, "status": "PASS" if (status_ok and out_ok) else "FAIL"}
         if rec["status"] == "FAIL":
             if not status_ok:
@@ -255,9 +267,12 @@ def main():
                 rec["native"] = "COMPILE_ERR"
             else:
                 try:
-                    nr = subprocess.run([str(out_bin)], capture_output=True, timeout=10)
-                    nst = (nr.returncode == exp_status) or (exp_status in (PANICKED, OVERFLOWED) and nr.returncode != 0)
-                    nout = (exp_status in (PANICKED, OVERFLOWED)) or (nr.stdout == exp_out)
+                    nenv = os.environ.copy()
+                    nenv.update(env_vars)
+                    nr = subprocess.run([str(out_bin), *prog_args], input=stdin_data, env=nenv, capture_output=True, timeout=10)
+                    nrc = (128 - nr.returncode) if nr.returncode < 0 else nr.returncode
+                    nst = (nrc == exp_status)
+                    nout = (nr.stdout == exp_out)
                     rec["native"] = "PASS" if (nst and nout) else "FAIL"
                 except subprocess.TimeoutExpired:
                     rec["native"] = "TIMEOUT"

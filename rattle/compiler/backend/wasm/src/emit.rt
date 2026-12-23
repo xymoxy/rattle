@@ -1152,7 +1152,20 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             }
             Statement::Call(dst, callee, args) => self.emit_call(dst, callee, args),
             Statement::Bulk(dst, op, args) => self.emit_bulk(dst, op, args),
-            Statement::Abort(_) | Statement::Unreachable => {
+            Statement::Abort(kind) => {
+                let code: i32 = match kind {
+                    mir::AbortKind::UserAbort => 132,
+                    mir::AbortKind::StackOverflow
+                    | mir::AbortKind::HeapOverflow
+                    | mir::AbortKind::TypeOverflow
+                    | mir::AbortKind::TableOverflow => 133,
+                };
+                emit_i32_const(&mut self.code, code);
+                emit_call(&mut self.code, IMPORT_EXIT_FN);
+                self.code.push(OP_UNREACHABLE);
+                Ok(())
+            }
+            Statement::Unreachable => {
                 self.code.push(OP_UNREACHABLE);
                 Ok(())
             }
@@ -5113,6 +5126,279 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             }
             Intrinsic::Wide(wop, ty) => {
                 let c = self.resolve_ty(ty)?;
+                if let Some(signed) = is_128_ty(self.types, c) {
+                    if let (Some(lhs), Some(rhs)) = (it.next(), it.next()) {
+                        let a_lo = self.alloc_extra_local(VAL_I64);
+                        let a_hi = self.alloc_extra_local(VAL_I64);
+                        let b_lo = self.alloc_extra_local(VAL_I64);
+                        let b_hi = self.alloc_extra_local(VAL_I64);
+                        let r_lo = self.alloc_extra_local(VAL_I64);
+                        let r_hi = self.alloc_extra_local(VAL_I64);
+                        let ovf = self.alloc_extra_local(VAL_I64);
+                        let _ = self.load_u128_into(lhs, a_lo, a_hi)?;
+                        let _ = self.load_u128_into(rhs, b_lo, b_hi)?;
+                        match wop {
+                            WideOp::OverflowingAdd => {
+                                let c0 = self.alloc_extra_local(VAL_I64);
+                                let c1 = self.alloc_extra_local(VAL_I64);
+                                let tmp = self.alloc_extra_local(VAL_I64);
+                                emit_local_get(&mut self.code, a_lo);
+                                emit_local_get(&mut self.code, b_lo);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_tee(&mut self.code, r_lo);
+                                emit_local_get(&mut self.code, a_lo);
+                                self.code.push(OP_I64_LT_U);
+                                self.code.push(OP_I64_EXTEND_I32_U);
+                                emit_local_set(&mut self.code, c0);
+                                emit_local_get(&mut self.code, a_hi);
+                                emit_local_get(&mut self.code, b_hi);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_tee(&mut self.code, tmp);
+                                emit_local_get(&mut self.code, a_hi);
+                                self.code.push(OP_I64_LT_U);
+                                self.code.push(OP_I64_EXTEND_I32_U);
+                                emit_local_set(&mut self.code, c1);
+                                emit_local_get(&mut self.code, tmp);
+                                emit_local_get(&mut self.code, c0);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_set(&mut self.code, r_hi);
+                                if signed {
+                                    emit_local_get(&mut self.code, a_hi);
+                                    emit_local_get(&mut self.code, r_hi);
+                                    self.code.push(OP_I64_XOR);
+                                    emit_local_get(&mut self.code, b_hi);
+                                    emit_local_get(&mut self.code, r_hi);
+                                    self.code.push(OP_I64_XOR);
+                                    self.code.push(OP_I64_AND);
+                                    emit_i64_const(&mut self.code, 63);
+                                    self.code.push(OP_I64_SHR_U);
+                                    emit_local_set(&mut self.code, ovf);
+                                } else {
+                                    emit_local_get(&mut self.code, c1);
+                                    emit_local_get(&mut self.code, r_hi);
+                                    emit_local_get(&mut self.code, tmp);
+                                    self.code.push(OP_I64_LT_U);
+                                    self.code.push(OP_I64_EXTEND_I32_U);
+                                    self.code.push(OP_I64_OR);
+                                    emit_local_set(&mut self.code, ovf);
+                                }
+                            }
+                            WideOp::OverflowingSub => {
+                                let br0 = self.alloc_extra_local(VAL_I64);
+                                let br1 = self.alloc_extra_local(VAL_I64);
+                                let tmp = self.alloc_extra_local(VAL_I64);
+                                emit_local_get(&mut self.code, a_lo);
+                                emit_local_get(&mut self.code, b_lo);
+                                self.code.push(OP_I64_SUB);
+                                emit_local_set(&mut self.code, r_lo);
+                                emit_local_get(&mut self.code, a_lo);
+                                emit_local_get(&mut self.code, b_lo);
+                                self.code.push(OP_I64_LT_U);
+                                self.code.push(OP_I64_EXTEND_I32_U);
+                                emit_local_set(&mut self.code, br0);
+                                emit_local_get(&mut self.code, a_hi);
+                                emit_local_get(&mut self.code, b_hi);
+                                self.code.push(OP_I64_SUB);
+                                emit_local_set(&mut self.code, tmp);
+                                emit_local_get(&mut self.code, a_hi);
+                                emit_local_get(&mut self.code, b_hi);
+                                self.code.push(OP_I64_LT_U);
+                                self.code.push(OP_I64_EXTEND_I32_U);
+                                emit_local_set(&mut self.code, br1);
+                                emit_local_get(&mut self.code, tmp);
+                                emit_local_get(&mut self.code, br0);
+                                self.code.push(OP_I64_SUB);
+                                emit_local_set(&mut self.code, r_hi);
+                                if signed {
+                                    emit_local_get(&mut self.code, a_hi);
+                                    emit_local_get(&mut self.code, b_hi);
+                                    self.code.push(OP_I64_XOR);
+                                    emit_local_get(&mut self.code, a_hi);
+                                    emit_local_get(&mut self.code, r_hi);
+                                    self.code.push(OP_I64_XOR);
+                                    self.code.push(OP_I64_AND);
+                                    emit_i64_const(&mut self.code, 63);
+                                    self.code.push(OP_I64_SHR_U);
+                                    emit_local_set(&mut self.code, ovf);
+                                } else {
+                                    emit_local_get(&mut self.code, br1);
+                                    emit_local_get(&mut self.code, tmp);
+                                    emit_local_get(&mut self.code, br0);
+                                    self.code.push(OP_I64_LT_U);
+                                    self.code.push(OP_I64_EXTEND_I32_U);
+                                    self.code.push(OP_I64_OR);
+                                    emit_local_set(&mut self.code, ovf);
+                                }
+                            }
+                            WideOp::OverflowingMul => {
+                                // Full 128x128 -> 256-bit unsigned product (r_lo, r_hi, p2, p3).
+                                let t_lo = self.alloc_extra_local(VAL_I64);
+                                let t_hi = self.alloc_extra_local(VAL_I64);
+                                let p2 = self.alloc_extra_local(VAL_I64);
+                                let p3 = self.alloc_extra_local(VAL_I64);
+                                let c = self.alloc_extra_local(VAL_I64);
+                                self.emit_mul_u64_wide(a_lo, b_lo, r_lo, r_hi);
+                                self.emit_mul_u64_wide(a_hi, b_hi, p2, p3);
+                                // += (a_lo * b_hi) << 64
+                                self.emit_mul_u64_wide(a_lo, b_hi, t_lo, t_hi);
+                                emit_local_get(&mut self.code, r_hi);
+                                emit_local_get(&mut self.code, t_lo);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_tee(&mut self.code, r_hi);
+                                emit_local_get(&mut self.code, t_lo);
+                                self.code.push(OP_I64_LT_U);
+                                self.code.push(OP_I64_EXTEND_I32_U);
+                                emit_local_set(&mut self.code, c);
+                                emit_local_get(&mut self.code, p2);
+                                emit_local_get(&mut self.code, t_hi);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_tee(&mut self.code, p2);
+                                emit_local_get(&mut self.code, t_hi);
+                                self.code.push(OP_I64_LT_U);
+                                self.code.push(OP_I64_EXTEND_I32_U);
+                                emit_local_get(&mut self.code, p3);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_set(&mut self.code, p3);
+                                emit_local_get(&mut self.code, p2);
+                                emit_local_get(&mut self.code, c);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_tee(&mut self.code, p2);
+                                emit_local_get(&mut self.code, c);
+                                self.code.push(OP_I64_LT_U);
+                                self.code.push(OP_I64_EXTEND_I32_U);
+                                emit_local_get(&mut self.code, p3);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_set(&mut self.code, p3);
+                                // += (a_hi * b_lo) << 64
+                                self.emit_mul_u64_wide(a_hi, b_lo, t_lo, t_hi);
+                                emit_local_get(&mut self.code, r_hi);
+                                emit_local_get(&mut self.code, t_lo);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_tee(&mut self.code, r_hi);
+                                emit_local_get(&mut self.code, t_lo);
+                                self.code.push(OP_I64_LT_U);
+                                self.code.push(OP_I64_EXTEND_I32_U);
+                                emit_local_set(&mut self.code, c);
+                                emit_local_get(&mut self.code, p2);
+                                emit_local_get(&mut self.code, t_hi);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_tee(&mut self.code, p2);
+                                emit_local_get(&mut self.code, t_hi);
+                                self.code.push(OP_I64_LT_U);
+                                self.code.push(OP_I64_EXTEND_I32_U);
+                                emit_local_get(&mut self.code, p3);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_set(&mut self.code, p3);
+                                emit_local_get(&mut self.code, p2);
+                                emit_local_get(&mut self.code, c);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_tee(&mut self.code, p2);
+                                emit_local_get(&mut self.code, c);
+                                self.code.push(OP_I64_LT_U);
+                                self.code.push(OP_I64_EXTEND_I32_U);
+                                emit_local_get(&mut self.code, p3);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_set(&mut self.code, p3);
+                                if signed {
+                                    // Two's complement high-128 adjustment:
+                                    // if a < 0: (p2, p3) -= (b_lo, b_hi)
+                                    emit_local_get(&mut self.code, a_hi);
+                                    emit_i64_const(&mut self.code, 0);
+                                    self.code.push(OP_I64_LT_S);
+                                    emit_if_void(&mut self.code);
+                                    emit_local_get(&mut self.code, p2);
+                                    emit_local_get(&mut self.code, b_lo);
+                                    self.code.push(OP_I64_LT_U);
+                                    self.code.push(OP_I64_EXTEND_I32_U);
+                                    emit_local_set(&mut self.code, c);
+                                    emit_local_get(&mut self.code, p2);
+                                    emit_local_get(&mut self.code, b_lo);
+                                    self.code.push(OP_I64_SUB);
+                                    emit_local_set(&mut self.code, p2);
+                                    emit_local_get(&mut self.code, p3);
+                                    emit_local_get(&mut self.code, b_hi);
+                                    self.code.push(OP_I64_SUB);
+                                    emit_local_get(&mut self.code, c);
+                                    self.code.push(OP_I64_SUB);
+                                    emit_local_set(&mut self.code, p3);
+                                    self.code.push(OP_END);
+                                    // if b < 0: (p2, p3) -= (a_lo, a_hi)
+                                    emit_local_get(&mut self.code, b_hi);
+                                    emit_i64_const(&mut self.code, 0);
+                                    self.code.push(OP_I64_LT_S);
+                                    emit_if_void(&mut self.code);
+                                    emit_local_get(&mut self.code, p2);
+                                    emit_local_get(&mut self.code, a_lo);
+                                    self.code.push(OP_I64_LT_U);
+                                    self.code.push(OP_I64_EXTEND_I32_U);
+                                    emit_local_set(&mut self.code, c);
+                                    emit_local_get(&mut self.code, p2);
+                                    emit_local_get(&mut self.code, a_lo);
+                                    self.code.push(OP_I64_SUB);
+                                    emit_local_set(&mut self.code, p2);
+                                    emit_local_get(&mut self.code, p3);
+                                    emit_local_get(&mut self.code, a_hi);
+                                    self.code.push(OP_I64_SUB);
+                                    emit_local_get(&mut self.code, c);
+                                    self.code.push(OP_I64_SUB);
+                                    emit_local_set(&mut self.code, p3);
+                                    self.code.push(OP_END);
+                                    // overflow iff p2 != (r_hi >>s 63) || p3 != (r_hi >>s 63)
+                                    emit_local_get(&mut self.code, r_hi);
+                                    emit_i64_const(&mut self.code, 63);
+                                    self.code.push(OP_I64_SHR_S);
+                                    emit_local_set(&mut self.code, c);
+                                    emit_local_get(&mut self.code, p2);
+                                    emit_local_get(&mut self.code, c);
+                                    self.code.push(OP_I64_NE);
+                                    emit_local_get(&mut self.code, p3);
+                                    emit_local_get(&mut self.code, c);
+                                    self.code.push(OP_I64_NE);
+                                    self.code.push(OP_I32_OR);
+                                    self.code.push(OP_I64_EXTEND_I32_U);
+                                    emit_local_set(&mut self.code, ovf);
+                                } else {
+                                    emit_local_get(&mut self.code, p2);
+                                    emit_local_get(&mut self.code, p3);
+                                    self.code.push(OP_I64_OR);
+                                    emit_i64_const(&mut self.code, 0);
+                                    self.code.push(OP_I64_NE);
+                                    self.code.push(OP_I64_EXTEND_I32_U);
+                                    emit_local_set(&mut self.code, ovf);
+                                }
+                            }
+                            _ => {
+                                emit_i64_const(&mut self.code, 0);
+                                emit_local_set(&mut self.code, r_lo);
+                                emit_i64_const(&mut self.code, 0);
+                                emit_local_set(&mut self.code, r_hi);
+                                emit_i64_const(&mut self.code, 0);
+                                emit_local_set(&mut self.code, ovf);
+                            }
+                        }
+                        let _ = self.types.layout(dst_info.ty);
+                        let o0 = self
+                            .types
+                            .try_shape(dst_info.ty)
+                            .and_then(|s| s.offset(0, 0))
+                            .unwrap_or(0);
+                        let o1 = self
+                            .types
+                            .try_shape(dst_info.ty)
+                            .and_then(|s| s.offset(0, 1))
+                            .unwrap_or(16);
+                        emit_local_get(&mut self.code, dst_info.wasm_idx);
+                        emit_local_get(&mut self.code, r_lo);
+                        emit_store_sized(&mut self.code, 8, o0);
+                        emit_local_get(&mut self.code, dst_info.wasm_idx);
+                        emit_local_get(&mut self.code, r_hi);
+                        emit_store_sized(&mut self.code, 8, o0.wrapping_add(8));
+                        emit_local_get(&mut self.code, dst_info.wasm_idx);
+                        emit_local_get(&mut self.code, ovf);
+                        emit_store_sized(&mut self.code, 1, o1);
+                    }
+                    return Ok(());
+                }
                 let (width, signed) = match self.types.view(c) {
                     View::Scalar(s) => scalar_int_info(s).unwrap_or((64, false)),
                     _ => (64, false),
