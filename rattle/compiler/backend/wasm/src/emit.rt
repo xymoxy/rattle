@@ -5125,7 +5125,12 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 Ok(())
             }
             Intrinsic::Wide(wop, ty) => {
-                let c = self.resolve_ty(ty)?;
+                let pair_c = self.resolve_ty(ty)?;
+                let c = match it.clone().next() {
+                    Some(Operand::Copy(l)) => self.local_info(l).ty,
+                    Some(Operand::Constant(lty, _)) | Some(Operand::WideConstant(lty, _)) => self.resolve_ty(lty)?,
+                    None => pair_c,
+                };
                 if let Some(signed) = is_128_ty(self.types, c) {
                     if let (Some(lhs), Some(rhs)) = (it.next(), it.next()) {
                         let a_lo = self.alloc_extra_local(VAL_I64);
