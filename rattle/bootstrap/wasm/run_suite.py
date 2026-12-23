@@ -53,14 +53,21 @@ def find_matching_paren(text: str, pos: int) -> int:
     return -1
 
 
-def parse_program_tests(build_file: pathlib.Path) -> list[dict]:
+def parse_program_tests(build_file: pathlib.Path, rule: str = "program_test") -> list[dict]:
     text = build_file.read_text(errors="replace")
     # Strip line comments
     clean = "\n".join(line.split("#", 1)[0] if "#" in line and '"' not in line.split("#", 1)[0] else line for line in text.splitlines())
+    # Lists that a `BUILD` file names once, as `DEPS = [...]`.
+    constants = {}
+    for found in re.finditer(r"^([A-Z_]+) = (\[[^\]]*\])", clean, re.MULTILINE):
+        try:
+            constants[found.group(1)] = ast.literal_eval(found.group(2))
+        except (SyntaxError, ValueError):
+            pass
     out = []
     pos = 0
     while True:
-        m = re.search(r"\bprogram_test\s*\(", clean[pos:])
+        m = re.search(r"\b" + rule + r"\s*\(", clean[pos:])
         if not m:
             break
         p0 = pos + m.end() - 1
@@ -79,6 +86,9 @@ def parse_program_tests(build_file: pathlib.Path) -> list[dict]:
         for k in call_ast.keywords:
             if k.arg is None:
                 continue
+            if isinstance(k.value, ast.Name) and k.value.id in constants:
+                kw[k.arg] = constants[k.value.id]
+                continue
             try:
                 kw[k.arg] = ast.literal_eval(k.value)
             except Exception:
@@ -93,6 +103,87 @@ def parse_program_tests(build_file: pathlib.Path) -> list[dict]:
     return out
 
 
+STANDARD = ("core", "os", "access", "heap", "global", "alloc", "std")
+
+
+def crate_flags(name: str, attributes: dict) -> list[str]:
+    # As `crate_words` in bazel/proofs.bzl names a crate's conditions.
+    words = []
+    for feature in attributes.get("crate_features") or []:
+        words += ["--feature", f"{name}/{feature}"]
+    if attributes.get("debug_assertions", True) is False:
+        words += ["--no-debug-assertions", name]
+    if attributes.get("crate_edition"):
+        words += ["--edition", f"{name}/{attributes['crate_edition']}"]
+    for variable, value in (attributes.get("crate_env") or {}).items():
+        words += ["--env", f"{name}/{variable}={value}"]
+    return words
+
+
+def dependency_crates(package: pathlib.Path, deps: list, found: dict) -> dict:
+    """The crates under `deps` that aren't the standard library's, each after those that it needs."""
+    if not isinstance(deps, list):
+        raise LookupError("deps is an expression")
+    for label in deps:
+        path, _, target = label.partition(":")
+        if path.startswith("//library/") and path.removeprefix("//library/") in STANDARD:
+            continue
+        directory = ROOT / "rattle" / path.removeprefix("//") if path else package
+        name = target or directory.name
+        if name in found:
+            continue
+        build = directory / "BUILD.bazel"
+        rules = parse_program_tests(build, "rattle_library") if build.exists() else []
+        rule = next((r for r in rules if r.get("name") == name), None)
+        if rule is None:
+            raise LookupError(label)
+        root = rule.get("root")
+        if not isinstance(root, str):
+            candidates = [directory / "src" / "lib.rt", directory / "src" / "lib.rs", directory / "lib.rt",
+                          directory / f"{name}.rt", directory / f"{name}.rs"]
+            sources = rule.get("srcs")
+            if isinstance(sources, list) and len(sources) == 1:
+                candidates.insert(0, directory / sources[0])
+            root_path = next((c for c in candidates if c.exists()), None)
+        else:
+            root_path = directory / root
+        if root_path is None or not root_path.exists():
+            raise LookupError(f"{label} has no root")
+        own = rule.get("deps") or []
+        dependency_crates(directory, own, found)
+        found[name] = {
+            "root": root_path,
+            "deps": [d.partition(":")[2] or d.rsplit("/", 1)[-1] for d in own],
+            "flags": crate_flags(name, rule),
+            "library": path == f"//library/{name}",
+        }
+    return found
+
+
+def build_command(target: str, crate_name: str, root_rt: pathlib.Path, output: pathlib.Path, opt_flag: str, t: dict) -> list[str]:
+    L = LIB_DIR
+    crates = t.get("_crates") or {}
+    library = [*STANDARD, *(name for name, crate in crates.items() if crate["library"])]
+    standard_deps = {
+        "core": "", "os": ",core", "global": ",core", "access": ",core,os", "alloc": ",core,global",
+        "heap": ",core,os,access,alloc", "std": ",core,os,access,heap,global,alloc",
+    }
+    command = [
+        str(RATTLE), "build", "--unproved", "--target", target, opt_flag,
+        "--crate-name", crate_name, "--output", str(output),
+        "--library-crates", ",".join(library),
+        *(f"{name}={L}/{name}/src/lib.rt{deps}" for name, deps in standard_deps.items()),
+    ]
+    for name, crate in crates.items():
+        needed = dict.fromkeys(["core", *crate["deps"]])
+        command.append(f"{name}={crate['root']},{','.join(needed)}")
+        command += crate["flags"]
+    named = [d.partition(":")[2] or d.rsplit("/", 1)[-1] for d in (t.get("deps") or [])]
+    needed = dict.fromkeys(["core", "os", "access", "std", *named])
+    command.append(f"{crate_name}={root_rt},{','.join(needed)}")
+    return command + crate_flags(crate_name, t)
+
+
 def classify_skip(t: dict) -> str | None:
     if t.get("skip_reason"):
         return t["skip_reason"]
@@ -102,11 +193,10 @@ def classify_skip(t: dict) -> str | None:
         return "N/A: POSIX signal delivery"
     if t.get("loopback"):
         return "N/A: loopback TCP/UDP socket"
-    deps = t.get("deps") or []
-    if isinstance(deps, list):
-        non_std = [d for d in deps if d not in ("//library/std", "//library/core", "//library/os", "//library/alloc", "//library/heap", "//library/global", "//library/access")]
-        if non_std:
-            return f"external deps: {','.join(non_std[:2])}"
+    try:
+        t["_crates"] = dependency_crates(t["build"].parent, t.get("deps") or [], {})
+    except LookupError as error:
+        return f"external deps: {error}"
     root = t.get("root")
     if not isinstance(root, str):
         srcs = t.get("srcs") or []
@@ -128,21 +218,8 @@ def classify_skip(t: dict) -> str | None:
     return None
 
 
-def compile_wasm(crate_name: str, root_rt: pathlib.Path, out_wasm: pathlib.Path, opt_flag: str) -> tuple[bool, str]:
-    L = LIB_DIR
-    cmd = [
-        str(RATTLE), "build", "--unproved", "--target", "wasm64", opt_flag,
-        "--crate-name", crate_name, "--output", str(out_wasm),
-        "--library-crates", "core,os,access,heap,global,alloc,std",
-        f"core={L}/core/src/lib.rt",
-        f"os={L}/os/src/lib.rt,core",
-        f"global={L}/global/src/lib.rt,core",
-        f"access={L}/access/src/lib.rt,core,os",
-        f"alloc={L}/alloc/src/lib.rt,core,global",
-        f"heap={L}/heap/src/lib.rt,core,os,access,alloc",
-        f"std={L}/std/src/lib.rt,core,os,access,heap,global,alloc",
-        f"{crate_name}={root_rt},core,os,access,std",
-    ]
+def compile_wasm(crate_name: str, root_rt: pathlib.Path, out: pathlib.Path, opt_flag: str, t: dict | None = None) -> tuple[bool, str]:
+    cmd = build_command("wasm64", crate_name, root_rt, out, opt_flag, t or {})
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
     except subprocess.TimeoutExpired:
@@ -153,21 +230,8 @@ def compile_wasm(crate_name: str, root_rt: pathlib.Path, out_wasm: pathlib.Path,
     return True, ""
 
 
-def compile_native(crate_name: str, root_rt: pathlib.Path, out_bin: pathlib.Path, opt_flag: str) -> tuple[bool, str]:
-    L = LIB_DIR
-    cmd = [
-        str(RATTLE), "build", "--unproved", "--target", "arm64-macos", opt_flag,
-        "--crate-name", crate_name, "--output", str(out_bin),
-        "--library-crates", "core,os,access,heap,global,alloc,std",
-        f"core={L}/core/src/lib.rt",
-        f"os={L}/os/src/lib.rt,core",
-        f"global={L}/global/src/lib.rt,core",
-        f"access={L}/access/src/lib.rt,core,os",
-        f"alloc={L}/alloc/src/lib.rt,core,global",
-        f"heap={L}/heap/src/lib.rt,core,os,access,alloc",
-        f"std={L}/std/src/lib.rt,core,os,access,heap,global,alloc",
-        f"{crate_name}={root_rt},core,os,access,std",
-    ]
+def compile_native(crate_name: str, root_rt: pathlib.Path, out: pathlib.Path, opt_flag: str, t: dict | None = None) -> tuple[bool, str]:
+    cmd = build_command("arm64-macos", crate_name, root_rt, out, opt_flag, t or {})
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
     except subprocess.TimeoutExpired:
@@ -235,8 +299,10 @@ def main():
         if sk:
             return {"test": label, "status": "SKIP", "reason": sk}
         safe = f"{rel.replace('/', '_')}_{name}"
+        # A crate is named after its target, up to a dot.
+        crate_name = name.partition(".")[0]
         out_wasm = td_path / f"{safe}.wasm"
-        ok, err = compile_wasm(name, t["_root_path"], out_wasm, args.opt)
+        ok, err = compile_wasm(crate_name, t["_root_path"], out_wasm, args.opt, t)
         if not ok:
             return {"test": label, "status": "COMPILE_ERR", "reason": err}
         exp_status = t.get("status", 0)
@@ -271,7 +337,7 @@ def main():
                 rec["_bucket"] = "stdout mismatch"
         if args.native:
             out_bin = td_path / f"{safe}_arm"
-            nok, nerr = compile_native(name, t["_root_path"], out_bin, args.opt)
+            nok, nerr = compile_native(crate_name, t["_root_path"], out_bin, args.opt, t)
             if not nok:
                 rec["native"] = "COMPILE_ERR"
             else:
