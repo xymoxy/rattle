@@ -184,6 +184,19 @@ def build_command(target: str, crate_name: str, root_rt: pathlib.Path, output: p
     return command + crate_flags(crate_name, t)
 
 
+def generate(package: pathlib.Path, output: str, directory: pathlib.Path) -> pathlib.Path:
+    """The file that a test names: from its package, or else from the `genrule` there that writes it."""
+    path = package / output
+    if path.exists():
+        return path
+    for rule in parse_program_tests(package / "BUILD.bazel", "genrule"):
+        if output in (rule.get("outs") or []):
+            command = re.sub(r"\$\(location ([^)]*)\)", lambda found: str(directory / found.group(1)), rule["cmd"])
+            subprocess.run(["bash", "-c", command], check=True, timeout=10)
+            return directory / output
+    raise FileNotFoundError(path)
+
+
 def classify_skip(t: dict) -> str | None:
     if t.get("skip_reason"):
         return t["skip_reason"]
@@ -306,16 +319,14 @@ def main():
         if not ok:
             return {"test": label, "status": "COMPILE_ERR", "reason": err}
         exp_status = t.get("status", 0)
+        generated = td_path / f"{safe}_files"
+        generated.mkdir(exist_ok=True)
         exp_out = b""
         if isinstance(t.get("output"), str):
-            op = t["build"].parent / t["output"]
-            if op.exists():
-                exp_out = op.read_bytes()
+            exp_out = generate(t["build"].parent, t["output"], generated).read_bytes()
         stdin_data = b""
         if isinstance(t.get("input"), str):
-            ip = t["build"].parent / t["input"]
-            if ip.exists():
-                stdin_data = ip.read_bytes()
+            stdin_data = generate(t["build"].parent, t["input"], generated).read_bytes()
         scratch_dir = td_path / f"{safe}_tmp"
         scratch_dir.mkdir(exist_ok=True)
         raw_args = t.get("arguments")
