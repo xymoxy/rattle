@@ -5658,6 +5658,16 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         emit_local_set(&mut self.code, dst_info.wasm_idx);
                     }
                     Ok(())
+                } else if name == b"report" {
+                    // A panic's message goes to the error stream, wherever that points by now.
+                    if let (Some(buf), Some(len)) = (it.next(), it.next()) {
+                        emit_i32_const(&mut self.code, 2);
+                        let _ = self.emit_operand_i64(buf)?;
+                        let _ = self.emit_operand_i64(len)?;
+                        emit_call(&mut self.code, IMPORT_WRITE_FN);
+                        emit_local_set(&mut self.code, dst_info.wasm_idx);
+                    }
+                    Ok(())
                 } else if name == b"exit_group" || name == b"exit" {
                     if let Some(code) = it.next() {
                         let _ = self.emit_operand_i64(code)?;
