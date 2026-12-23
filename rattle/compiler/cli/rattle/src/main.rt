@@ -43,7 +43,9 @@ fn start() -> ExitCode
     panics_only_if { AnttMayPanic }
 {
     // This thread takes a share of the pool's work, so it needs as much stack as a worker has.
-    let thread = Builder::new().stack_size(limits::WORKER_STACK_BYTES).spawn(
+    // The WASM64 emitter recurses once for each nested statement, which takes far more than a
+    // worker's stack. Only the pages that are used are ever committed.
+    let thread = Builder::new().stack_size(limits::WORKER_STACK_BYTES * 64).spawn(
         ||
             panics_only_if { AnttMayPanic }
         { cli::finish(run()) },
