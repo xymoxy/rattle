@@ -129,7 +129,8 @@ pub fn wasm64_image(
         Some(changed) => changed.as_slice(),
         None => program.crates,
     };
-    wasm_backend::compile_program(units, arguments.crate_name, program.limits, arguments.exports.as_slice())
+    let stack_size = arguments.runtime().stack_size();
+    wasm_backend::compile_program(units, arguments.crate_name, program.limits, arguments.exports.as_slice(), stack_size)
 }
 
 /// Both builds and verdicts lower the same MIR for ARM64, on macOS and Linux. The verdict

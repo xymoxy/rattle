@@ -5,7 +5,7 @@
 
 use crate::enc::*;
 use crate::{
-    CalleeKey, GLOBAL_SP, IMPORT_CLOCK_GETTIME_FN, IMPORT_EXIT_FN, IMPORT_FMOD_FN, IMPORT_FMA_FN, IMPORT_FMAF_FN, IMPORT_FMODF_FN,
+    CalleeKey, CALL_BYTES, GLOBAL_SP, GLOBAL_STACK_LIMIT, IMPORT_CLOCK_GETTIME_FN, IMPORT_EXIT_FN, IMPORT_FMOD_FN, IMPORT_FMA_FN, IMPORT_FMAF_FN, IMPORT_FMODF_FN,
     IMPORT_GETRANDOM_FN, IMPORT_GETAFFINITY_FN, IMPORT_GETTID_FN, IMPORT_NANOSLEEP_FN,
     IMPORT_SPAWN_FN, IMPORT_SYSCALL_FN, IMPORT_WAIT_FN, IMPORT_WAKE_FN, IMPORT_YIELD_FN, GLOBAL_TLS, GLOBAL_ATOMICS, IMPORT_MMAP_FN, IMPORT_MREMAP_FN, IMPORT_MUNMAP_FN, IMPORT_WRITE_FN,
     ModuleState, TABLE_HEAD, align_up, is_word_type, materialize_static, materialize_table, materialize_tls,
@@ -20,6 +20,28 @@ use mir::{Entry,
 };
 use std::collections::HashMap;
 
+/// The most that `alloc_shadow` takes, which counts what aligning the address may skip.
+fn shadow_bytes(size: u64, align: u64) -> u64 {
+    let a = align.max(8);
+    align_up(size.max(1), a).wrapping_add(a.wrapping_sub(8))
+}
+
+/// Ends the program as a stack overflow does natively, unless the stack has `bytes` left. The
+/// stack pointer is never below the limit, so the difference can't wrap.
+#[partial]
+fn emit_stack_check(code: &mut Vec<u8>, bytes: u64) {
+    emit_global_get(code, GLOBAL_SP);
+    emit_global_get(code, GLOBAL_STACK_LIMIT);
+    code.push(OP_I64_SUB);
+    emit_i64_const(code, bytes as i64);
+    code.push(OP_I64_LT_U);
+    emit_if_void(code);
+    emit_i32_const(code, 133);
+    emit_call(code, IMPORT_EXIT_FN);
+    code.push(OP_UNREACHABLE);
+    code.push(OP_END);
+}
+
 #[derive(Clone, Copy)]
 struct LocalInfo {
     wasm_idx: u32,
@@ -27,6 +49,7 @@ struct LocalInfo {
     ty: Concrete,
     size: u64,
     is_word: bool,
+    is_used: bool,
 }
 
 #[derive(Drop)]
@@ -50,6 +73,8 @@ struct FnCtx<'a, 'b> {
     open_storages: Vec<(usize, u32)>,
     /// Frame SP saved at function entry (for restoring `$sp` on return).
     frame_sp_local: u32,
+    /// Only a function that calls others can recurse, so only it is charged `CALL_BYTES`.
+    makes_calls: bool,
     /// Scratch i64 locals (for bulk ops, address math, return).
     scratch0: u32,
     scratch1: u32,
@@ -284,13 +309,18 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         idx
     }
 
-    fn local_info(&self, l: Local) -> LocalInfo {
+    /// Every access to a local comes through here, which is how unused variables are found.
+    fn local_info(&mut self, l: Local) -> LocalInfo {
+        if let Some(info) = self.locals.get_mut(l as usize) {
+            info.is_used = true;
+        }
         self.locals.get(l as usize).copied().unwrap_or(LocalInfo {
             wasm_idx: self.scratch0,
             valtype: VAL_I64,
             ty: Concrete::scalar(Ty::Usize),
             size: 8,
             is_word: true,
+            is_used: false,
         })
     }
 
@@ -317,6 +347,13 @@ impl<'a, 'b> FnCtx<'a, 'b> {
 
     fn ty_valtype(&mut self, c: Concrete) -> u8 {
         wasm_valtype(self.types, c)
+    }
+
+    /// An allocation as the body runs. The prologue's are checked together, by their sum.
+    #[partial]
+    fn alloc_shadow_checked(&mut self, size: u64, align: u64, dst_local: u32) {
+        emit_stack_check(&mut self.code, shadow_bytes(size, align));
+        self.alloc_shadow(size, align, dst_local);
     }
 
     #[partial]
@@ -861,7 +898,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 emit_global_get(&mut self.code, GLOBAL_SP);
                 emit_local_set(&mut self.code, saved_sp);
                 let info = self.local_info(local);
-                self.alloc_shadow(sz, al, info.wasm_idx);
+                self.alloc_shadow_checked(sz, al, info.wasm_idx);
                 self.open_storages.push((self.mir_levels.len(), saved_sp));
                 self.emit_body(&inner)?;
                 let _ = self.open_storages.pop();
@@ -947,7 +984,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                                 emit_local_set(&mut self.code, saved_sp);
                                 has_nw = true;
                             }
-                            self.alloc_shadow(sz, al, widx);
+                            self.alloc_shadow_checked(sz, al, widx);
                         }
                         self.locals.push(LocalInfo {
                             wasm_idx: widx,
@@ -955,6 +992,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                             ty: c,
                             size: sz,
                             is_word: is_w,
+                            is_used: false,
                         });
                     }
                     if has_nw {
@@ -1159,6 +1197,8 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     emit_global_set(&mut self.code, GLOBAL_SP);
                     self.code.push(OP_RETURN);
                 } else {
+                    emit_local_get(&mut self.code, self.frame_sp_local);
+                    emit_global_set(&mut self.code, GLOBAL_SP);
                     self.code.push(OP_RETURN);
                 }
                 Ok(())
@@ -1275,11 +1315,11 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         let valtype = self.ty_valtype(ty);
         let size = self.ty_size(ty);
         let wasm_idx = self.alloc_extra_local(valtype);
-        self.locals.push(LocalInfo { wasm_idx, valtype, ty, size, is_word: true });
+        self.locals.push(LocalInfo { wasm_idx, valtype, ty, size, is_word: true, is_used: false });
         (self.locals.len() - 1) as Local
     }
 
-    fn operand_ty(&self, op: Operand) -> Result<Concrete, String> {
+    fn operand_ty(&mut self, op: Operand) -> Result<Concrete, String> {
         match op {
             Operand::Copy(l) => Ok(self.local_info(l).ty),
             Operand::Constant(ty, _) | Operand::WideConstant(ty, _) => self.resolve_ty(ty),
@@ -2198,7 +2238,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         let saved_sp = self.alloc_extra_local(VAL_I64);
                         emit_global_get(&mut self.code, GLOBAL_SP);
                         emit_local_set(&mut self.code, saved_sp);
-                        self.alloc_shadow(dst_info.size.max(8), 8, tmp);
+                        self.alloc_shadow_checked(dst_info.size.max(8), 8, tmp);
                         emit_local_get(&mut self.code, tmp);
                         emit_i64_const(&mut self.code, 0);
                         emit_store_sized(&mut self.code, 8, 0);
@@ -4716,6 +4756,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                             ai = ai.wrapping_add(1);
                         }
                         emit_call(&mut self.code, fidx);
+                        self.makes_calls = true;
                         if dst_info.is_word && dst_info.size > 0 {
                             emit_local_set(&mut self.code, dst_info.wasm_idx);
                         }
@@ -4758,6 +4799,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 emit_call_indirect(&mut self.code, tidx);
             }
         }
+        self.makes_calls = true;
 
         if dst_info.is_word && dst_info.size > 0 {
             emit_local_set(&mut self.code, dst_info.wasm_idx);
@@ -6012,6 +6054,7 @@ pub fn compile_function(
             ty: c,
             size: sz,
             is_word: is_w,
+            is_used: false,
         });
         next_wasm_local = next_wasm_local.wrapping_add(1);
     }
@@ -6027,7 +6070,7 @@ pub fn compile_function(
     let type_idx = state.intern_type(&param_types, &result_types);
 
     let mut extra_locals: Vec<(u32, u8)> = Vec::new();
-    let mut non_word_vars: Vec<(u32, u64, u64)> = Vec::new();
+    let mut non_word_vars: Vec<(usize, u32, u64, u64)> = Vec::new();
 
     for vty in func.variables.clone() {
         let c = env
@@ -6041,7 +6084,7 @@ pub fn compile_function(
         next_wasm_local = next_wasm_local.wrapping_add(1);
         extra_locals.push((1, vt));
         if !is_w && sz > 0 {
-            non_word_vars.push((widx, sz, al));
+            non_word_vars.push((locals_info.len(), widx, sz, al));
         }
         locals_info.push(LocalInfo {
             wasm_idx: widx,
@@ -6049,6 +6092,7 @@ pub fn compile_function(
             ty: c,
             size: sz,
             is_word: is_w,
+            is_used: false,
         });
     }
 
@@ -6081,6 +6125,7 @@ pub fn compile_function(
         mir_levels: Vec::new(),
         open_storages: Vec::new(),
         frame_sp_local,
+        makes_calls: false,
         scratch0,
         scratch1,
         scratch2,
@@ -6097,13 +6142,6 @@ pub fn compile_function(
     emit_global_get(&mut ctx.code, GLOBAL_SP);
     emit_local_set(&mut ctx.code, frame_sp_local);
     let prologue_len = ctx.code.len();
-    let mut i: usize = 0;
-    while i < non_word_vars.len() {
-        if let Some(&(widx, sz, al)) = non_word_vars.get(i) {
-            ctx.alloc_shadow(sz, al, widx);
-        }
-        i = i.wrapping_add(1);
-    }
     // A parameter that lives in memory arrives as the caller's address, and the body may write
     // to it, so the function takes its own copy.
     let mut pi: usize = 0;
@@ -6122,31 +6160,68 @@ pub fn compile_function(
 
     ctx.emit_body(&func.body)?;
 
-    // Slots for u128 constants were found while emitting; they are allocated once per call, after
-    // `$sp` is saved and never inside loops.
-    if !ctx.const128_slots.is_empty() {
-        let mut combined = Vec::new();
+    // A variable that the body never names, as the optimizer may leave, takes no stack.
+    non_word_vars.retain(|&(local, _, _, _)| ctx.locals.get(local).is_some_and(|info| info.is_used));
+
+    // The stack's check covers all that the prologue takes. A call also costs `CALL_BYTES`, as
+    // natively, so that recursion with nothing in memory overflows too.
+    let call_bytes = if ctx.makes_calls { CALL_BYTES } else { 0 };
+    let mut frame_bytes = call_bytes.wrapping_add((ctx.const128_slots.len() as u64).wrapping_mul(16));
+    let mut fi: usize = 0;
+    while fi < non_word_vars.len() {
+        if let Some(&(_, _, sz, al)) = non_word_vars.get(fi) {
+            frame_bytes = frame_bytes.wrapping_add(shadow_bytes(sz, al));
+        }
+        fi = fi.wrapping_add(1);
+    }
+    let mut ppi: usize = 0;
+    while ppi < parameters {
+        let info = ctx.local_info(ppi as Local);
+        if !info.is_word && info.size > 0 {
+            let al = ctx.ty_align(info.ty);
+            frame_bytes = frame_bytes.wrapping_add(shadow_bytes(info.size, al));
+        }
+        ppi = ppi.wrapping_add(1);
+    }
+
+    // The prologue goes after `$sp` is saved, and is written now that the body says what it needs.
+    // Slots for u128 constants are allocated once per call, never inside loops.
+    if frame_bytes != 0 {
+        let body = std::mem::take(&mut ctx.code);
         let mut bi: usize = 0;
         while bi < prologue_len {
-            combined.push(*ctx.code.get(bi).unwrap_or(&0));
+            ctx.code.push(*body.get(bi).unwrap_or(&0));
             bi = bi.wrapping_add(1);
+        }
+        emit_stack_check(&mut ctx.code, frame_bytes);
+        if call_bytes != 0 {
+            emit_global_get(&mut ctx.code, GLOBAL_SP);
+            emit_i64_const(&mut ctx.code, call_bytes as i64);
+            ctx.code.push(OP_I64_SUB);
+            emit_global_set(&mut ctx.code, GLOBAL_SP);
         }
         let mut si: usize = 0;
         while si < ctx.const128_slots.len() {
             if let Some(&slot) = ctx.const128_slots.get(si) {
-                emit_global_get(&mut combined, GLOBAL_SP);
-                emit_i64_const(&mut combined, 16);
-                combined.push(OP_I64_SUB);
-                emit_local_tee(&mut combined, slot);
-                emit_global_set(&mut combined, GLOBAL_SP);
+                emit_global_get(&mut ctx.code, GLOBAL_SP);
+                emit_i64_const(&mut ctx.code, 16);
+                ctx.code.push(OP_I64_SUB);
+                emit_local_tee(&mut ctx.code, slot);
+                emit_global_set(&mut ctx.code, GLOBAL_SP);
             }
             si = si.wrapping_add(1);
         }
-        while bi < ctx.code.len() {
-            combined.push(*ctx.code.get(bi).unwrap_or(&0));
+        let mut vi: usize = 0;
+        while vi < non_word_vars.len() {
+            if let Some(&(_, widx, sz, al)) = non_word_vars.get(vi) {
+                ctx.alloc_shadow(sz, al, widx);
+            }
+            vi = vi.wrapping_add(1);
+        }
+        while bi < body.len() {
+            ctx.code.push(*body.get(bi).unwrap_or(&0));
             bi = bi.wrapping_add(1);
         }
-        ctx.code = combined;
     }
 
     // Fallthrough return

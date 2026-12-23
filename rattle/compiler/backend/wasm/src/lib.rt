@@ -50,6 +50,12 @@ pub const GLOBAL_HEAP: u32 = 1;
 pub const GLOBAL_TLS: u32 = 2;
 /// Counts atomic operations, so that a thread which only spins on them still lets others run.
 pub const GLOBAL_ATOMICS: u32 = 5;
+/// The lowest address of the running thread's stack. The host moves it with `$sp`.
+pub const GLOBAL_STACK_LIMIT: u32 = 6;
+/// The size to use for a stack when the host's limit is too large, as `--stack-size` says.
+pub const GLOBAL_STACK_SIZE: u32 = 7;
+/// What a call takes of the stack even with nothing in memory: natively, its frame record.
+pub const CALL_BYTES: u64 = 16;
 
 pub const DATA_BASE: u64 = 0x1000;
 pub const INITIAL_PAGES: u64 = 64; // 4 MiB
@@ -621,6 +627,7 @@ pub fn compile_program(
     main_crate: &str,
     limits: CompilationConfig,
     exports: &[&str],
+    stack_size: u64,
 ) -> Result<Vec<u8>, String> {
     let mut item_map = ItemMap::new(limits);
     let mut funcs: HashMap<u64, &PackedFunction> = HashMap::new();
@@ -984,7 +991,7 @@ pub fn compile_program(
 
     // Section 6: Global ($sp, $heap_top)
     sec.clear();
-    write_uleb(&mut sec, 6);
+    write_uleb(&mut sec, 8);
     sec.push(VAL_I64);
     sec.push(0x01);
     emit_i64_const(&mut sec, stack_top as i64);
@@ -1009,12 +1016,20 @@ pub fn compile_program(
     sec.push(0x01);
     emit_i64_const(&mut sec, 0);
     sec.push(OP_END);
+    sec.push(VAL_I64);
+    sec.push(0x01);
+    emit_i64_const(&mut sec, stack_base as i64);
+    sec.push(OP_END);
+    sec.push(VAL_I64);
+    sec.push(0x00);
+    emit_i64_const(&mut sec, stack_size as i64);
+    sec.push(OP_END);
     write_section(&mut out, SEC_GLOBAL, &sec);
 
     // Section 7: Export (_start, memory, plus optional web_* entry points)
     sec.clear();
-    let thread_exports: u64 = if thread_entry_idx.is_some() { 4 } else { 0 };
-    write_uleb(&mut sec, 3u64.wrapping_add(thread_exports).wrapping_add(web_exports.len() as u64));
+    let thread_exports: u64 = if thread_entry_idx.is_some() { 3 } else { 0 };
+    write_uleb(&mut sec, 6u64.wrapping_add(thread_exports).wrapping_add(web_exports.len() as u64));
     write_str(&mut sec, "__inputs");
     sec.push(KIND_GLOBAL);
     write_uleb(&mut sec, 4);
@@ -1022,9 +1037,6 @@ pub fn compile_program(
         write_str(&mut sec, "__thread_entry");
         sec.push(KIND_FUNC);
         write_uleb(&mut sec, entry_idx as u64);
-        write_str(&mut sec, "__sp");
-        sec.push(KIND_GLOBAL);
-        write_uleb(&mut sec, GLOBAL_SP as u64);
         write_str(&mut sec, "__tls");
         sec.push(KIND_GLOBAL);
         write_uleb(&mut sec, GLOBAL_TLS as u64);
@@ -1032,6 +1044,15 @@ pub fn compile_program(
         sec.push(KIND_GLOBAL);
         write_uleb(&mut sec, 3);
     }
+    write_str(&mut sec, "__sp");
+    sec.push(KIND_GLOBAL);
+    write_uleb(&mut sec, GLOBAL_SP as u64);
+    write_str(&mut sec, "__stack_limit");
+    sec.push(KIND_GLOBAL);
+    write_uleb(&mut sec, GLOBAL_STACK_LIMIT as u64);
+    write_str(&mut sec, "__stack_size");
+    sec.push(KIND_GLOBAL);
+    write_uleb(&mut sec, GLOBAL_STACK_SIZE as u64);
     write_str(&mut sec, "_start");
     sec.push(KIND_FUNC);
     write_uleb(&mut sec, start_func_idx as u64);

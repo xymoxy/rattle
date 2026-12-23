@@ -7,6 +7,7 @@
 
 import fs from "node:fs";
 import crypto from "node:crypto";
+import os from "node:os";
 import process from "node:process";
 import { createLinux } from "./linux.mjs";
 
@@ -69,7 +70,8 @@ function coalesceFreeList() {
 }
 
 // Sizes are unsigned: a program that asks for half the address space has to be refused.
-function allocPages(rawLen) {
+// `isZeroed` is false for a stack, which needs no particular contents.
+function allocPages(rawLen, isZeroed = true) {
   const asked = BigInt.asUintN(64, rawLen);
   if (asked >= 1n << 48n) {
     return 0n;
@@ -87,7 +89,9 @@ function allocPages(rawLen) {
         blk.len -= len;
       }
       // Zero freshly reallocated pages (mmap contract)
-      new Uint8Array(memory.buffer, Number(addr), Number(len)).fill(0);
+      if (isZeroed) {
+        new Uint8Array(memory.buffer, Number(addr), Number(len)).fill(0);
+      }
       return addr;
     }
   }
@@ -171,7 +175,6 @@ class ExitSignal {
 // All threads share one instance and run on one JS thread. A thread keeps running until it waits,
 // yields or sleeps; then JSPI suspends its wasm stack and another one is resumed. Each thread has its
 // own shadow stack ($sp) and block of thread-locals.
-const DEFAULT_THREAD_STACK = 2n * 1024n * 1024n;
 let instance = null;
 let nextThreadId = 1001;
 let current = { id: 1000, waitAddress: null };
@@ -181,7 +184,61 @@ const waiting = []; // threads parked on a futex word, in the order they arrived
 const sleepers = new Set(); // threads with a deadline
 let timer = null;
 
+// --- Stacks ---
+// A program ends as a stack overflow when a call would take `$sp` below `$stack_limit`. The limits
+// stand for `ulimit -s` and `ulimit -v`, in KiB, and are picked as a Linux program picks them.
+
+// The most that is set aside for one stack when no size is asked for, as linear memory has to be
+// grown by the whole of it. A larger limit gives this much.
+const MOST_STACK_BYTES = 256n * 1024n * 1024n;
+let threadStackBytes = 0n; // for a thread that names no size
+
+function hostLimit(option, otherwise) {
+  const limits = JSON.parse(process.env.RATTLE_ULIMITS ?? "[]");
+  const found = limits.map((limit) => limit.split(" ")).find(([name]) => name === option);
+  if (found === undefined) {
+    return otherwise;
+  }
+  return found[1] === "unlimited" ? 1n << 63n : BigInt(found[1]) * 1024n;
+}
+
+function smaller(a, b) {
+  return a < b ? a : b;
+}
+
+// Sets up the main thread's stack, which starts as the module's own.
+function claimMainStack() {
+  const linked = instance.exports.__stack_size.value;
+  const { __sp: sp, __stack_limit: limit } = instance.exports;
+  const own = sp.value - limit.value;
+  const memoryBytes = BigInt(os.totalmem());
+  const most = memoryBytes > linked ? memoryBytes : linked;
+  let main = hostLimit("-s", own);
+  let others = main;
+  if (main > most) {
+    main = most;
+    others = linked;
+  }
+  // A limit on virtual memory refuses a large stack, and then half the size is tried.
+  const virtual = hostLimit("-v", 1n << 63n);
+  while (main > virtual) {
+    main = smaller(main / 2n, linked);
+  }
+  threadStackBytes = smaller(smaller(others, main), MOST_STACK_BYTES);
+  if (main <= own) {
+    limit.value = sp.value - main;
+    return;
+  }
+  const length = alignUp(smaller(main, MOST_STACK_BYTES), PAGE_SIZE);
+  const base = allocPages(length, false);
+  if (base !== 0n) {
+    limit.value = base;
+    sp.value = base + length;
+  }
+}
+
 function saveContext(thread) {
+  thread.limit = instance.exports.__stack_limit.value;
   thread.sp = instance.exports.__sp.value;
   thread.tls = instance.exports.__tls.value;
 }
@@ -213,6 +270,7 @@ function schedule() {
   const thread = runnable.shift();
   if (thread !== undefined) {
     current = thread;
+    instance.exports.__stack_limit.value = thread.limit;
     instance.exports.__sp.value = thread.sp;
     instance.exports.__tls.value = thread.tls;
     thread.resume();
@@ -294,18 +352,22 @@ function spawnThread(entry, argument, rawStackSize) {
   if (size >= 1n << 48n) {
     return 0n;
   }
-  const stackLen = alignUp(size === 0n ? DEFAULT_THREAD_STACK : size, PAGE_SIZE);
+  const stackLen = alignUp(size === 0n ? threadStackBytes : size, PAGE_SIZE);
   const tlsLen = alignUp(instance.exports.__tls_size.value + 16n, PAGE_SIZE);
   let base;
   try {
-    base = allocPages(stackLen + tlsLen);
+    base = allocPages(stackLen + tlsLen, false);
+    if (base !== 0n) {
+      // The thread locals start as zeros.
+      new Uint8Array(memory.buffer, Number(base + stackLen), Number(tlsLen)).fill(0);
+    }
   } catch {
     return 0n;
   }
   if (base === 0n) {
     return 0n;
   }
-  const thread = { id: nextThreadId++, waitAddress: null, sp: base + stackLen, tls: base + stackLen };
+  const thread = { id: nextThreadId++, waitAddress: null, limit: base, sp: base + stackLen, tls: base + stackLen };
   const run = WebAssembly.promising(instance.exports.__thread_entry);
   thread.resume = () => {
     run(entry, argument).then(() => {
@@ -593,8 +655,10 @@ for (const argument of programArguments) {
   }
 }
 writeInputs([wasmPath, ...programArguments], variables);
+claimMainStack();
 
 if (threaded) {
+  current.limit = instance.exports.__stack_limit.value;
   current.sp = instance.exports.__sp.value;
   current.tls = instance.exports.__tls.value;
   // `_start` always ends in `exit`, which `fail` turns into this process's status.
