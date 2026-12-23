@@ -187,7 +187,7 @@ def host_command() -> list[str]:
 
 def run_wasm(wasm_path: pathlib.Path, args: list[str], stdin_data: bytes, env_vars: dict[str, str]) -> tuple[int, bytes, bytes]:
     env = os.environ.copy()
-    env.update(env_vars)
+    env["RATTLE_VARIABLES"] = json.dumps(env_vars)
     try:
         r = subprocess.run([*host_command(), str(RUN_WASM), str(wasm_path), *args], input=stdin_data, env=env, capture_output=True, timeout=10)
         return r.returncode, r.stdout, r.stderr

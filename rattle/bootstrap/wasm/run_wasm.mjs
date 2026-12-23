@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import crypto from "node:crypto";
 import process from "node:process";
+import { createLinux } from "./linux.mjs";
 
 const wasmPath = process.argv[2];
 if (!wasmPath) {
@@ -314,27 +315,81 @@ const hostModule = new WebAssembly.Module(bytes);
 const threaded = WebAssembly.Module.exports(hostModule).some((e) => e.name === "__thread_entry");
 const suspending = (f) => (threaded ? new WebAssembly.Suspending(f) : f);
 
+// A host file descriptor that would block or is closed is retried or dropped, as a pipe to a slow reader needs.
+function writeHost(fd, bytes) {
+  let done = 0;
+  while (done < bytes.length) {
+    try {
+      done += fs.writeSync(fd, bytes, done);
+    } catch (error) {
+      if (error.code !== "EAGAIN") {
+        throw error;
+      }
+      blockFor(1_000_000n);
+    }
+  }
+}
+
+const linux = createLinux({
+  memory: () => memory,
+  stdin: () => {
+    try {
+      return new Uint8Array(fs.readFileSync(0));
+    } catch {
+      return new Uint8Array(0);
+    }
+  },
+  writeOut: (bytes) => writeHost(1, bytes),
+  writeErr: (bytes) => writeHost(2, bytes),
+  yieldThread: () => (threaded ? yieldThread() : undefined),
+});
+
+// Puts the arguments and the environment in memory, and their bounds where the program reads them.
+function writeInputs(argumentList, variables) {
+  const bounds = instance.exports.__inputs.value;
+  if (bounds === 0n) {
+    return;
+  }
+  const encoder = new TextEncoder();
+  const strings = [...argumentList, ...variables].map((text) => encoder.encode(`${text}\0`));
+  const size = strings.reduce((sum, bytes) => sum + bytes.length, 0);
+  const pointersAt = Number(alignUp(BigInt(size), 8n));
+  const base = allocPages(BigInt(pointersAt + (strings.length + 2) * 8));
+  const bytes = new Uint8Array(memory.buffer);
+  const data = new DataView(memory.buffer);
+  const starts = [];
+  let at = Number(base);
+  for (const string of strings) {
+    starts.push(BigInt(at));
+    bytes.set(string, at);
+    at += string.length;
+  }
+  const argv = [...starts.slice(0, argumentList.length), 0n];
+  const envp = [...starts.slice(argumentList.length), 0n];
+  [...argv, ...envp].forEach((pointer, i) => data.setBigUint64(Number(base) + pointersAt + i * 8, pointer, true));
+  const pointers = base + BigInt(pointersAt);
+  const variablesAt = argumentList.length < strings.length ? starts[argumentList.length] : BigInt(at);
+  [base, variablesAt, BigInt(at), pointers, pointers + BigInt(argv.length * 8),
+    pointers + BigInt((argv.length + envp.length) * 8)]
+    .forEach((pointer, i) => data.setBigUint64(Number(bounds) + i * 8, pointer, true));
+}
+
 const imports = {
   env: {
     exit(code) {
       throw new ExitSignal(code | 0);
     },
-    write(fd, ptr, len) {
-      const start = Number(ptr);
-      const count = Number(len);
-      if (count <= 0) {
-        return 0n;
+    write: suspending((fd, ptr, len) => linux.call("write", [BigInt(fd), ptr, len])),
+    syscall: suspending((namePointer, nameLength, ...args) => {
+      const name = new TextDecoder().decode(
+        new Uint8Array(memory.buffer, Number(namePointer), Number(nameLength)).slice(),
+      );
+      const result = linux.call(name, args);
+      if (result === -38n && process.env.RATTLE_TRACE_SYSCALLS) {
+        console.error(`unsupported system call: ${name}`);
       }
-      const view = new Uint8Array(memory.buffer, start, count);
-      if (fd === 1) {
-        fs.writeSync(1, view);
-      } else if (fd === 2) {
-        fs.writeSync(2, view);
-      } else {
-        return -9n; // EBADF
-      }
-      return BigInt(count);
-    },
+      return result;
+    }),
     clock_gettime(clkId, tsPtr) {
       const dv = new DataView(memory.buffer, Number(tsPtr), 16);
       let ns;
@@ -418,6 +473,23 @@ const imports = {
 
 instance = await WebAssembly.instantiate(hostModule, imports);
 memory = instance.exports.memory;
+
+// The variables a test declares, or else the host's own.
+const declared = process.env.RATTLE_VARIABLES;
+const variables = Object.entries(declared === undefined ? process.env : JSON.parse(declared))
+  .map(([name, value]) => `${name}=${value}`);
+const programArguments = process.argv.slice(3);
+for (const argument of programArguments) {
+  try {
+    // A directory of the host that the program is given starts out empty in its own file system.
+    if (argument.startsWith("/") && fs.statSync(argument).isDirectory()) {
+      linux.makeDirectories(argument);
+    }
+  } catch {
+    // Not a path.
+  }
+}
+writeInputs([wasmPath, ...programArguments], variables);
 
 if (threaded) {
   current.sp = instance.exports.__sp.value;

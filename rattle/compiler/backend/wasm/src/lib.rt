@@ -38,7 +38,9 @@ pub const IMPORT_YIELD_FN: u32 = 12;
 pub const IMPORT_NANOSLEEP_FN: u32 = 13;
 pub const IMPORT_GETAFFINITY_FN: u32 = 14;
 pub const IMPORT_GETTID_FN: u32 = 15;
-pub const NUM_IMPORTS: u32 = 16;
+/// Every other system call, by name: (name, length, six arguments).
+pub const IMPORT_SYSCALL_FN: u32 = 16;
+pub const NUM_IMPORTS: u32 = 17;
 
 pub const GLOBAL_SP: u32 = 0;
 pub const GLOBAL_HEAP: u32 = 1;
@@ -99,6 +101,8 @@ pub struct ModuleState {
     pub tls_map: HashMap<u64, u64>,        // thread-local id bits -> offset in a thread's TLS block
     pub tls_size: u64,
     pub uses_spawn: bool,
+    pub syscall_names: HashMap<Vec<u8>, u64>, // name -> linear memory offset
+    pub inputs_address: u64,               // where the host puts the bounds of the arguments
     pub table_map: HashMap<Concrete, u64>, // table Concrete -> linear memory offset (base, before TABLE_HEAD)
     pub table_queue: Vec<Concrete>,
     pub witnesses_by_trait: HashMap<ItemId, Vec<Concrete>>,
@@ -124,6 +128,8 @@ impl ModuleState {
             tls_map: HashMap::new(),
             tls_size: 0,
             uses_spawn: false,
+            syscall_names: HashMap::new(),
+            inputs_address: 0,
             table_map: HashMap::new(),
             table_queue: Vec::new(),
             witnesses_by_trait: HashMap::new(),
@@ -462,6 +468,13 @@ pub fn materialize_static(
     let bits = id.to_bits();
     if let Some(&off) = state.statics_map.get(&bits) {
         return off;
+    }
+    // The arguments and the environment belong to no crate: six pointers that the host fills in.
+    if bits == ItemId::input_bounds().to_bits() {
+        let (address, _) = state.alloc_data(&[0u8; 48], 8);
+        state.statics_map.insert(bits, address);
+        state.inputs_address = address;
+        return address;
     }
     let Some(packed) = statics.get(&bits) else {
         return 0;
@@ -852,6 +865,7 @@ pub fn compile_program(
     let type_nanosleep = state.intern_type(&[VAL_I64, VAL_I64], &[VAL_I64]);
     let type_affinity = state.intern_type(&[VAL_I64, VAL_I64, VAL_I64], &[VAL_I64]);
     let type_gettid = state.intern_type(&[], &[VAL_I64]);
+    let type_syscall = state.intern_type(&[VAL_I64; 8], &[VAL_I64]);
 
     // Section 1: Type
     let mut sec = Vec::new();
@@ -868,7 +882,7 @@ pub fn compile_program(
     // Section 2: Import (env.exit, write, clock_gettime, getrandom, mmap, munmap, mremap)
     sec.clear();
     write_uleb(&mut sec, NUM_IMPORTS as u64);
-    let import_specs: [(&str, u64); 16] = [
+    let import_specs: [(&str, u64); 17] = [
         ("exit", 0),
         ("write", 1),
         ("clock_gettime", 2),
@@ -885,6 +899,7 @@ pub fn compile_program(
         ("nanosleep", type_nanosleep as u64),
         ("sched_getaffinity", type_affinity as u64),
         ("gettid", type_gettid as u64),
+        ("syscall", type_syscall as u64),
     ];
     i = 0;
     while i < import_specs.len() {
@@ -927,7 +942,7 @@ pub fn compile_program(
 
     // Section 6: Global ($sp, $heap_top)
     sec.clear();
-    write_uleb(&mut sec, 4);
+    write_uleb(&mut sec, 5);
     sec.push(VAL_I64);
     sec.push(0x01);
     emit_i64_const(&mut sec, stack_top as i64);
@@ -944,12 +959,19 @@ pub fn compile_program(
     sec.push(0x00); // immutable: size of a TLS block
     emit_i64_const(&mut sec, tls_size as i64);
     sec.push(OP_END);
+    sec.push(VAL_I64);
+    sec.push(0x00);
+    emit_i64_const(&mut sec, state.inputs_address as i64);
+    sec.push(OP_END);
     write_section(&mut out, SEC_GLOBAL, &sec);
 
     // Section 7: Export (_start, memory, plus optional web_* entry points)
     sec.clear();
     let thread_exports: u64 = if thread_entry_idx.is_some() { 4 } else { 0 };
-    write_uleb(&mut sec, 2u64.wrapping_add(thread_exports).wrapping_add(web_exports.len() as u64));
+    write_uleb(&mut sec, 3u64.wrapping_add(thread_exports).wrapping_add(web_exports.len() as u64));
+    write_str(&mut sec, "__inputs");
+    sec.push(KIND_GLOBAL);
+    write_uleb(&mut sec, 4);
     if let Some(entry_idx) = thread_entry_idx {
         write_str(&mut sec, "__thread_entry");
         sec.push(KIND_FUNC);

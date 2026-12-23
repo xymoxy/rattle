@@ -7,7 +7,7 @@ use crate::enc::*;
 use crate::{
     CalleeKey, GLOBAL_SP, IMPORT_CLOCK_GETTIME_FN, IMPORT_EXIT_FN, IMPORT_FMOD_FN, IMPORT_FMODF_FN,
     IMPORT_GETRANDOM_FN, IMPORT_GETAFFINITY_FN, IMPORT_GETTID_FN, IMPORT_NANOSLEEP_FN,
-    IMPORT_SPAWN_FN, IMPORT_WAIT_FN, IMPORT_WAKE_FN, IMPORT_YIELD_FN, GLOBAL_TLS, IMPORT_MMAP_FN, IMPORT_MREMAP_FN, IMPORT_MUNMAP_FN, IMPORT_WRITE_FN,
+    IMPORT_SPAWN_FN, IMPORT_SYSCALL_FN, IMPORT_WAIT_FN, IMPORT_WAKE_FN, IMPORT_YIELD_FN, GLOBAL_TLS, IMPORT_MMAP_FN, IMPORT_MREMAP_FN, IMPORT_MUNMAP_FN, IMPORT_WRITE_FN,
     ModuleState, TABLE_HEAD, align_up, is_word_type, materialize_static, materialize_tls,
     wasm_valtype,
 };
@@ -5933,9 +5933,32 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     }
                     Ok(())
                 } else {
-                    // Unsupported syscall in Stage 2: return -ENOSYS (-38)
-                    emit_i64_const(&mut self.code, -38);
-                    emit_local_set(&mut self.code, dst_info.wasm_idx);
+                    let name_address = match self.state.syscall_names.get(name) {
+                        Some(&address) => address,
+                        None => {
+                            let (address, _) = self.state.alloc_data(name, 1);
+                            self.state.syscall_names.insert(name.to_vec(), address);
+                            address
+                        }
+                    };
+                    emit_i64_const(&mut self.code, name_address as i64);
+                    emit_i64_const(&mut self.code, name.len() as i64);
+                    let mut argument_count: usize = 0;
+                    while argument_count < 6 {
+                        match it.next() {
+                            Some(argument) => {
+                                let _ = self.emit_operand_i64(argument)?;
+                            }
+                            None => emit_i64_const(&mut self.code, 0),
+                        }
+                        argument_count = argument_count.wrapping_add(1);
+                    }
+                    emit_call(&mut self.code, IMPORT_SYSCALL_FN);
+                    if dst_info.size > 0 && dst_info.is_word {
+                        emit_local_set(&mut self.code, dst_info.wasm_idx);
+                    } else {
+                        self.code.push(OP_DROP);
+                    }
                     Ok(())
                 }
             }
