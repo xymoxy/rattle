@@ -15,6 +15,16 @@ For all but the atomics, a theorem says that every run from the first word reach
 | Casts with a 128-bit integer on either side, but for those to floats | 116 |
 | Atomic loads, stores, swaps, exchanges and fetches, with and without LSE | 152 |
 
+## State of this branch
+
+Work in progress, paused on 2026-12-20 and shared as it is.
+
+- It isn't merged with `main`, which has changed since then, also in `ops.rt`.
+- **Don't build a compiler from it.** Here `min` and `max` on floats compare the operands first and test for a NaN after that. The words are right by themselves, as the theorems say, but `keep_doubles` then drops the moves that the second test needs. `main` has the other order (`25449b748`), and those theorems have to be proved again for it. This is also an example of what the proofs don't cover: they are about what the emitter gives, and an optimizer runs after it.
+- Most of it was written with LLMs. The checker accepts it, but nobody outside has reviewed yet whether the statements say what they should. That's where a reader can help most.
+
+`PROGRESS.md` has the details and what comes next.
+
 ## Atomics
 
 `Atomically` in `src/Atomic.antt` lets other threads change any memory between two instructions. It says that each instruction makes at most one atomic access, to the operation's own bytes, that the operation writes there at most once, and that the write is the right one for the number that the same step found there.

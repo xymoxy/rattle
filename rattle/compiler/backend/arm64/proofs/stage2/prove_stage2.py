@@ -849,7 +849,7 @@ def prove_crate(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Stage 2 ARM64 backend proof driver")
-    ap.add_argument("--rattle", type=Path, default=Path("/Users/xymoxy/.gemini/antigravity/scratch/rattle/build/rattle"))
+    ap.add_argument("--rattle", type=Path, default=RATTLE_DIR.parent / "build/rattle")
     ap.add_argument("--cache", type=Path, default=Path("/tmp/arm64-stage2-cache"))
     ap.add_argument("-j", "--threads", type=int, default=8)
     ap.add_argument("--only", default=None, help="Prove only functions with this prefix")
