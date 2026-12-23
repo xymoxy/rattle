@@ -6,7 +6,8 @@
 use crate::enc::*;
 use crate::{
     CalleeKey, GLOBAL_SP, IMPORT_CLOCK_GETTIME_FN, IMPORT_EXIT_FN, IMPORT_FMOD_FN, IMPORT_FMODF_FN,
-    IMPORT_GETRANDOM_FN, IMPORT_MMAP_FN, IMPORT_MREMAP_FN, IMPORT_MUNMAP_FN, IMPORT_WRITE_FN,
+    IMPORT_GETRANDOM_FN, IMPORT_GETAFFINITY_FN, IMPORT_GETTID_FN, IMPORT_NANOSLEEP_FN,
+    IMPORT_SPAWN_FN, IMPORT_WAIT_FN, IMPORT_WAKE_FN, IMPORT_YIELD_FN, GLOBAL_TLS, IMPORT_MMAP_FN, IMPORT_MREMAP_FN, IMPORT_MUNMAP_FN, IMPORT_WRITE_FN,
     ModuleState, TABLE_HEAD, align_up, is_word_type, materialize_static, materialize_tls,
     wasm_valtype,
 };
@@ -2331,9 +2332,11 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 Ok(())
             }
             Rvalue::ThreadLocalPointer(id) => {
-                // Single-threaded WASM: each thread-local is a fixed zero-initialized slot in linear memory.
+                // Each thread has a zero-initialized block of thread-locals; the host sets the global to it.
                 let off = materialize_tls(id, self.tls_locals, self.types, self.state);
+                emit_global_get(&mut self.code, GLOBAL_TLS);
                 emit_i64_const(&mut self.code, off as i64);
+                self.code.push(OP_I64_ADD);
                 emit_local_set(&mut self.code, dst_info.wasm_idx);
                 Ok(())
             }
@@ -5793,25 +5796,51 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 }
                 Ok(())
             }
-            Intrinsic::Fence | Intrinsic::SpinLoop | Intrinsic::Prefetch | Intrinsic::Wake => {
-                if dst_info.size > 0 && dst_info.is_word {
-                    emit_i64_const(&mut self.code, 0);
-                    emit_local_set(&mut self.code, dst_info.wasm_idx);
+            Intrinsic::Fence | Intrinsic::Prefetch => Ok(()),
+            // Threads only switch at calls into the host, so a spinning thread has to make one.
+            Intrinsic::SpinLoop => {
+                emit_call(&mut self.code, IMPORT_YIELD_FN);
+                Ok(())
+            }
+            Intrinsic::Wake => {
+                if let Some(word_op) = it.next() {
+                    let _ = self.emit_operand_i64(word_op)?;
+                    match it.next() {
+                        Some(count_op) => {
+                            let _ = self.emit_operand_i64(count_op)?;
+                        }
+                        None => emit_i64_const(&mut self.code, u32::MAX as i64),
+                    }
+                    emit_call(&mut self.code, IMPORT_WAKE_FN);
                 }
                 Ok(())
             }
             Intrinsic::Wait => {
-                // Single-threaded: return 0 (no waiter)
-                if dst_info.size > 0 && dst_info.is_word {
-                    emit_i64_const(&mut self.code, 0);
-                    emit_local_set(&mut self.code, dst_info.wasm_idx);
+                if let (Some(word_op), Some(expected_op)) = (it.next(), it.next()) {
+                    let _ = self.emit_operand_i64(word_op)?;
+                    let _ = self.emit_operand_i64(expected_op)?;
+                    match it.next() {
+                        Some(nanoseconds_op) => {
+                            emit_i64_const(&mut self.code, 1);
+                            let _ = self.emit_operand_i64(nanoseconds_op)?;
+                        }
+                        None => {
+                            emit_i64_const(&mut self.code, 0);
+                            emit_i64_const(&mut self.code, 0);
+                        }
+                    }
+                    emit_call(&mut self.code, IMPORT_WAIT_FN);
                 }
                 Ok(())
             }
             Intrinsic::Spawn => {
-                // Threads not supported in Stage 2: return -ENOSYS (-38)
-                if dst_info.size > 0 && dst_info.is_word {
-                    emit_i64_const(&mut self.code, -38);
+                if let (Some(entry_op), Some(argument_op), Some(stack_size_op)) = (it.next(), it.next(), it.next()) {
+                    self.state.uses_spawn = true;
+                    let _ = self.emit_operand_i64(entry_op)?;
+                    let _ = self.emit_operand_i64(argument_op)?;
+                    let _ = self.emit_operand_i64(stack_size_op)?;
+                    emit_call(&mut self.code, IMPORT_SPAWN_FN);
+                    self.coerce_valtype(VAL_I64, dst_info.valtype);
                     emit_local_set(&mut self.code, dst_info.wasm_idx);
                 }
                 Ok(())
@@ -5872,6 +5901,27 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         emit_call(&mut self.code, IMPORT_MUNMAP_FN);
                         emit_local_set(&mut self.code, dst_info.wasm_idx);
                     }
+                    Ok(())
+                } else if name == b"nanosleep" {
+                    if let (Some(asked), Some(left)) = (it.next(), it.next()) {
+                        let _ = self.emit_operand_i64(asked)?;
+                        let _ = self.emit_operand_i64(left)?;
+                        emit_call(&mut self.code, IMPORT_NANOSLEEP_FN);
+                        emit_local_set(&mut self.code, dst_info.wasm_idx);
+                    }
+                    Ok(())
+                } else if name == b"sched_getaffinity" {
+                    if let (Some(pid), Some(length), Some(mask)) = (it.next(), it.next(), it.next()) {
+                        let _ = self.emit_operand_i64(pid)?;
+                        let _ = self.emit_operand_i64(length)?;
+                        let _ = self.emit_operand_i64(mask)?;
+                        emit_call(&mut self.code, IMPORT_GETAFFINITY_FN);
+                        emit_local_set(&mut self.code, dst_info.wasm_idx);
+                    }
+                    Ok(())
+                } else if name == b"gettid" {
+                    emit_call(&mut self.code, IMPORT_GETTID_FN);
+                    emit_local_set(&mut self.code, dst_info.wasm_idx);
                     Ok(())
                 } else if name == b"mremap" {
                     if let (Some(old_ptr), Some(old_len), Some(new_len)) = (it.next(), it.next(), it.next()) {

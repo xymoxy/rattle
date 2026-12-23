@@ -12,6 +12,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 from collections import Counter
@@ -177,11 +178,18 @@ def compile_native(crate_name: str, root_rt: pathlib.Path, out_bin: pathlib.Path
     return True, ""
 
 
+def host_command() -> list[str]:
+    # Threads need JSPI, which Deno's V8 has and Node 22 doesn't. The large stack is for deep recursion.
+    if shutil.which("deno"):
+        return ["deno", "run", "-A", "--quiet", "--v8-flags=--stack-size=16000,--wasm-stack-switching-stack-size=8000"]
+    return ["node"]
+
+
 def run_wasm(wasm_path: pathlib.Path, args: list[str], stdin_data: bytes, env_vars: dict[str, str]) -> tuple[int, bytes, bytes]:
     env = os.environ.copy()
     env.update(env_vars)
     try:
-        r = subprocess.run(["node", str(RUN_WASM), str(wasm_path), *args], input=stdin_data, env=env, capture_output=True, timeout=10)
+        r = subprocess.run([*host_command(), str(RUN_WASM), str(wasm_path), *args], input=stdin_data, env=env, capture_output=True, timeout=10)
         return r.returncode, r.stdout, r.stderr
     except subprocess.TimeoutExpired:
         return -9, b"", b"runtime timeout"

@@ -2,9 +2,12 @@
 // memory64 WASM host runner for Rattle wasm64 backend.
 // Provides minimal env.* imports: exit, write, clock_gettime, getrandom, mmap, munmap, mremap.
 // Usage: node run_wasm.mjs <file.wasm>
+// A program that starts threads needs WebAssembly JSPI (Chrome 137+, Deno 2):
+//   deno run -A run_wasm.mjs <file.wasm>
 
 import fs from "node:fs";
 import crypto from "node:crypto";
+import process from "node:process";
 
 const wasmPath = process.argv[2];
 if (!wasmPath) {
@@ -21,11 +24,27 @@ if (!WebAssembly.validate(bytes)) {
 const PAGE_SIZE = 65536n;
 
 let memory = null;
-let exitCode = 0;
+
+function blockFor(nanoseconds) {
+  const cell = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(cell, 0, 0, Number(nanoseconds) / 1e6);
+}
 
 // Free-list page allocator for mmap/munmap/mremap backed by memory.grow.
 // Entries are sorted by `start` and coalesced on munmap.
 const freeList = [];
+
+// A memory64 `grow` takes a BigInt in current engines and took a Number in older ones (Node 22).
+function growMemory(pages) {
+  try {
+    return BigInt(memory.grow(pages));
+  } catch (error) {
+    if (error instanceof TypeError) {
+      return BigInt(memory.grow(Number(pages)));
+    }
+    return -1n;
+  }
+}
 
 function alignUp(n, align) {
   const rem = n % align;
@@ -63,7 +82,7 @@ function allocPages(rawLen) {
     }
   }
   const pages = len / PAGE_SIZE;
-  const oldPages = BigInt(memory.grow(Number(pages)));
+  const oldPages = growMemory(pages);
   if (oldPages < 0n) {
     return 0n;
   }
@@ -113,7 +132,7 @@ function remapPages(oldPtr, rawOldLen, rawNewLen) {
   const memEnd = BigInt(memory.buffer.byteLength);
   if (oldEnd === memEnd) {
     const addPages = growBy / PAGE_SIZE;
-    const prev = BigInt(memory.grow(Number(addPages)));
+    const prev = growMemory(addPages);
     if (prev >= 0n) {
       return oldPtr;
     }
@@ -134,6 +153,166 @@ class ExitSignal {
     this.code = code;
   }
 }
+
+// --- Cooperative threads ---
+// All threads share one instance and run on one JS thread. A thread keeps running until it waits,
+// yields or sleeps; then JSPI suspends its wasm stack and another one is resumed. Each thread has its
+// own shadow stack ($sp) and block of thread-locals.
+const DEFAULT_THREAD_STACK = 2n * 1024n * 1024n;
+let instance = null;
+let nextThreadId = 1001;
+let current = { id: 1000, waitAddress: null };
+let liveThreads = 1;
+const runnable = []; // threads that can be resumed, in FIFO order
+const waiting = []; // threads parked on a futex word, in the order they arrived
+const sleepers = new Set(); // threads with a deadline
+let timer = null;
+
+function saveContext(thread) {
+  thread.sp = instance.exports.__sp.value;
+  thread.tls = instance.exports.__tls.value;
+}
+
+function makeRunnable(thread) {
+  if (thread.deadline !== undefined) {
+    sleepers.delete(thread);
+    thread.deadline = undefined;
+  }
+  thread.waitAddress = null;
+  runnable.push(thread);
+}
+
+function expireSleepers() {
+  const now = performance.now();
+  for (const thread of [...sleepers]) {
+    if (thread.deadline <= now) {
+      const index = waiting.indexOf(thread);
+      if (index >= 0) {
+        waiting.splice(index, 1);
+      }
+      makeRunnable(thread);
+    }
+  }
+}
+
+function schedule() {
+  expireSleepers();
+  const thread = runnable.shift();
+  if (thread !== undefined) {
+    current = thread;
+    instance.exports.__sp.value = thread.sp;
+    instance.exports.__tls.value = thread.tls;
+    thread.resume();
+    return;
+  }
+  // Nothing can run: sleep until the first deadline. With none, it is a deadlock, which hangs as it
+  // would natively.
+  let first = Infinity;
+  for (const sleeper of sleepers) {
+    first = Math.min(first, sleeper.deadline);
+  }
+  if (timer !== null) {
+    clearTimeout(timer);
+  }
+  const delay = first === Infinity ? 1000 : Math.min(Math.max(first - performance.now(), 0), 1000);
+  timer = setTimeout(schedule, delay);
+}
+
+function suspendCurrent() {
+  const thread = current;
+  saveContext(thread);
+  return new Promise((resolve) => {
+    thread.resume = resolve;
+    queueMicrotask(schedule);
+  });
+}
+
+function yieldThread() {
+  expireSleepers();
+  if (runnable.length === 0) {
+    return undefined;
+  }
+  const promise = suspendCurrent();
+  runnable.push(current);
+  return promise;
+}
+
+function sleepFor(nanoseconds) {
+  const promise = suspendCurrent();
+  current.deadline = performance.now() + Number(nanoseconds) / 1e6;
+  sleepers.add(current);
+  return promise;
+}
+
+function waitOnWord(address, expected, timed, nanoseconds) {
+  const word = new DataView(memory.buffer).getUint32(Number(address), true);
+  if (word !== Number(BigInt.asUintN(32, expected))) {
+    return undefined;
+  }
+  if (timed !== 0n && nanoseconds === 0n) {
+    return yieldThread();
+  }
+  const promise = suspendCurrent();
+  current.waitAddress = address;
+  waiting.push(current);
+  if (timed !== 0n) {
+    current.deadline = performance.now() + Number(nanoseconds) / 1e6;
+    sleepers.add(current);
+  }
+  return promise;
+}
+
+function wakeWord(address, count) {
+  let left = count;
+  for (let i = 0; i < waiting.length && left > 0n; ) {
+    if (waiting[i].waitAddress === address) {
+      const [thread] = waiting.splice(i, 1);
+      makeRunnable(thread);
+      left--;
+    } else {
+      i++;
+    }
+  }
+}
+
+function spawnThread(entry, argument, rawStackSize) {
+  const stackLen = alignUp(rawStackSize === 0n ? DEFAULT_THREAD_STACK : rawStackSize, PAGE_SIZE);
+  const tlsLen = alignUp(instance.exports.__tls_size.value + 16n, PAGE_SIZE);
+  let base;
+  try {
+    base = allocPages(stackLen + tlsLen);
+  } catch {
+    return 0n;
+  }
+  if (base === 0n) {
+    return 0n;
+  }
+  const thread = { id: nextThreadId++, waitAddress: null, sp: base + stackLen, tls: base + stackLen };
+  const run = WebAssembly.promising(instance.exports.__thread_entry);
+  thread.resume = () => {
+    run(entry, argument).then(() => {
+      liveThreads--;
+      freePages(base, stackLen + tlsLen);
+      schedule();
+    }, fail);
+  };
+  liveThreads++;
+  runnable.push(thread);
+  return 1n;
+}
+
+function fail(error) {
+  if (error instanceof ExitSignal) {
+    process.exit(error.code);
+  }
+  console.error(error);
+  process.exit(4);
+}
+
+// Only a program that can start a thread exports `__thread_entry`, and only it needs JSPI.
+const hostModule = new WebAssembly.Module(bytes);
+const threaded = WebAssembly.Module.exports(hostModule).some((e) => e.name === "__thread_entry");
+const suspending = (f) => (threaded ? new WebAssembly.Suspending(f) : f);
 
 const imports = {
   env: {
@@ -190,6 +369,44 @@ const imports = {
     mremap(oldPtr, oldLen, newLen) {
       return remapPages(oldPtr, oldLen, newLen);
     },
+    spawn: spawnThread,
+    wait: suspending((address, expected, timed, nanoseconds) => {
+      if (!threaded) {
+        // With one thread nobody can wake it, so only a timeout ends the wait.
+        const word = new DataView(memory.buffer).getUint32(Number(address), true);
+        if (word === Number(BigInt.asUintN(32, expected))) {
+          blockFor(timed !== 0n ? nanoseconds : 3_600_000_000_000n);
+        }
+        return undefined;
+      }
+      return waitOnWord(address, expected, timed, nanoseconds);
+    }),
+    wake: wakeWord,
+    yield: suspending(() => (threaded ? yieldThread() : undefined)),
+    nanosleep: suspending((asked, _left) => {
+      const dv = new DataView(memory.buffer, Number(asked), 16);
+      const nanoseconds = dv.getBigInt64(0, true) * 1_000_000_000n + dv.getBigInt64(8, true);
+      if (dv.getBigInt64(8, true) < 0n || dv.getBigInt64(8, true) >= 1_000_000_000n || nanoseconds < 0n) {
+        return -22n; // EINVAL
+      }
+      if (!threaded) {
+        blockFor(nanoseconds);
+        return 0n;
+      }
+      return sleepFor(nanoseconds).then(() => 0n);
+    }),
+    sched_getaffinity(_pid, length, mask) {
+      const cpus = Math.min(navigator.hardwareConcurrency || 1, Number(length) * 8);
+      const view = new Uint8Array(memory.buffer, Number(mask), Number(length));
+      view.fill(0);
+      for (let i = 0; i < cpus; i++) {
+        view[i >> 3] |= 1 << (i & 7);
+      }
+      return length < 128n ? length : 128n;
+    },
+    gettid() {
+      return BigInt(current.id);
+    },
     fmod(a, b) {
       return a % b;
     },
@@ -199,18 +416,19 @@ const imports = {
   },
 };
 
-const { instance } = await WebAssembly.instantiate(bytes, imports);
+instance = await WebAssembly.instantiate(hostModule, imports);
 memory = instance.exports.memory;
 
-try {
-  instance.exports._start();
-} catch (err) {
-  if (err instanceof ExitSignal) {
-    exitCode = err.code;
-  } else {
-    console.error(err);
-    process.exit(4);
+if (threaded) {
+  current.sp = instance.exports.__sp.value;
+  current.tls = instance.exports.__tls.value;
+  // `_start` always ends in `exit`, which `fail` turns into this process's status.
+  WebAssembly.promising(instance.exports._start)().then(() => process.exit(0), fail);
+} else {
+  try {
+    instance.exports._start();
+  } catch (err) {
+    fail(err);
   }
+  process.exit(0);
 }
-
-process.exit(exitCode);
