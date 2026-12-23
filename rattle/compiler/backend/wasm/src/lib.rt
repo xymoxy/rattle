@@ -371,46 +371,85 @@ pub fn write_le_at(buf: &mut Vec<u8>, pos: usize, size: usize, value: u128) {
 /// Smaller runs of zeros stay in the data, where they cost less than another segment.
 const MIN_GAP_BYTES: usize = 4096;
 
+/// Where the last byte of a constant that isn't zero can end, from its parts and from one element
+/// of each repeat, so that the zeros of a static of a few GiB are never built here.
 #[partial]
-fn is_all_zero(bytes: &[u8]) -> bool {
-    // Not `==` on slices, which calls a function for each byte.
-    let mut i: usize = 0;
-    while i < bytes.len() {
-        if bytes[i] != 0 {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
-/// Whether a constant is only zeros, from one element of each repeat, so that a static of a few GiB
-/// of zeros is never built here.
-#[partial]
-fn is_zero_constant(
+fn constant_extent(
     types: &mut Types<'_>,
     env: &layout::Environment,
     ty: Concrete,
     constant: &Constant<'_>,
-    state: &mut ModuleState,
-) -> bool {
-    if let Constant::Repeat(_, count, elem) = constant {
-        let elem_ty = match types.view(ty) {
-            View::Array(e, _) | View::Simd(e, _) => e,
-            _ => return false,
-        };
-        return *count == 0 || is_zero_constant(types, env, elem_ty, &elem.get(), state);
+) -> usize {
+    let size = types.layout(ty).map(|l| l.size() as usize).unwrap_or(8);
+    match constant {
+        Constant::Scalar(_, bits) => {
+            if *bits == 0 {
+                0
+            } else {
+                size
+            }
+        }
+        Constant::Static(..) | Constant::Function(..) | Constant::Table(..) => size,
+        Constant::Repeat(_, count, elem) => {
+            let elem_ty = match types.view(ty) {
+                View::Array(e, _) | View::Simd(e, _) => e,
+                _ => return size,
+            };
+            if *count == 0 {
+                return 0;
+            }
+            let last = constant_extent(types, env, elem_ty, &elem.get());
+            if last == 0 {
+                return 0;
+            }
+            let step = types.layout(elem_ty).map(|l| l.size() as usize).unwrap_or(0);
+            (*count as usize - 1).wrapping_mul(step).wrapping_add(last)
+        }
+        Constant::Aggregate(_, variant, fields) => {
+            if let Some(raw_bytes) = fields.as_bytes() {
+                if !raw_bytes.is_empty() && matches!(types.view(ty), View::Array(_, _)) {
+                    return raw_bytes.len();
+                }
+            }
+            if let View::MaybeUninit(inner) = types.view(ty) {
+                for field_const in fields.clone() {
+                    return constant_extent(types, env, inner, &field_const);
+                }
+                return 0;
+            }
+            let (mut end, specs): (usize, Vec<(u64, Concrete)>) = {
+                let Some(shape) = types.try_shape(ty) else {
+                    return 0;
+                };
+                let tag = shape.tag();
+                let tag_end: usize = match shape.tag_of_variant(*variant) {
+                    Some(0) | None => 0,
+                    Some(_) => tag.offset().wrapping_add(tag.size()) as usize,
+                };
+                let count = shape.field_count(*variant).unwrap_or(0);
+                let mut specs = Vec::with_capacity(count as usize);
+                let mut fi: u64 = 0;
+                while fi < count {
+                    if let Some(pair) = shape.field(*variant, fi) {
+                        specs.push(pair);
+                    }
+                    fi = fi.wrapping_add(1);
+                }
+                (tag_end, specs)
+            };
+            let mut fi: usize = 0;
+            for field_const in fields.clone() {
+                if let Some(&(offset, field_ty)) = specs.get(fi) {
+                    let within = constant_extent(types, env, field_ty, &field_const);
+                    if within > 0 {
+                        end = end.max((offset as usize).wrapping_add(within));
+                    }
+                }
+                fi = fi.wrapping_add(1);
+            }
+            end
+        }
     }
-    let size = types.layout(ty).map(|l| l.size() as usize).unwrap_or(MIN_GAP_BYTES);
-    if size >= MIN_GAP_BYTES {
-        return false;
-    }
-    let mut bytes = vec![0u8; size];
-    let reloc_start = state.relocs.len();
-    encode_constant_at(types, env, ty, constant, &mut bytes, 0, state);
-    let points = state.relocs.len() != reloc_start;
-    state.relocs.truncate(reloc_start);
-    !points && is_all_zero(&bytes)
 }
 
 #[partial]
@@ -460,7 +499,7 @@ fn encode_constant_at(
                 encode_constant_at(types, env, elem_ty, &elem_c, buf, base, state);
                 if state.relocs.len() == reloc_before {
                     // The buffer starts as zeros, so copies of a zero element are already there.
-                    let zero = buf.get(base..base.wrapping_add(step)).is_some_and(is_all_zero);
+                    let zero = constant_extent(types, env, elem_ty, &elem_c) == 0;
                     let mut idx: u64 = if zero { *count } else { 1 };
                     while idx < *count {
                         let dst = base.wrapping_add((idx as usize).wrapping_mul(step));
@@ -592,20 +631,17 @@ pub fn materialize_static(
         Ok(l) => (l.size() as usize, l.align().max(8)),
         Err(_) => (8, 8),
     };
-    if sz >= MIN_GAP_BYTES && is_zero_constant(types, &env, ty, &st.initial, state) {
-        let address = state.alloc_zeros(sz as u64, align);
-        state.statics_map.insert(bits, address);
-        return address;
-    }
-    let mut bytes = vec![0u8; sz];
+    // The zeros that a static ends with, all of it or what follows a small variant of a large enum,
+    // take addresses only.
+    let extent = constant_extent(types, &env, ty, &st.initial);
+    let kept = if sz.saturating_sub(extent) >= MIN_GAP_BYTES { extent } else { sz };
+    let mut bytes = vec![0u8; kept];
     let reloc_start = state.relocs.len();
     encode_constant_at(types, &env, ty, &st.initial, &mut bytes, 0, state);
-    if state.relocs.len() == reloc_start && bytes.len() >= MIN_GAP_BYTES && is_all_zero(&bytes) {
-        let address = state.alloc_zeros(bytes.len() as u64, align);
-        state.statics_map.insert(bits, address);
-        return address;
-    }
     let (addr, buf_off) = state.alloc_data(&bytes, align);
+    if kept < sz {
+        state.alloc_zeros((sz - kept) as u64, 1);
+    }
     state.statics_map.insert(bits, addr);
     let mut ri = reloc_start;
     while ri < state.relocs.len() {
