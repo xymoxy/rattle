@@ -711,9 +711,9 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, sl
       return transferVectors(file, pointer, count, offsetOf(file, offset), true);
     },
     // An offset of -1 means the file's own, and RWF_APPEND writes at the end.
-    preadv2: (fd, pointer, count, offset, flags) =>
+    preadv2: (fd, pointer, count, offset, _high, flags) =>
       signed(offset) === -1n ? calls.readv(fd, pointer, count) : calls.preadv(fd, pointer, count, offset),
-    pwritev2: (fd, pointer, count, offset, rawFlags) => {
+    pwritev2: (fd, pointer, count, offset, _high, rawFlags) => {
       const file = writable(fd);
       const flags = uint(rawFlags);
       if ((flags & ~0x1f) !== 0) {
