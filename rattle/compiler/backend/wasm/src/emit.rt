@@ -5509,6 +5509,55 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                                 self.code.push(OP_I64_SUB);
                                 emit_local_set(&mut self.code, hi);
                             }
+                            // Support optional 3rd (`carry`) and 4th (`term`) args from `carrying_mul_add(a, b, carry, term)`.
+                            // Computes (lo, hi) = a * b + carry + term with exact 2-word carry propagation.
+                            let add_extra = |code: &mut Vec<u8>, extra_loc: u32, lo_l: u32, hi_l: u32| {
+                                emit_local_get(code, lo_l);
+                                emit_local_get(code, extra_loc);
+                                code.push(OP_I64_ADD);
+                                emit_local_tee(code, lo_l);
+                                emit_local_get(code, extra_loc);
+                                code.push(OP_I64_LT_U);
+                                code.push(OP_I64_EXTEND_I32_U);
+                                emit_local_get(code, hi_l);
+                                code.push(OP_I64_ADD);
+                                // A negative signed addend extends into the high word.
+                                if signed {
+                                    emit_local_get(code, extra_loc);
+                                    emit_i64_const(code, 63);
+                                    code.push(OP_I64_SHR_S);
+                                    code.push(OP_I64_ADD);
+                                }
+                                emit_local_set(code, hi_l);
+                            };
+                            if let Some(carry_op) = it.next() {
+                                let c_loc = self.alloc_extra_local(VAL_I64);
+                                let _ = self.emit_operand_i64(carry_op)?;
+                                if width < 64 {
+                                    emit_mask_i64(&mut self.code, width, signed);
+                                }
+                                emit_local_set(&mut self.code, c_loc);
+                                add_extra(&mut self.code, c_loc, lo, hi);
+                            }
+                            if let Some(term_op) = it.next() {
+                                let t_loc = self.alloc_extra_local(VAL_I64);
+                                let _ = self.emit_operand_i64(term_op)?;
+                                if width < 64 {
+                                    emit_mask_i64(&mut self.code, width, signed);
+                                }
+                                emit_local_set(&mut self.code, t_loc);
+                                add_extra(&mut self.code, t_loc, lo, hi);
+                            }
+                            if width < 64 {
+                                // Shift upper bits beyond `width` from lo into hi.
+                                emit_local_get(&mut self.code, lo);
+                                emit_i64_const(&mut self.code, width as i64);
+                                self.code.push(if signed { OP_I64_SHR_S } else { OP_I64_SHR_U });
+                                emit_local_set(&mut self.code, hi);
+                                emit_local_get(&mut self.code, lo);
+                                emit_mask_i64(&mut self.code, width, signed);
+                                emit_local_set(&mut self.code, lo);
+                            }
                         }
                         WideOp::OverflowingMul => {
                             self.emit_mul_u64_wide(a, b, lo, hi);
