@@ -869,7 +869,8 @@ pub fn compile_program(
 
     // Memory layout
     let data_end = DATA_BASE.wrapping_add(state.data_buf.len() as u64);
-    let tls_base = align_up(data_end, 16);
+    // A thread-local can ask for up to a page. Other threads' blocks are pages of their own.
+    let tls_base = align_up(data_end, 4096);
     let tls_size = align_up(state.tls_size, 16);
     let mut ti: usize = 0;
     while ti < tls_relocs.len() {
