@@ -125,6 +125,9 @@ pub struct ModuleState {
     pub table_queue: Vec<Concrete>,
     pub witnesses_by_trait: HashMap<ItemId, Vec<Concrete>>,
     pub data_buf: Vec<u8>,
+    /// Large runs of zeros that are in the memory and not in `data_buf`: where in `data_buf` each
+    /// one is, and how many bytes the runs up to it have.
+    pub data_gaps: Vec<(usize, u64)>,
     pub relocs: Vec<(usize, StaticReloc)>, // (byte offset in data_buf, reloc)
     pub compiled: Vec<CompiledFunc>,
     pub trap_func_idx: u32,
@@ -153,6 +156,7 @@ impl ModuleState {
             table_queue: Vec::new(),
             witnesses_by_trait: HashMap::new(),
             data_buf: Vec::new(),
+            data_gaps: Vec::new(),
             relocs: Vec::new(),
             compiled: Vec::new(),
             trap_func_idx: 0,
@@ -277,10 +281,33 @@ impl ModuleState {
         0
     }
 
+    /// How many bytes of the memory the runs of zeros have so far.
+    pub fn gap_bytes(&self) -> u64 {
+        match self.data_gaps.get(self.data_gaps.len().wrapping_sub(1)) {
+            Some(&(_, total)) => total,
+            None => 0,
+        }
+    }
+
+    /// Where the data ends in linear memory.
+    pub fn data_end(&self) -> u64 {
+        DATA_BASE.wrapping_add(self.data_buf.len() as u64).wrapping_add(self.gap_bytes())
+    }
+
+    /// Room for `size` zeros. The memory of a module starts as zeros, so no byte of the module has
+    /// to say so, and a module can't hold a few GiB of them.
+    #[partial]
+    pub fn alloc_zeros(&mut self, size: u64, align: u64) -> u64 {
+        let (address, at) = self.alloc_data(&[], align);
+        let total = self.gap_bytes().wrapping_add(size);
+        self.data_gaps.push((at, total));
+        address
+    }
+
     #[partial]
     pub fn alloc_data(&mut self, bytes: &[u8], align: u64) -> (u64, usize) {
         let a = align.max(1);
-        let cur = DATA_BASE.wrapping_add(self.data_buf.len() as u64);
+        let cur = self.data_end();
         let aligned = align_up(cur, a);
         let pad = aligned.wrapping_sub(cur) as usize;
         let mut p: usize = 0;
@@ -341,6 +368,23 @@ pub fn write_le_at(buf: &mut Vec<u8>, pos: usize, size: usize, value: u128) {
     }
 }
 
+/// Smaller runs of zeros stay in the data, where they cost less than another segment.
+const MIN_GAP_BYTES: usize = 4096;
+
+#[partial]
+fn is_all_zero(bytes: &[u8]) -> bool {
+    let zeros = [0u8; 4096];
+    let mut start: usize = 0;
+    while start < bytes.len() {
+        let length = (bytes.len() - start).min(zeros.len());
+        if bytes[start..start + length] != zeros[..length] {
+            return false;
+        }
+        start += length;
+    }
+    true
+}
+
 #[partial]
 fn encode_constant_at(
     types: &mut Types<'_>,
@@ -387,7 +431,9 @@ fn encode_constant_at(
             if *count > 0 {
                 encode_constant_at(types, env, elem_ty, &elem_c, buf, base, state);
                 if state.relocs.len() == reloc_before {
-                    let mut idx: u64 = 1;
+                    // The buffer starts as zeros, so copies of a zero element are already there.
+                    let zero = buf.get(base..base.wrapping_add(step)).is_some_and(is_all_zero);
+                    let mut idx: u64 = if zero { *count } else { 1 };
                     while idx < *count {
                         let dst = base.wrapping_add((idx as usize).wrapping_mul(step));
                         let mut b: usize = 0;
@@ -521,6 +567,11 @@ pub fn materialize_static(
     let mut bytes = vec![0u8; sz];
     let reloc_start = state.relocs.len();
     encode_constant_at(types, &env, ty, &st.initial, &mut bytes, 0, state);
+    if state.relocs.len() == reloc_start && bytes.len() >= MIN_GAP_BYTES && is_all_zero(&bytes) {
+        let address = state.alloc_zeros(bytes.len() as u64, align);
+        state.statics_map.insert(bits, address);
+        return address;
+    }
     let (addr, buf_off) = state.alloc_data(&bytes, align);
     state.statics_map.insert(bits, addr);
     let mut ri = reloc_start;
@@ -915,7 +966,7 @@ pub fn compile_program(
     // (if materialize_static during patching added new entries, loop isn't needed for spike unless nested).
 
     // Memory layout
-    let data_end = DATA_BASE.wrapping_add(state.data_buf.len() as u64);
+    let data_end = state.data_end();
     // A thread-local can ask for up to a page. Other threads' blocks are pages of their own.
     let tls_base = align_up(data_end, 4096);
     let tls_size = align_up(state.tls_size, 16);
@@ -1157,14 +1208,26 @@ pub fn compile_program(
     }
     write_section(&mut out, SEC_CODE, &sec);
 
-    // Section 11: Data
+    // Section 11: Data, a segment before, between and after the runs of zeros.
     if !state.data_buf.is_empty() {
         sec.clear();
-        write_uleb(&mut sec, 1);
-        sec.push(0x00); // active, memory 0
-        emit_i64_const(&mut sec, DATA_BASE as i64);
-        sec.push(OP_END);
-        write_bytes(&mut sec, &state.data_buf);
+        write_uleb(&mut sec, state.data_gaps.len().wrapping_add(1) as u64);
+        let mut start: usize = 0;
+        let mut skipped: u64 = 0;
+        let mut gap: usize = 0;
+        while gap <= state.data_gaps.len() {
+            let (end, total) = match state.data_gaps.get(gap) {
+                Some(&run) => run,
+                None => (state.data_buf.len(), skipped),
+            };
+            sec.push(0x00); // active, memory 0
+            emit_i64_const(&mut sec, DATA_BASE.wrapping_add(start as u64).wrapping_add(skipped) as i64);
+            sec.push(OP_END);
+            write_bytes(&mut sec, &state.data_buf[start..end]);
+            start = end;
+            skipped = total;
+            gap = gap.wrapping_add(1);
+        }
         write_section(&mut out, SEC_DATA, &sec);
     }
 
