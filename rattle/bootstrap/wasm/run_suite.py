@@ -130,6 +130,8 @@ def build_command(target: str, crate_name: str, root_rt: pathlib.Path, output: p
     named = [d.partition(":")[2] or d.rsplit("/", 1)[-1] for d in (t.get("deps") or [])]
     needed = dict.fromkeys(["core", "os", "access", "std", *named])
     command.append(f"{crate_name}={root_rt},{','.join(needed)}")
+    if t.get("stack_size"):
+        command += ["--stack-size", str(t["stack_size"])]
     return command + crate_flags(crate_name, t)
 
 
@@ -212,10 +214,11 @@ def host_command() -> list[str]:
     return ["node"]
 
 
-def run_wasm(wasm_path: pathlib.Path, args: list[str], stdin_data: bytes, env_vars: dict[str, str]) -> tuple[int, bytes, bytes]:
+def run_wasm(wasm_path: pathlib.Path, args: list[str], stdin_data: bytes, env_vars: dict[str, str], ulimits: list[str]) -> tuple[int, bytes, bytes]:
     env = os.environ.copy()
     env["RATTLE_VARIABLES"] = json.dumps(env_vars)
     env["RATTLE_STDOUT_FILE"] = "1"  # upstream's `> output`
+    env["RATTLE_ULIMITS"] = json.dumps(ulimits)  # the host stands for the shell's `ulimit`
     try:
         r = subprocess.run([*host_command(), str(RUN_WASM), str(wasm_path), *args], input=stdin_data, env=env, capture_output=True, timeout=10)
         return r.returncode, r.stdout, r.stderr
@@ -283,7 +286,8 @@ def main():
         prog_args = [str(a) for a in raw_args] if isinstance(raw_args, list) and len(raw_args) > 0 else [str(scratch_dir)]
         raw_vars = t.get("variables")
         env_vars = {str(k): str(v) for k, v in raw_vars.items()} if isinstance(raw_vars, dict) else {}
-        rc, stdout, stderr = run_wasm(out_wasm, prog_args, stdin_data, env_vars)
+        ulimits = t.get("ulimits", ["-s 8192"])  # upstream's `program_test` default
+        rc, stdout, stderr = run_wasm(out_wasm, prog_args, stdin_data, env_vars, ulimits)
         # Strict upstream defs.bzl contract: exact exit status AND exact stdout byte equality.
         status_ok = (rc == exp_status)
         out_ok = (stdout == exp_out)
