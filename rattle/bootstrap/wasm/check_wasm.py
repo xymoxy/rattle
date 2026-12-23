@@ -14,6 +14,8 @@ import subprocess as sp
 import tempfile
 import sys
 
+from run_suite import host_command
+
 HERE = Path(__file__).resolve().parent
 TESTS = HERE / "tests"
 STD_TESTS = TESTS / "std"
@@ -66,7 +68,7 @@ def run_spike_case(compiler: Path, tmp: Path, name: str, expected: int, flags: l
     if res.returncode != 0:
         print(f"[FAIL BUILD] {name} ({' '.join(flags)}):\n{res.stderr.strip()}")
         return False
-    run = sp.run(["node", str(RUNNER), str(out)], capture_output=True, text=True)
+    run = sp.run([*host_command(), str(RUNNER), str(out)], capture_output=True, text=True)
     if run.returncode != expected:
         print(f"[FAIL RUN]   {name} ({' '.join(flags)}): got rc={run.returncode}, expected={expected}")
         return False
@@ -97,7 +99,7 @@ def run_pair(
         err = rw.stderr.strip().splitlines()[-1][:140] if rw.stderr.strip() else ""
         print(f"[WASM BUILD] {name:14s} ({' '.join(flags)}): {err}")
         return False
-    run_w = sp.run(["node", str(RUNNER), str(wasm_out)], cwd=folder, capture_output=True, timeout=20)
+    run_w = sp.run([*host_command(), str(RUNNER), str(wasm_out)], cwd=folder, capture_output=True, timeout=20)
     ok = (run_a.returncode == run_w.returncode) and (run_a.stdout == run_w.stdout)
     tag = "PASS" if ok else "DIFF"
     print(
