@@ -5552,9 +5552,42 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             Intrinsic::Repeat(_) => {
                 if let Some(a) = it.next() {
                     if dst_info.is_word {
-                        let (src_vt, _) = self.emit_operand(a)?;
-                        self.coerce_valtype(src_vt, dst_info.valtype);
-                        emit_local_set(&mut self.code, dst_info.wasm_idx);
+                        if let View::Array(elem_ty, count) = self.types.view(dst_info.ty) {
+                            let esz = self.ty_size(elem_ty);
+                            if count > 1 && esz > 0 && esz < 8 {
+                                let val_loc = self.alloc_extra_local(VAL_I64);
+                                let acc_loc = self.alloc_extra_local(VAL_I64);
+                                let _ = self.emit_operand_i64(a)?;
+                                emit_mask_i64(&mut self.code, (esz.wrapping_mul(8)) as u32, false);
+                                emit_local_set(&mut self.code, val_loc);
+                                emit_i64_const(&mut self.code, 0);
+                                emit_local_set(&mut self.code, acc_loc);
+                                let mut idx: u64 = 0;
+                                while idx < count {
+                                    let sh = idx.wrapping_mul(esz).wrapping_mul(8) as i64;
+                                    emit_local_get(&mut self.code, acc_loc);
+                                    emit_local_get(&mut self.code, val_loc);
+                                    if sh > 0 {
+                                        emit_i64_const(&mut self.code, sh);
+                                        self.code.push(OP_I64_SHL);
+                                    }
+                                    self.code.push(OP_I64_OR);
+                                    emit_local_set(&mut self.code, acc_loc);
+                                    idx = idx.wrapping_add(1);
+                                }
+                                emit_local_get(&mut self.code, acc_loc);
+                                self.coerce_valtype(VAL_I64, dst_info.valtype);
+                                emit_local_set(&mut self.code, dst_info.wasm_idx);
+                            } else {
+                                let (src_vt, _) = self.emit_operand(a)?;
+                                self.coerce_valtype(src_vt, dst_info.valtype);
+                                emit_local_set(&mut self.code, dst_info.wasm_idx);
+                            }
+                        } else {
+                            let (src_vt, _) = self.emit_operand(a)?;
+                            self.coerce_valtype(src_vt, dst_info.valtype);
+                            emit_local_set(&mut self.code, dst_info.wasm_idx);
+                        }
                     } else if let View::Array(elem_ty, count) = self.types.view(dst_info.ty) {
                         let esz = self.ty_size(elem_ty);
                         if esz > 0 && count > 0 {
