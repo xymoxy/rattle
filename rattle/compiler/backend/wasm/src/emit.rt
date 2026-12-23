@@ -8,7 +8,7 @@ use crate::{
     CalleeKey, GLOBAL_SP, IMPORT_CLOCK_GETTIME_FN, IMPORT_EXIT_FN, IMPORT_FMOD_FN, IMPORT_FMA_FN, IMPORT_FMAF_FN, IMPORT_FMODF_FN,
     IMPORT_GETRANDOM_FN, IMPORT_GETAFFINITY_FN, IMPORT_GETTID_FN, IMPORT_NANOSLEEP_FN,
     IMPORT_SPAWN_FN, IMPORT_SYSCALL_FN, IMPORT_WAIT_FN, IMPORT_WAKE_FN, IMPORT_YIELD_FN, GLOBAL_TLS, IMPORT_MMAP_FN, IMPORT_MREMAP_FN, IMPORT_MUNMAP_FN, IMPORT_WRITE_FN,
-    ModuleState, TABLE_HEAD, align_up, is_word_type, materialize_static, materialize_tls,
+    ModuleState, TABLE_HEAD, align_up, is_word_type, materialize_static, materialize_table, materialize_tls,
     wasm_valtype,
 };
 use base::ItemId;
@@ -1196,17 +1196,9 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     .lookup(idx)
                     .map_err(|_| String::from("wasm64: generic table lookup failed"))?;
                 let _ = self.state.intern_table(self.types, c);
+                materialize_table(c, self.types, self.state);
                 let addr = self.state.table_map.get(&c).copied().unwrap_or(0);
-                // If table not yet materialized, emit a placeholder? Actually ensure materialized now:
-                let final_addr = if addr == 0 {
-                    // Use sentinel; materialize via data_buf in lib.rt? Better: call helper directly.
-                    emit_i64_const(&mut self.code, 0);
-                    emit_local_set(&mut self.code, dst_local);
-                    return Ok(());
-                } else {
-                    addr.wrapping_add(TABLE_HEAD)
-                };
-                emit_i64_const(&mut self.code, final_addr as i64);
+                emit_i64_const(&mut self.code, addr.wrapping_add(TABLE_HEAD) as i64);
                 emit_local_set(&mut self.code, dst_local);
                 Ok(())
             }
@@ -2130,12 +2122,13 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                             return Ok(());
                         }
                     }
-                    let mut bytes = vec![0u8; 16];
-                    crate::write_le_at(&mut bytes, 0, 8, sz as u128);
-                    crate::write_le_at(&mut bytes, 8, 8, al as u128);
+                    let head = TABLE_HEAD as usize;
+                    let mut bytes = vec![0u8; head.wrapping_add(16)];
+                    crate::write_le_at(&mut bytes, head, 8, sz as u128);
+                    crate::write_le_at(&mut bytes, head.wrapping_add(8), 8, al as u128);
                     let (taddr, _) = self.state.alloc_data(&bytes, 8);
                     self.state.table_map.insert(c, taddr);
-                    emit_i64_const(&mut self.code, taddr as i64);
+                    emit_i64_const(&mut self.code, taddr.wrapping_add(TABLE_HEAD) as i64);
                 }
                 emit_local_set(&mut self.code, dst_info.wasm_idx);
                 Ok(())

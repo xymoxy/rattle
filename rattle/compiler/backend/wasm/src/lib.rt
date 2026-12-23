@@ -556,7 +556,7 @@ pub fn materialize_tls(
 }
 
 #[partial]
-fn materialize_table(
+pub fn materialize_table(
     target: Concrete,
     types: &mut Types<'_>,
     state: &mut ModuleState,
@@ -599,14 +599,16 @@ fn materialize_table(
             return;
         }
     }
-    // Type table: [size, align]
+    // Type table: [size, align], after a head as every table has, so that a pointer to any table
+    // is its address plus `TABLE_HEAD`.
     let (sz, al) = match types.layout(target) {
         Ok(l) => (l.size(), l.align().max(1)),
         Err(_) => (0, 1),
     };
-    let mut bytes = vec![0u8; 16];
-    write_le_at(&mut bytes, 0, 8, sz as u128);
-    write_le_at(&mut bytes, 8, 8, al as u128);
+    let head = TABLE_HEAD as usize;
+    let mut bytes = vec![0u8; head.wrapping_add(16)];
+    write_le_at(&mut bytes, head, 8, sz as u128);
+    write_le_at(&mut bytes, head.wrapping_add(8), 8, al as u128);
     let (addr, _) = state.alloc_data(&bytes, 8);
     state.table_map.insert(target, addr);
 }
