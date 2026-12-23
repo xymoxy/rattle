@@ -94,6 +94,8 @@ def parse_program_tests(build_file: pathlib.Path) -> list[dict]:
 def classify_skip(t: dict) -> str | None:
     if t.get("skip_reason"):
         return t["skip_reason"]
+    if isinstance(t.get("name"), str) and t["name"].startswith("<expr:"):
+        return "N/A: Bazel comprehension"
     if t.get("signal"):
         return "N/A: POSIX signal delivery"
     if t.get("loopback"):

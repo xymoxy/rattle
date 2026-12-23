@@ -5123,8 +5123,14 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     let lo = self.alloc_extra_local(VAL_I64);
                     let hi = self.alloc_extra_local(VAL_I64);
                     let _ = self.emit_operand_i64(lhs)?;
+                    if width < 64 {
+                        emit_mask_i64(&mut self.code, width, signed);
+                    }
                     emit_local_set(&mut self.code, a);
                     let _ = self.emit_operand_i64(rhs)?;
+                    if width < 64 {
+                        emit_mask_i64(&mut self.code, width, signed);
+                    }
                     emit_local_set(&mut self.code, b);
                     match wop {
                         WideOp::OverflowingAdd => {
@@ -5194,10 +5200,61 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         }
                         WideOp::WideningMul => {
                             self.emit_mul_u64_wide(a, b, lo, hi);
+                            if signed {
+                                emit_local_get(&mut self.code, hi);
+                                emit_local_get(&mut self.code, b);
+                                emit_i64_const(&mut self.code, 0);
+                                emit_local_get(&mut self.code, a);
+                                emit_i64_const(&mut self.code, 0);
+                                self.code.push(OP_I64_LT_S);
+                                self.code.push(OP_SELECT);
+                                self.code.push(OP_I64_SUB);
+                                emit_local_get(&mut self.code, a);
+                                emit_i64_const(&mut self.code, 0);
+                                emit_local_get(&mut self.code, b);
+                                emit_i64_const(&mut self.code, 0);
+                                self.code.push(OP_I64_LT_S);
+                                self.code.push(OP_SELECT);
+                                self.code.push(OP_I64_SUB);
+                                emit_local_set(&mut self.code, hi);
+                            }
                         }
                         WideOp::OverflowingMul => {
                             self.emit_mul_u64_wide(a, b, lo, hi);
-                            if width == 64 && !signed {
+                            if signed {
+                                emit_local_get(&mut self.code, hi);
+                                emit_local_get(&mut self.code, b);
+                                emit_i64_const(&mut self.code, 0);
+                                emit_local_get(&mut self.code, a);
+                                emit_i64_const(&mut self.code, 0);
+                                self.code.push(OP_I64_LT_S);
+                                self.code.push(OP_SELECT);
+                                self.code.push(OP_I64_SUB);
+                                emit_local_get(&mut self.code, a);
+                                emit_i64_const(&mut self.code, 0);
+                                emit_local_get(&mut self.code, b);
+                                emit_i64_const(&mut self.code, 0);
+                                self.code.push(OP_I64_LT_S);
+                                self.code.push(OP_SELECT);
+                                self.code.push(OP_I64_SUB);
+                                emit_local_set(&mut self.code, hi);
+                                let ext_lo = self.alloc_extra_local(VAL_I64);
+                                emit_local_get(&mut self.code, lo);
+                                emit_mask_i64(&mut self.code, width, true);
+                                emit_local_set(&mut self.code, ext_lo);
+                                emit_local_get(&mut self.code, hi);
+                                emit_local_get(&mut self.code, ext_lo);
+                                emit_i64_const(&mut self.code, 63);
+                                self.code.push(OP_I64_SHR_S);
+                                self.code.push(OP_I64_NE);
+                                if width < 64 {
+                                    emit_local_get(&mut self.code, ext_lo);
+                                    emit_local_get(&mut self.code, lo);
+                                    self.code.push(OP_I64_NE);
+                                    self.code.push(OP_I32_OR);
+                                }
+                                self.code.push(OP_I64_EXTEND_I32_U);
+                            } else if width == 64 {
                                 emit_local_get(&mut self.code, hi);
                                 emit_i64_const(&mut self.code, 0);
                                 self.code.push(OP_I64_NE);
@@ -5207,7 +5264,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                                 emit_i64_const(&mut self.code, 0);
                                 self.code.push(OP_I64_NE);
                                 emit_local_get(&mut self.code, lo);
-                                emit_mask_i64(&mut self.code, width, signed);
+                                emit_mask_i64(&mut self.code, width, false);
                                 emit_local_get(&mut self.code, lo);
                                 self.code.push(OP_I64_NE);
                                 self.code.push(OP_I32_OR);
