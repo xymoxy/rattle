@@ -4584,6 +4584,25 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         }
     }
 
+    /// Whether a function gives what a destination holds.
+    #[partial]
+    fn result_fits(&mut self, id: ItemId, args: &[Concrete], dst_info: &LocalInfo) -> bool {
+        let Some(packed) = self.funcs.get(&id.to_bits()) else {
+            return true;
+        };
+        let func = packed.get();
+        let Ok(env) = self.types.instantiate(&func.generics, args) else {
+            return true;
+        };
+        let Ok(result) = env.resolve(func.result) else {
+            return true;
+        };
+        let size = self.types.layout(result).map(|l| l.size()).unwrap_or(0);
+        size == dst_info.size
+            && is_word_type(self.types, result) == dst_info.is_word
+            && (!dst_info.is_word || size == 0 || wasm_valtype(self.types, result) == dst_info.valtype)
+    }
+
     #[partial]
     fn emit_call(&mut self, dst: Local, callee: FunctionRef<'_>, args: List<'_, Operand>) -> Result<(), String> {
         let dst_info = self.local_info(dst);
@@ -4654,6 +4673,12 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                             }
                         };
                         fn_args.extend_from_slice(&concrete_extra);
+                        // The `dyn` can fix associated types, which this witness may not give. Its
+                        // number never arrives here, and its method has another signature.
+                        if !self.result_fits(fn_id, &fn_args, &dst_info) {
+                            wi = wi.wrapping_add(1);
+                            continue;
+                        }
                         let fidx = self.state.intern_callee(fn_id, fn_args);
                         emit_local_get(&mut self.code, wnum);
                         emit_i64_const(&mut self.code, wi as i64);
