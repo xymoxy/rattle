@@ -954,6 +954,122 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, sl
       umask = uint(mask) & 0o777;
       return BigInt(old);
     },
+    // Copies what a pipe holds into another, and leaves it where it was.
+    tee: (from, to, length, _flags) => {
+      const source = readable(from);
+      const target = writable(to);
+      if (source.pipe === undefined || target.pipe === undefined || source.pipe === target.pipe) {
+        fail(E.INVAL);
+      }
+      let left = Math.min(Number(BigInt.asUintN(64, length)), PIPE_CAPACITY - target.pipe.length);
+      let done = 0;
+      for (const chunk of source.pipe.chunks) {
+        if (left === 0) {
+          break;
+        }
+        const count = Math.min(chunk.length, left);
+        target.pipe.chunks.push(chunk.slice(0, count));
+        target.pipe.length += count;
+        left -= count;
+        done += count;
+      }
+      return BigInt(done);
+    },
+    // Between two pipes only, and without offsets.
+    splice: (from, fromOffset, to, toOffset, length, flags) => {
+      const source = readable(from);
+      const target = writable(to);
+      if (source.pipe === undefined || target.pipe === undefined || source.pipe === target.pipe) {
+        fail(E.INVAL);
+      }
+      if (fromOffset !== 0n || toOffset !== 0n) {
+        fail(E.SPIPE);
+      }
+      const count = calls.tee(from, to, length, flags);
+      let left = Number(count);
+      while (left > 0) {
+        const chunk = source.pipe.chunks[0];
+        const taken = Math.min(chunk.length, left);
+        if (taken === chunk.length) {
+          source.pipe.chunks.shift();
+        } else {
+          source.pipe.chunks[0] = chunk.subarray(taken);
+        }
+        source.pipe.length -= taken;
+        left -= taken;
+      }
+      return count;
+    },
+    // Sets hold one bit for each descriptor. Nothing here waits: a call that would is refused.
+    select: (count, readSet, writeSet, errorSet, timeout) => {
+      const total = int(count);
+      if (total < 0) {
+        fail(E.INVAL);
+      }
+      let ready = 0;
+      const answers = [];
+      [readSet, writeSet, errorSet].forEach((set, which) => {
+        if (set === 0n) {
+          return;
+        }
+        const bits = bytesAt(set, BigInt(Math.ceil(Math.min(total, 1024) / 8))).slice();
+        answers.push([set, bits]);
+        for (let fd = 0; fd < Math.min(total, 1024); fd++) {
+          const mask = 1 << (fd % 8);
+          if ((bits[fd >> 3] & mask) === 0) {
+            continue;
+          }
+          const file = files.get(fd)?.file;
+          if (file === undefined) {
+            fail(E.BADF);
+          }
+          const pipe = file.pipe;
+          const now = which === 2 ? false
+            : pipe === undefined ? true
+              : which === 0 ? !file.writes && (pipe.length > 0 || pipe.writers === 0)
+                : file.writes && (pipe.length < PIPE_CAPACITY || pipe.readers === 0);
+          if (now) {
+            ready += 1;
+          } else {
+            bits[fd >> 3] &= ~mask;
+          }
+        }
+      });
+      if (ready === 0 && (timeout === 0n || view(timeout, 16n).getBigInt64(0, true) !== 0n
+        || view(timeout, 16n).getBigInt64(8, true) !== 0n)) {
+        fail(E.NOSYS);
+      }
+      for (const [set, bits] of answers) {
+        bytesAt(set, BigInt(bits.length)).set(bits);
+      }
+      return BigInt(ready);
+    },
+    close_range: (first, last, flags) => {
+      if ((uint(flags) & ~6) !== 0 || uint(first) > uint(last)) {
+        fail(E.INVAL);
+      }
+      for (const [fd, entry] of [...files]) {
+        if (fd >= uint(first) && fd <= uint(last)) {
+          if ((uint(flags) & 4) !== 0) {
+            entry.cloexec = true;
+          } else {
+            closeFd(fd);
+          }
+        }
+      }
+      return 0n;
+    },
+    gettimeofday: (time, _zone) => {
+      const now = Date.now();
+      if (time !== 0n) {
+        const target = view(time, 16n);
+        target.setBigInt64(0, BigInt(Math.floor(now / 1000)), true);
+        target.setBigInt64(8, BigInt((now % 1000) * 1000), true);
+      }
+      return 0n;
+    },
+    pselect6: (count, readSet, writeSet, errorSet, timeout, _mask) =>
+      calls.select(count, readSet, writeSet, errorSet, timeout),
     dup: (fd) => BigInt(addFile(openFile(fd), false)),
     dup2: (fd, target) => (int(fd) === int(target) ? (openFile(fd), target) : calls.dup3(fd, target, 0n)),
     dup3: (fd, target, flags) => {
@@ -1133,7 +1249,7 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, sl
     // Returns the result, or minus the error number. A call that has to wait returns a promise of it.
     call(name, args) {
       // The library names each `fcntl` after its command, which it also passes.
-      const known = name.startsWith("fcntl_") ? "fcntl" : name;
+      const known = name.startsWith("fcntl_") ? "fcntl" : name.startsWith("close_range_") ? "close_range" : name;
       const handler = Object.hasOwn(calls, known) ? calls[known] : null;
       if (handler === null) {
         return -BigInt(E.NOSYS);
