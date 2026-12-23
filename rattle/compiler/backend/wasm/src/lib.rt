@@ -730,14 +730,16 @@ pub fn compile_program(
     let mut ww_rounds: u32 = 0;
     loop {
         while !state.worklist.is_empty() || !state.table_queue.is_empty() {
-            while !state.worklist.is_empty() {
+            // A whole round at once: taking one at a time from the front moves all the others.
+            let mut round = std::mem::take(&mut state.worklist);
+            round.reverse();
+            while let Some(idx) = round.pop() {
                 if state.func_entries.len() > MAX_ITEMS {
                     // The words are the ARM64 backend's.
                     return Err(String::from(
                         "error: this program has too many types behind `dyn`s to compile each one's code\n    if its types nest in each other, a smaller `--max-type-depth` allows fewer",
                     ));
                 }
-                let idx = state.worklist.remove(0);
                 let entry_pos = idx.wrapping_sub(NUM_IMPORTS) as usize;
                 let callee = match state.func_entries.get(entry_pos).cloned() {
                     Some(c) => c,

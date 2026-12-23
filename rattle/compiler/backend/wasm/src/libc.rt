@@ -17,6 +17,10 @@ pub fn compile(symbol: &str, state: &mut ModuleState) -> Option<CompiledFunc> {
         ]),
         // `x`, `0 - x` and `x >= 0` for a `select`.
         "labs" | "llabs" => (&[VAL_I64], VAL_I64, &[0x20, 0, 0x42, 0, 0x20, 0, 0x7D, 0x20, 0, 0x42, 0, 0x59, 0x1B]),
+        // Memory is little-endian, so these swap the two bytes: `(x & 0xFF) << 8 | (x >> 8) & 0xFF`.
+        "htons" | "ntohs" => (&[VAL_I64], VAL_I64, &[
+            0x20, 0, 0x42, 0xFF, 0x01, 0x83, 0x42, 8, 0x86, 0x20, 0, 0x42, 8, 0x88, 0x42, 0xFF, 0x01, 0x83, 0x84,
+        ]),
         "fabs" => (&[VAL_F64], VAL_F64, &[0x20, 0, 0x99]),
         "fabsf" => (&[VAL_F32], VAL_F32, &[0x20, 0, 0x8B]),
         "ceil" => (&[VAL_F64], VAL_F64, &[0x20, 0, 0x9B]),
