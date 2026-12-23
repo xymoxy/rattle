@@ -585,6 +585,7 @@ pub fn compile_program(
     crates: &[Unit],
     main_crate: &str,
     limits: CompilationConfig,
+    exports: &[&str],
 ) -> Result<Vec<u8>, String> {
     let mut item_map = ItemMap::new(limits);
     let mut funcs: HashMap<u64, &PackedFunction> = HashMap::new();
@@ -622,12 +623,11 @@ pub fn compile_program(
 
     let main_func_idx = state.intern_callee(main_id, Vec::new());
 
-    // Export well-known web entry points when defined in `main_crate`.
-    let web_export_names: [&str; 6] = ["web_init", "web_frame", "web_key", "web_mouse", "web_resize", "web_audio_block"];
+    // Export explicitly requested entry points when defined in `main_crate`.
     let mut web_exports: Vec<(&str, u32)> = Vec::new();
     let mut wi: usize = 0;
-    while wi < web_export_names.len() {
-        if let Some(&ename) = web_export_names.get(wi) {
+    while wi < exports.len() {
+        if let Some(&ename) = exports.get(wi) {
             let eid = ItemId::root(main_crate).child(ename);
             if funcs.contains_key(&eid.to_bits()) {
                 let efidx = state.intern_callee(eid, Vec::new());

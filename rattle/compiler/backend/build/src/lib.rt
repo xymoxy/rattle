@@ -128,20 +128,33 @@ where
 /// monomorphization and does not use the x86 runtime's descriptor copies.
 pub fn optimized_mir<level l>(
     program: Program<'_>,
-    mut config: Config,
+    config: Config,
     pool: &Pool,
 ) -> Result<Option<Vec<Unit>>, BuildError>
 where
     l >= 1,
     logic l
 {
-    let units = passes::run(config.passes(), program, pool)?;
+    optimized_mir_with_exports(program, config, &[], pool)
+}
+
+pub fn optimized_mir_with_exports<level l>(
+    program: Program<'_>,
+    mut config: Config,
+    exports: &[&str],
+    pool: &Pool,
+) -> Result<Option<Vec<Unit>>, BuildError>
+where
+    l >= 1,
+    logic l
+{
+    let units = passes::run_with_exports(config.passes(), program, exports, pool)?;
     let Some(optimizer) = config.optimizer_mut() else {
         return Ok(None);
     };
     optimizer.budget.specializes_pointers = false;
-    let optimized = optimize::run(
-        units, Some(optimizer), program, &profile::Profile::none(), &Outgrown::none(), pool,
+    let optimized = optimize::run_with_exports(
+        units, Some(optimizer), program, &profile::Profile::none(), &Outgrown::none(), exports, pool,
     )?;
     match optimized.units {
         Units::Changed(kept) => Ok(Some(kept)),

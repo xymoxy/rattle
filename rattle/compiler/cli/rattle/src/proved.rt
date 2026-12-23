@@ -114,7 +114,7 @@ pub fn wasm64_image(
 ) -> Result<Vec<u8>, String> {
     let optimized = if matches!(arguments.level(), cli::arguments::Level::O3) {
         let settings = config::of(arguments).keeping_atomics();
-        match worded(arguments, backend::optimized_mir(program, settings, pool)) {
+        match worded(arguments, backend::optimized_mir_with_exports(program, settings, arguments.exports.as_slice(), pool)) {
             Ok(changed) => changed,
             Err(message) if arguments.refuses_fallback => return Err(message),
             Err(message) => {
@@ -129,7 +129,7 @@ pub fn wasm64_image(
         Some(changed) => changed.as_slice(),
         None => program.crates,
     };
-    wasm_backend::compile_program(units, arguments.crate_name, program.limits)
+    wasm_backend::compile_program(units, arguments.crate_name, program.limits, arguments.exports.as_slice())
 }
 
 /// Both builds and verdicts lower the same MIR for ARM64, on macOS and Linux. The verdict
@@ -168,7 +168,7 @@ pub fn arm64_image_with_crossings(
             None
         } else {
             let settings = config::of(arguments).keeping_atomics();
-            match worded(arguments, backend::optimized_mir(program, settings, pool)) {
+            match worded(arguments, backend::optimized_mir_with_exports(program, settings, arguments.exports.as_slice(), pool)) {
                 Ok(changed) => changed,
                 Err(message) if arguments.refuses_fallback => return Err(message),
                 Err(message) => {

@@ -38,9 +38,23 @@ where
     logic l
     ensures { IfOk result (StandsBeside program.limits program.crates.now program.main) }
 {
+    run_with_exports(passes, program, &[], pool)
+}
+
+pub(crate) fn run_with_exports<'a, level l>(
+    passes: &[Pass],
+    program: Program<'a>,
+    exports: &[&str],
+    pool: &Pool,
+) -> Result<Units<'a>, BuildError>
+where
+    l >= 1,
+    logic l
+    ensures { IfOk result (StandsBeside program.limits program.crates.now program.main) }
+{
     let mut units = Units::Given(program.crates);
     for pass in passes {
-        units = run_pass(*pass, units, program, pool)?;
+        units = run_pass(*pass, units, program, exports, pool)?;
     }
     Ok(units)
 }
@@ -49,6 +63,7 @@ fn run_pass<'a, level l>(
     pass: Pass,
     units: Units<'a>,
     program: Program<'_>,
+    exports: &[&str],
     pool: &Pool,
 ) -> Result<Units<'a>, BuildError>
 where
@@ -57,14 +72,17 @@ where
     ensures { IfOk result (StandsBeside program.limits units program.main) }
 {
     match pass {
-        Pass::Prune => prune(units, program, pool),
-        Pass::PruneMethods => prune_methods(units, program, pool),
+        Pass::Prune => prune(units, program, exports, pool),
+        Pass::PruneMethods => prune_methods(units, program, exports, pool),
         Pass::FoldStatics => Ok(fold_statics(units, program, pool)),
-        Pass::EmptyStatics => empty_statics(units, program, pool),
+        Pass::EmptyStatics => empty_statics(units, program, exports, pool),
     }
 }
 
-pub(crate) fn web_roots(units: &[Unit], main: ItemId) -> Vec<ItemId> {
+pub(crate) fn extra_roots(units: &[Unit], main: ItemId, exports: &[&str]) -> Vec<ItemId> {
+    if exports.is_empty() {
+        return Vec::new();
+    }
     let mut main_krate = String::new();
     for unit in units {
         for f in unit.functions() {
@@ -80,10 +98,9 @@ pub(crate) fn web_roots(units: &[Unit], main: ItemId) -> Vec<ItemId> {
     if main_krate.is_empty() {
         return found;
     }
-    let names: [&str; 6] = ["web_init", "web_frame", "web_key", "web_mouse", "web_resize", "web_audio_block"];
     for unit in units {
         for f in unit.functions() {
-            for &name in &names {
+            for &name in exports {
                 let candidate = ItemId::root(main_krate.as_str()).child(name);
                 if f.id() == candidate {
                     found.push(candidate);
@@ -97,6 +114,7 @@ pub(crate) fn web_roots(units: &[Unit], main: ItemId) -> Vec<ItemId> {
 fn prune<'a, level l>(
     units: Units<'a>,
     program: Program<'_>,
+    exports: &[&str],
     pool: &Pool,
 ) -> Result<Units<'a>, BuildError>
 where
@@ -104,7 +122,7 @@ where
     logic l
     ensures { IfOk result (StandsBeside program.limits units program.main) }
 {
-    let extra = web_roots(units.as_slice(), program.main);
+    let extra = extra_roots(units.as_slice(), program.main, exports);
     let pruned = if extra.is_empty() {
         pruning::prune(units.as_slice(), program.main, pool)
     } else {
@@ -119,6 +137,7 @@ where
 fn prune_methods<'a, level l>(
     units: Units<'a>,
     program: Program<'_>,
+    exports: &[&str],
     pool: &Pool,
 ) -> Result<Units<'a>, BuildError>
 where
@@ -126,11 +145,11 @@ where
     logic l
     ensures { IfOk result (StandsBeside program.limits units program.main) }
 {
-    let extra = web_roots(units.as_slice(), program.main);
+    let extra = extra_roots(units.as_slice(), program.main, exports);
     let Some(hollowed) = pruning::hollow(units.as_slice(), program.main, &extra, pool) else {
         return Ok(units);
     };
-    let kept = prune(Units::Changed(hollowed), program, pool)?;
+    let kept = prune(Units::Changed(hollowed), program, exports, pool)?;
     Ok(kept)
 }
 
@@ -146,6 +165,7 @@ where
 fn empty_statics<'a, level l>(
     units: Units<'a>,
     program: Program<'_>,
+    exports: &[&str],
     pool: &Pool,
 ) -> Result<Units<'a>, BuildError>
 where
@@ -153,7 +173,7 @@ where
     logic l
     ensures { IfOk result (StandsBeside program.limits units program.main) }
 {
-    let extra = web_roots(units.as_slice(), program.main);
+    let extra = extra_roots(units.as_slice(), program.main, exports);
     if !extra.is_empty() {
         return Ok(units);
     }
@@ -167,7 +187,7 @@ where
     ) else {
         return Ok(units);
     };
-    let kept = prune(Units::Changed(vacated), program, pool)?;
+    let kept = prune(Units::Changed(vacated), program, exports, pool)?;
     Ok(kept)
 }
 

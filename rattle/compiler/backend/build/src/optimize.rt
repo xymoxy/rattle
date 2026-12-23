@@ -48,6 +48,23 @@ where
     logic l
     ensures { IfOk result λ it. Implements program units it.units it.copies }
 {
+    run_with_exports(units, optimizer, program, profile, outgrown, &[], pool)
+}
+
+pub(crate) fn run_with_exports<'a, level l>(
+    units: Units<'a>,
+    optimizer: Option<&mut Optimizer>,
+    program: Program<'_>,
+    profile: &Profile,
+    outgrown: &Outgrown,
+    exports: &[&str],
+    pool: &Pool,
+) -> Result<Optimized<'a>, BuildError>
+where
+    l >= 1,
+    logic l
+    ensures { IfOk result λ it. Implements program units it.units it.copies }
+{
     let original = units.as_slice();
     if !crates_suit(original, program.main) {
         return Err(BuildError::NoMain);
@@ -69,7 +86,7 @@ where
     // These aren't `Pass`es, since they have to keep the copies, which `main` may not reach.
     let copies = exposed::all(&runs);
     let mut roots = exposed::ids(&copies);
-    let mut extra = crate::passes::web_roots(source, program.main);
+    let mut extra = crate::passes::extra_roots(source, program.main, exports);
     roots.append(&mut extra);
     let applied = apply(source, &runs, program.limits)?;
     let recurred = recur::crates(&applied, pool);

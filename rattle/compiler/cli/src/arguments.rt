@@ -239,6 +239,7 @@ pub struct Arguments<'a> {
     pub step: Step,
     pub crate_name: &'a str,
     pub library_crates: Vec<&'a str>,
+    pub exports: Vec<&'a str>,
     /// Each with its crate's name first.
     features: Vec<(&'a str, &'a str)>,
     variables: Vec<(&'a str, &'a str)>,
@@ -302,6 +303,7 @@ impl<'a> Arguments<'a> {
             step: parse_step(words.next().map_or("", |word| word.as_str()))?,
             crate_name: "",
             library_crates: Vec::new(),
+            exports: Vec::new(),
             features: Vec::new(),
             variables: Vec::new(),
             without_debug_assertions: Vec::new(),
@@ -762,6 +764,7 @@ impl<'a> Arguments<'a> {
         match option {
             "--crate-name" => self.crate_name = parse_name(value)?,
             "--library-crates" => self.library_crates = parse_names(value)?,
+            "--export" => self.exports = parse_names(value)?,
             "--feature" => self.features.push(parse_feature(value)?),
             "--no-debug-assertions" => self.without_debug_assertions.push(parse_name(value)?),
             "--edition" => self.editions.push(parse_edition(value)?),
