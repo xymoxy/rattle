@@ -1,0 +1,339 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Deep recursion on a host whose stacks are small. A native program has 8 MiB of stack, and a
+//! browser gives wasm about 1 MiB, with no way to ask for more. Each function that can recurse adds
+//! an estimate of its frame to a global. Over the host's budget, it doesn't run here: it hands its
+//! parameters to the host, which calls it again on a new stack (JSPI) and waits for it.
+//!
+//! The budget starts as the largest number, so a host without JSPI is as before.
+
+use crate::enc::*;
+use crate::{CompiledFunc, ModuleState, IMPORT_DEEPER_FN, NUM_IMPORTS};
+
+pub const GLOBAL_DEPTH: u32 = 8;
+pub const GLOBAL_DEPTH_BUDGET: u32 = 9;
+
+/// What a function's code calls, and where it returns.
+#[derive(Drop)]
+pub struct Shape {
+    pub calls: Vec<u32>,
+    pub indirect: Vec<u32>,
+    /// Offsets in the code of each place that leaves the function, before its `return` or `end`.
+    pub returns: Vec<usize>,
+}
+
+/// The bytes that a frame is taken to have. V8 keeps at most one slot for each local, and a few
+/// more for itself. It is on the generous side, as too little is a crash.
+#[partial]
+fn frame_estimate(slots: u64) -> u64 {
+    slots.wrapping_mul(16).wrapping_add(64).min(65536)
+}
+
+#[partial]
+fn append(out: &mut Vec<u8>, bytes: &[u8]) {
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        out.push(*bytes.get(i).unwrap_or(&0));
+        i = i.wrapping_add(1);
+    }
+}
+
+#[partial]
+fn count_up(counts: &mut Vec<u32>, at: u32) {
+    if let Some(count) = counts.get_mut(at as usize) {
+        *count = count.wrapping_add(1);
+    }
+}
+
+/// Takes away, over and over, the nodes that no other live node leads to. What `forward` says of
+/// each node is where it leads.
+#[partial]
+fn trim(forward: &Vec<Vec<u32>>, alive: &mut Vec<bool>) {
+    let mut entering: Vec<u32> = Vec::new();
+    let mut n: usize = 0;
+    while n < forward.len() {
+        entering.push(0);
+        n = n.wrapping_add(1);
+    }
+    n = 0;
+    while n < forward.len() {
+        if alive.get(n).copied().unwrap_or(false) {
+            if let Some(next) = forward.get(n) {
+                let mut i: usize = 0;
+                while i < next.len() {
+                    count_up(&mut entering, next.get(i).copied().unwrap_or(0));
+                    i = i.wrapping_add(1);
+                }
+            }
+        }
+        n = n.wrapping_add(1);
+    }
+    let mut free: Vec<u32> = Vec::new();
+    n = 0;
+    while n < forward.len() {
+        if alive.get(n).copied().unwrap_or(false) && entering.get(n).copied().unwrap_or(0) == 0 {
+            free.push(n as u32);
+        }
+        n = n.wrapping_add(1);
+    }
+    while let Some(node) = free.pop() {
+        if let Some(live) = alive.get_mut(node as usize) {
+            *live = false;
+        }
+        if let Some(next) = forward.get(node as usize) {
+            let mut i: usize = 0;
+            while i < next.len() {
+                let to = next.get(i).copied().unwrap_or(0);
+                if alive.get(to as usize).copied().unwrap_or(false) {
+                    if let Some(count) = entering.get_mut(to as usize) {
+                        *count = count.wrapping_sub(1);
+                        if *count == 0 {
+                            free.push(to);
+                        }
+                    }
+                }
+                i = i.wrapping_add(1);
+            }
+        }
+    }
+}
+
+#[partial]
+fn link(forward: &mut Vec<Vec<u32>>, backward: &mut Vec<Vec<u32>>, from: u32, to: u32) {
+    if let Some(next) = forward.get_mut(from as usize) {
+        next.push(to);
+    }
+    if let Some(before) = backward.get_mut(to as usize) {
+        before.push(from);
+    }
+}
+
+/// Which functions are on a cycle of calls, or between two. A call through the table can reach any
+/// function in it that has the call's type, and a node for each type stands for those.
+#[partial]
+fn recursive(state: &ModuleState) -> Vec<bool> {
+    let functions = state.compiled.len() as u32;
+    let nodes = (functions as usize).wrapping_add(state.types.len());
+    let mut forward: Vec<Vec<u32>> = Vec::new();
+    let mut backward: Vec<Vec<u32>> = Vec::new();
+    let mut alive: Vec<bool> = Vec::new();
+    let mut n: usize = 0;
+    while n < nodes {
+        forward.push(Vec::new());
+        backward.push(Vec::new());
+        alive.push(true);
+        n = n.wrapping_add(1);
+    }
+    let mut from: u32 = 0;
+    while from < functions {
+        if let Some(shape) = state.shapes.get(&from.wrapping_add(NUM_IMPORTS)) {
+            let mut i: usize = 0;
+            while i < shape.calls.len() {
+                let callee = shape.calls.get(i).copied().unwrap_or(0);
+                if callee >= NUM_IMPORTS {
+                    link(&mut forward, &mut backward, from, callee.wrapping_sub(NUM_IMPORTS));
+                }
+                i = i.wrapping_add(1);
+            }
+            i = 0;
+            while i < shape.indirect.len() {
+                let type_idx = shape.indirect.get(i).copied().unwrap_or(0);
+                link(&mut forward, &mut backward, from, functions.wrapping_add(type_idx));
+                i = i.wrapping_add(1);
+            }
+        }
+        from = from.wrapping_add(1);
+    }
+    let mut slot: usize = 1;
+    while slot < state.func_table.len() {
+        let target = state.func_table.get(slot).copied().unwrap_or(0).wrapping_sub(NUM_IMPORTS);
+        if let Some(compiled) = state.compiled.get(target as usize) {
+            link(&mut forward, &mut backward, functions.wrapping_add(compiled.type_idx), target);
+        }
+        slot = slot.wrapping_add(1);
+    }
+    trim(&forward, &mut alive);
+    trim(&backward, &mut alive);
+    alive
+}
+
+#[partial]
+fn emit_address(code: &mut Vec<u8>, buffer: u64, index: usize) {
+    emit_i64_const(code, buffer.wrapping_add((index as u64).wrapping_mul(8)) as i64);
+}
+
+#[partial]
+fn emit_access(code: &mut Vec<u8>, valtype: u8, is_store: bool) {
+    let (opcode, align) = if valtype == VAL_F32 {
+        (if is_store { OP_F32_STORE } else { OP_F32_LOAD }, 2)
+    } else if valtype == VAL_F64 {
+        (if is_store { OP_F64_STORE } else { OP_F64_LOAD }, 3)
+    } else {
+        (if is_store { OP_I64_STORE } else { OP_I64_LOAD }, 3)
+    };
+    code.push(opcode);
+    emit_memarg(code, align, 0);
+}
+
+#[partial]
+fn emit_depth_change(code: &mut Vec<u8>, bytes: u64, opcode: u8) {
+    emit_global_get(code, GLOBAL_DEPTH);
+    emit_i64_const(code, bytes as i64);
+    code.push(opcode);
+    emit_global_set(code, GLOBAL_DEPTH);
+}
+
+/// The same function, which first asks whether this stack has room for its frame.
+#[partial]
+fn guarded(
+    code: &[u8],
+    returns: &[usize],
+    params: &[u8],
+    results: &[u8],
+    bytes: u64,
+    buffer: u64,
+    thunk_slot: u32,
+) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    emit_depth_change(&mut out, bytes, OP_I64_ADD);
+    emit_global_get(&mut out, GLOBAL_DEPTH);
+    emit_global_get(&mut out, GLOBAL_DEPTH_BUDGET);
+    out.push(OP_I64_GT_U);
+    emit_if_void(&mut out);
+    let mut p: usize = 0;
+    while p < params.len() {
+        emit_address(&mut out, buffer, p);
+        emit_local_get(&mut out, p as u32);
+        emit_access(&mut out, params.get(p).copied().unwrap_or(VAL_I64), true);
+        p = p.wrapping_add(1);
+    }
+    emit_i32_const(&mut out, thunk_slot as i32);
+    emit_call(&mut out, IMPORT_DEEPER_FN);
+    emit_depth_change(&mut out, bytes, OP_I64_SUB);
+    match results.get(0).copied() {
+        None => out.push(OP_DROP),
+        Some(valtype) => {
+            if valtype == VAL_F64 {
+                out.push(OP_F64_REINTERPRET_I64);
+            } else if valtype == VAL_F32 {
+                out.push(OP_I32_WRAP_I64);
+                out.push(OP_F32_REINTERPRET_I32);
+            } else if valtype == VAL_I32 {
+                out.push(OP_I32_WRAP_I64);
+            }
+        }
+    }
+    out.push(OP_RETURN);
+    out.push(OP_END);
+    let mut start: usize = 0;
+    let mut r: usize = 0;
+    while r < returns.len() {
+        let at = returns.get(r).copied().unwrap_or(0);
+        if start <= at && at <= code.len() {
+            append(&mut out, &code[start..at]);
+            emit_depth_change(&mut out, bytes, OP_I64_SUB);
+            start = at;
+        }
+        r = r.wrapping_add(1);
+    }
+    if start <= code.len() {
+        append(&mut out, &code[start..code.len()]);
+    }
+    out
+}
+
+/// What the host calls on the new stack: the function with the parameters from the buffer. All of
+/// them are read before anything else can run, so one buffer does for all threads.
+#[partial]
+fn thunk(function: u32, params: &[u8], results: &[u8], buffer: u64) -> Vec<u8> {
+    let mut code: Vec<u8> = Vec::new();
+    let mut p: usize = 0;
+    while p < params.len() {
+        emit_address(&mut code, buffer, p);
+        emit_access(&mut code, params.get(p).copied().unwrap_or(VAL_I64), false);
+        p = p.wrapping_add(1);
+    }
+    emit_call(&mut code, function);
+    match results.get(0).copied() {
+        None => emit_i64_const(&mut code, 0),
+        Some(valtype) => {
+            if valtype == VAL_F64 {
+                code.push(OP_I64_REINTERPRET_F64);
+            } else if valtype == VAL_F32 {
+                code.push(OP_I32_REINTERPRET_F32);
+                code.push(OP_I64_EXTEND_I32_U);
+            } else if valtype == VAL_I32 {
+                code.push(OP_I64_EXTEND_I32_U);
+            }
+        }
+    }
+    code.push(OP_END);
+    code
+}
+
+/// Guards every function that can recurse. Run once all of them are compiled.
+#[partial]
+pub fn guard_recursion(state: &mut ModuleState) {
+    let alive = recursive(state);
+    let thunk_type = state.intern_type(&[], &[VAL_I64]);
+    let mut most: usize = 1;
+    let mut n: usize = 0;
+    while n < state.compiled.len() {
+        if alive.get(n).copied().unwrap_or(false) {
+            if let Some(compiled) = state.compiled.get(n) {
+                if let Some(signature) = state.types.get(compiled.type_idx as usize) {
+                    most = most.max(signature.params.len());
+                }
+            }
+        }
+        n = n.wrapping_add(1);
+    }
+    let buffer = state.alloc_zeros((most as u64).wrapping_mul(8), 8);
+    let functions = state.compiled.len();
+    n = 0;
+    while n < functions {
+        if alive.get(n).copied().unwrap_or(false) {
+            let function = NUM_IMPORTS.wrapping_add(n as u32);
+            let mut params: Vec<u8> = Vec::new();
+            let mut results: Vec<u8> = Vec::new();
+            let mut slots: u64 = 0;
+            if let Some(compiled) = state.compiled.get(n) {
+                if let Some(signature) = state.types.get(compiled.type_idx as usize) {
+                    params = signature.params.to_vec();
+                    results = signature.results.to_vec();
+                }
+                slots = params.len() as u64;
+                let mut l: usize = 0;
+                while l < compiled.locals.len() {
+                    if let Some(&(count, _)) = compiled.locals.get(l) {
+                        slots = slots.wrapping_add(count as u64);
+                    }
+                    l = l.wrapping_add(1);
+                }
+            }
+            let thunk_func = NUM_IMPORTS.wrapping_add(state.compiled.len() as u32);
+            let thunk_slot = state.intern_table_func(thunk_func);
+            let code = thunk(function, &params, &results, buffer);
+            state.compiled.push(CompiledFunc { type_idx: thunk_type, locals: Vec::new(), code });
+            let body = match (state.shapes.get(&function), state.compiled.get(n)) {
+                (Some(shape), Some(compiled)) => guarded(
+                    &compiled.code,
+                    &shape.returns,
+                    &params,
+                    &results,
+                    frame_estimate(slots),
+                    buffer,
+                    thunk_slot,
+                ),
+                _ => Vec::new(),
+            };
+            if body.len() != 0 {
+                if let Some(compiled) = state.compiled.get_mut(n) {
+                    compiled.code = body;
+                }
+            }
+        }
+        n = n.wrapping_add(1);
+    }
+}

@@ -75,6 +75,7 @@ struct FnCtx<'a, 'b> {
     frame_sp_local: u32,
     /// Only a function that calls others can recurse, so only it is charged `CALL_BYTES`.
     makes_calls: bool,
+    shape: crate::deep::Shape,
     /// Scratch i64 locals (for bulk ops, address math, return).
     scratch0: u32,
     scratch1: u32,
@@ -1188,6 +1189,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     }
                     emit_local_get(&mut self.code, self.frame_sp_local);
                     emit_global_set(&mut self.code, GLOBAL_SP);
+                    self.shape.returns.push(self.code.len());
                     self.code.push(OP_RETURN);
                 } else if let Some(sret) = self.sret_param {
                     let _ = self.emit_operand_i64(op)?;
@@ -1195,10 +1197,12 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     emit_copy_bytes(&mut self.code, sret, self.scratch0, self.result_size);
                     emit_local_get(&mut self.code, self.frame_sp_local);
                     emit_global_set(&mut self.code, GLOBAL_SP);
+                    self.shape.returns.push(self.code.len());
                     self.code.push(OP_RETURN);
                 } else {
                     emit_local_get(&mut self.code, self.frame_sp_local);
                     emit_global_set(&mut self.code, GLOBAL_SP);
+                    self.shape.returns.push(self.code.len());
                     self.code.push(OP_RETURN);
                 }
                 Ok(())
@@ -4756,6 +4760,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                             ai = ai.wrapping_add(1);
                         }
                         emit_call(&mut self.code, fidx);
+                        self.shape.calls.push(fidx);
                         self.makes_calls = true;
                         if dst_info.is_word && dst_info.size > 0 {
                             emit_local_set(&mut self.code, dst_info.wasm_idx);
@@ -4792,11 +4797,13 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         match self.resolve_function_ref(&callee)? {
             Some(fidx) => {
                 emit_call(&mut self.code, fidx);
+                self.shape.calls.push(fidx);
             }
             None => {
                 self.code.push(OP_I32_WRAP_I64);
                 let tidx = self.state.intern_type(&param_types, &result_types);
                 emit_call_indirect(&mut self.code, tidx);
+                self.shape.indirect.push(tidx);
             }
         }
         self.makes_calls = true;
@@ -6130,6 +6137,7 @@ pub fn compile_function(
         open_storages: Vec::new(),
         frame_sp_local,
         makes_calls: false,
+        shape: crate::deep::Shape { calls: Vec::new(), indirect: Vec::new(), returns: Vec::new() },
         scratch0,
         scratch1,
         scratch2,
@@ -6222,6 +6230,15 @@ pub fn compile_function(
             }
             vi = vi.wrapping_add(1);
         }
+        // The returns that the body noted have moved by what the prologue took.
+        let moved = ctx.code.len().wrapping_sub(prologue_len);
+        let mut ri: usize = 0;
+        while ri < ctx.shape.returns.len() {
+            if let Some(at) = ctx.shape.returns.get_mut(ri) {
+                *at = at.wrapping_add(moved);
+            }
+            ri = ri.wrapping_add(1);
+        }
         while bi < body.len() {
             ctx.code.push(*body.get(bi).unwrap_or(&0));
             bi = bi.wrapping_add(1);
@@ -6234,8 +6251,11 @@ pub fn compile_function(
     if result_is_word && result_size > 0 {
         emit_zero_val(&mut ctx.code, result_valtype);
     }
+    ctx.shape.returns.push(ctx.code.len());
     ctx.code.push(OP_END);
 
+    let function = ctx.state.cur_func_idx;
+    ctx.state.shapes.insert(function, ctx.shape);
     Ok(crate::CompiledFunc {
         type_idx,
         locals: ctx.extra_locals,

@@ -241,6 +241,7 @@ function saveContext(thread) {
   thread.limit = instance.exports.__stack_limit.value;
   thread.sp = instance.exports.__sp.value;
   thread.tls = instance.exports.__tls.value;
+  thread.depth = instance.exports.__depth.value;
 }
 
 function makeRunnable(thread) {
@@ -273,6 +274,7 @@ function schedule() {
     instance.exports.__stack_limit.value = thread.limit;
     instance.exports.__sp.value = thread.sp;
     instance.exports.__tls.value = thread.tls;
+    instance.exports.__depth.value = thread.depth;
     thread.resume();
     return;
   }
@@ -367,7 +369,7 @@ function spawnThread(entry, argument, rawStackSize) {
   if (base === 0n) {
     return 0n;
   }
-  const thread = { id: nextThreadId++, waitAddress: null, limit: base, sp: base + stackLen, tls: base + stackLen };
+  const thread = { id: nextThreadId++, waitAddress: null, limit: base, sp: base + stackLen, tls: base + stackLen, depth: 0n };
   const run = WebAssembly.promising(instance.exports.__thread_entry);
   thread.resume = () => {
     run(entry, argument).then(() => {
@@ -379,6 +381,23 @@ function spawnThread(entry, argument, rawStackSize) {
   liveThreads++;
   runnable.push(thread);
   return 1n;
+}
+
+// --- Deep recursion ---
+// A browser's stacks hold about 1 MiB and it can't be asked for more, while a native stack holds
+// 8 MiB. A function that can recurse counts an estimate of its frame, and over this budget it calls
+// `deeper`, which runs it on a new stack. The budget is well under what a stack holds.
+const DEPTH_BUDGET = 512n * 1024n;
+
+function onNewStack(slot) {
+  const { __depth: depth, __table: table } = instance.exports;
+  const before = depth.value;
+  depth.value = 0n;
+  // A call of the table has to be made here, before anything overwrites the parameters' buffer.
+  return WebAssembly.promising(table.get(slot))().then((result) => {
+    depth.value = before;
+    return result;
+  });
 }
 
 function exitWith(status) {
@@ -622,6 +641,8 @@ const imports = {
       }
       return length < 128n ? length : 128n;
     },
+    // Only a budget that was set, which needs JSPI, makes a program call this.
+    deeper: WebAssembly.Suspending ? new WebAssembly.Suspending(onNewStack) : () => 0n,
     gettid() {
       return BigInt(current.id);
     },
@@ -656,11 +677,15 @@ for (const argument of programArguments) {
 }
 writeInputs([wasmPath, ...programArguments], variables);
 claimMainStack();
+if (WebAssembly.promising) {
+  instance.exports.__depth_budget.value = DEPTH_BUDGET;
+}
 
 if (threaded) {
   current.limit = instance.exports.__stack_limit.value;
   current.sp = instance.exports.__sp.value;
   current.tls = instance.exports.__tls.value;
+  current.depth = 0n;
   // `_start` always ends in `exit`, which `fail` turns into this process's status.
   WebAssembly.promising(instance.exports._start)().then(() => exitWith(0), fail);
 } else if (WebAssembly.promising) {

@@ -10,6 +10,7 @@
 #![total(derives)]
 #![never_panics]
 
+mod deep;
 mod emit;
 mod enc;
 mod libc;
@@ -44,7 +45,9 @@ pub const IMPORT_GETTID_FN: u32 = 15;
 pub const IMPORT_SYSCALL_FN: u32 = 16;
 pub const IMPORT_FMA_FN: u32 = 17;
 pub const IMPORT_FMAF_FN: u32 = 18;
-pub const NUM_IMPORTS: u32 = 19;
+/// Calls a function of the table on a new stack, for recursion deeper than one stack holds.
+pub const IMPORT_DEEPER_FN: u32 = 19;
+pub const NUM_IMPORTS: u32 = 20;
 
 pub const GLOBAL_SP: u32 = 0;
 pub const GLOBAL_HEAP: u32 = 1;
@@ -130,6 +133,8 @@ pub struct ModuleState {
     pub data_gaps: Vec<(usize, u64)>,
     pub relocs: Vec<(usize, StaticReloc)>, // (byte offset in data_buf, reloc)
     pub compiled: Vec<CompiledFunc>,
+    /// What each compiled function calls, by its function index.
+    pub shapes: HashMap<u32, deep::Shape>,
     pub trap_func_idx: u32,
     /// Functions containing `WithWitness` and the witness counts seen when compiled.
     pub with_witness_sites: HashMap<u32, Vec<(ItemId, usize)>>,
@@ -159,6 +164,7 @@ impl ModuleState {
             data_gaps: Vec::new(),
             relocs: Vec::new(),
             compiled: Vec::new(),
+            shapes: HashMap::new(),
             trap_func_idx: 0,
             with_witness_sites: HashMap::new(),
             cur_func_idx: 0,
@@ -1034,6 +1040,9 @@ pub fn compile_program(
     // Also patch any table addresses referenced by StaticReloc::TablePtr in data_buf
     // (if materialize_static during patching added new entries, loop isn't needed for spike unless nested).
 
+    // The host calls the thunks through the table.
+    deep::guard_recursion(&mut state);
+
     // Memory layout
     let data_end = state.data_end();
     // A thread-local can ask for up to a page. Other threads' blocks are pages of their own.
@@ -1063,6 +1072,7 @@ pub fn compile_program(
     out.push(0x00);
     out.push(0x00);
 
+    let type_deeper = state.intern_type(&[VAL_I32], &[VAL_I64]);
     let type_spawn = state.intern_type(&[VAL_I64, VAL_I64, VAL_I64], &[VAL_I64]);
     let type_wait = state.intern_type(&[VAL_I64, VAL_I64, VAL_I64, VAL_I64], &[]);
     let type_wake = state.intern_type(&[VAL_I64, VAL_I64], &[]);
@@ -1089,7 +1099,7 @@ pub fn compile_program(
     // Section 2: Import (env.exit, write, clock_gettime, getrandom, mmap, munmap, mremap)
     sec.clear();
     write_uleb(&mut sec, NUM_IMPORTS as u64);
-    let import_specs: [(&str, u64); 19] = [
+    let import_specs: [(&str, u64); 20] = [
         ("exit", 0),
         ("write", 1),
         ("clock_gettime", 2),
@@ -1109,6 +1119,7 @@ pub fn compile_program(
         ("syscall", type_syscall as u64),
         ("fma", type_fma as u64),
         ("fmaf", type_fmaf as u64),
+        ("deeper", type_deeper as u64),
     ];
     i = 0;
     while i < import_specs.len() {
@@ -1151,7 +1162,7 @@ pub fn compile_program(
 
     // Section 6: Global ($sp, $heap_top)
     sec.clear();
-    write_uleb(&mut sec, 8);
+    write_uleb(&mut sec, 10);
     sec.push(VAL_I64);
     sec.push(0x01);
     emit_i64_const(&mut sec, stack_top as i64);
@@ -1184,12 +1195,31 @@ pub fn compile_program(
     sec.push(0x00);
     emit_i64_const(&mut sec, stack_size as i64);
     sec.push(OP_END);
+    // The estimate of the stack in use, and what a stack has room for: the largest number until
+    // the host says.
+    sec.push(VAL_I64);
+    sec.push(0x01);
+    emit_i64_const(&mut sec, 0);
+    sec.push(OP_END);
+    sec.push(VAL_I64);
+    sec.push(0x01);
+    emit_i64_const(&mut sec, -1);
+    sec.push(OP_END);
     write_section(&mut out, SEC_GLOBAL, &sec);
 
     // Section 7: Export (_start, memory, plus optional web_* entry points)
     sec.clear();
     let thread_exports: u64 = if thread_entry_idx.is_some() { 3 } else { 0 };
-    write_uleb(&mut sec, 6u64.wrapping_add(thread_exports).wrapping_add(web_exports.len() as u64));
+    write_uleb(&mut sec, 9u64.wrapping_add(thread_exports).wrapping_add(web_exports.len() as u64));
+    write_str(&mut sec, "__depth");
+    sec.push(KIND_GLOBAL);
+    write_uleb(&mut sec, deep::GLOBAL_DEPTH as u64);
+    write_str(&mut sec, "__depth_budget");
+    sec.push(KIND_GLOBAL);
+    write_uleb(&mut sec, deep::GLOBAL_DEPTH_BUDGET as u64);
+    write_str(&mut sec, "__table");
+    sec.push(KIND_TABLE);
+    write_uleb(&mut sec, 0);
     write_str(&mut sec, "__inputs");
     sec.push(KIND_GLOBAL);
     write_uleb(&mut sec, 4);
