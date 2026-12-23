@@ -4471,15 +4471,39 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         let dst_info = self.local_info(dst);
         let fc = self.resolve_ty(from_ty)?;
         let tc = self.resolve_ty(to_ty)?;
+        // A value that's a word is in a local, and any other is at an address.
+        let from_word = is_word_type(self.types, fc);
         if !dst_info.is_word {
-            let _ = self.emit_operand_i64(arg)?;
-            emit_local_set(&mut self.code, self.scratch0);
-            emit_copy_bytes(&mut self.code, dst_info.wasm_idx, self.scratch0, dst_info.size);
+            if from_word {
+                let size = self.ty_size(fc);
+                let fvt = self.ty_valtype(fc);
+                emit_local_get(&mut self.code, dst_info.wasm_idx);
+                let _ = self.emit_operand(arg)?;
+                if fvt == VAL_F32 {
+                    self.code.push(OP_I32_REINTERPRET_F32);
+                    self.code.push(OP_I64_EXTEND_I32_U);
+                } else if fvt == VAL_F64 {
+                    self.code.push(OP_I64_REINTERPRET_F64);
+                }
+                if size > 0 {
+                    emit_store_sized(&mut self.code, size, 0);
+                }
+            } else {
+                let _ = self.emit_operand_i64(arg)?;
+                emit_local_set(&mut self.code, self.scratch0);
+                emit_copy_bytes(&mut self.code, dst_info.wasm_idx, self.scratch0, dst_info.size);
+            }
             return Ok(());
         }
-        let fvt = self.ty_valtype(fc);
+        let mut fvt = self.ty_valtype(fc);
         let tvt = self.ty_valtype(tc);
-        let _ = self.emit_operand(arg)?;
+        if from_word {
+            let _ = self.emit_operand(arg)?;
+        } else {
+            let _ = self.emit_operand_i64(arg)?;
+            emit_load_sized(&mut self.code, dst_info.size, false, 0);
+            fvt = VAL_I64;
+        }
         if fvt == VAL_F32 && tvt == VAL_I64 {
             self.code.push(OP_I32_REINTERPRET_F32);
             self.code.push(OP_I64_EXTEND_I32_U);
@@ -4490,6 +4514,14 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             self.code.push(OP_F32_REINTERPRET_I32);
         } else if fvt == VAL_I64 && tvt == VAL_F64 {
             self.code.push(OP_F64_REINTERPRET_I64);
+        }
+        // The same bytes read as a narrow signed integer are sign-extended in their local.
+        if let View::Scalar(s) = self.types.view(tc) {
+            if let Some((w, sg)) = scalar_int_info(s) {
+                if w < 64 {
+                    emit_mask_i64(&mut self.code, w, sg);
+                }
+            }
         }
         emit_local_set(&mut self.code, dst_info.wasm_idx);
         Ok(())
