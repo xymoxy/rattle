@@ -373,16 +373,44 @@ const MIN_GAP_BYTES: usize = 4096;
 
 #[partial]
 fn is_all_zero(bytes: &[u8]) -> bool {
-    let zeros = [0u8; 4096];
-    let mut start: usize = 0;
-    while start < bytes.len() {
-        let length = (bytes.len() - start).min(zeros.len());
-        if bytes[start..start + length] != zeros[..length] {
+    // Not `==` on slices, which calls a function for each byte.
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        if bytes[i] != 0 {
             return false;
         }
-        start += length;
+        i += 1;
     }
     true
+}
+
+/// Whether a constant is only zeros, from one element of each repeat, so that a static of a few GiB
+/// of zeros is never built here.
+#[partial]
+fn is_zero_constant(
+    types: &mut Types<'_>,
+    env: &layout::Environment,
+    ty: Concrete,
+    constant: &Constant<'_>,
+    state: &mut ModuleState,
+) -> bool {
+    if let Constant::Repeat(_, count, elem) = constant {
+        let elem_ty = match types.view(ty) {
+            View::Array(e, _) | View::Simd(e, _) => e,
+            _ => return false,
+        };
+        return *count == 0 || is_zero_constant(types, env, elem_ty, &elem.get(), state);
+    }
+    let size = types.layout(ty).map(|l| l.size() as usize).unwrap_or(MIN_GAP_BYTES);
+    if size >= MIN_GAP_BYTES {
+        return false;
+    }
+    let mut bytes = vec![0u8; size];
+    let reloc_start = state.relocs.len();
+    encode_constant_at(types, env, ty, constant, &mut bytes, 0, state);
+    let points = state.relocs.len() != reloc_start;
+    state.relocs.truncate(reloc_start);
+    !points && is_all_zero(&bytes)
 }
 
 #[partial]
@@ -564,6 +592,11 @@ pub fn materialize_static(
         Ok(l) => (l.size() as usize, l.align().max(8)),
         Err(_) => (8, 8),
     };
+    if sz >= MIN_GAP_BYTES && is_zero_constant(types, &env, ty, &st.initial, state) {
+        let address = state.alloc_zeros(sz as u64, align);
+        state.statics_map.insert(bits, address);
+        return address;
+    }
     let mut bytes = vec![0u8; sz];
     let reloc_start = state.relocs.len();
     encode_constant_at(types, &env, ty, &st.initial, &mut bytes, 0, state);
