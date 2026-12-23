@@ -63,6 +63,10 @@ pub const DATA_BASE: u64 = 0x1000;
 pub const INITIAL_PAGES: u64 = 64; // 4 MiB
 pub const STACK_SIZE_BYTES: u64 = 8 * 1024 * 1024; // 8 MiB shadow stack, like a native main thread
 
+/// The most functions that a program may have, as for ARM64. Two calls that each make a deeper type
+/// double the types at each level, and few levels of that are too many.
+const MAX_ITEMS: usize = 1 << 19;
+
 /// Bytes before the pointer held by a `dyn` table (stores witness number for dispatch).
 pub const TABLE_HEAD: u64 = 8;
 
@@ -727,6 +731,12 @@ pub fn compile_program(
     loop {
         while !state.worklist.is_empty() || !state.table_queue.is_empty() {
             while !state.worklist.is_empty() {
+                if state.func_entries.len() > MAX_ITEMS {
+                    // The words are the ARM64 backend's.
+                    return Err(String::from(
+                        "error: this program has too many types behind `dyn`s to compile each one's code\n    if its types nest in each other, a smaller `--max-type-depth` allows fewer",
+                    ));
+                }
                 let idx = state.worklist.remove(0);
                 let entry_pos = idx.wrapping_sub(NUM_IMPORTS) as usize;
                 let callee = match state.func_entries.get(entry_pos).cloned() {
