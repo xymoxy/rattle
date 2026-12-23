@@ -38,7 +38,7 @@ const signed = (value) => BigInt.asIntN(64, value);
 
 const now = () => BigInt(Date.now()) * 1_000_000n;
 
-export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, processId = 1000 }) {
+export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, sleep, stdoutIsFile = false, processId = 1000 }) {
   let nextInode = 2;
   const makeInode = (mode, parent = null) => {
     const time = now();
@@ -79,15 +79,16 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, pr
     directory.mtime = directory.ctime = inode.ctime = now();
   };
 
-  const device = (name, kind) => {
+  const device = (name, kind, minor) => {
     const inode = makeInode(S.IFCHR | 0o666);
     inode.device = kind;
+    inode.rdev = 256 + minor;
     return [name, inode];
   };
   const dev = makeInode(S.IFDIR | 0o755, root);
   link(root, "dev", dev);
-  for (const [name, inode] of [device("null", "null"), device("zero", "zero"), device("full", "full"),
-    device("urandom", "random"), device("random", "random")]) {
+  for (const [name, inode] of [device("null", "null", 3), device("zero", "zero", 5), device("full", "full", 7),
+    device("urandom", "random", 9), device("random", "random", 8)]) {
     link(dev, name, inode);
   }
   const tmp = makeInode(S.IFDIR | 0o1777, root);
@@ -95,14 +96,26 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, pr
 
   // --- Open files ---
   const files = new Map();
-  const standard = (kind) => ({ kind, inode: makeInode(S.IFIFO | 0o600), offset: 0, flags: kind === "stdin" ? 0 : 1 });
-  files.set(0, { file: standard("stdin"), cloexec: false });
-  files.set(1, { file: standard("stdout"), cloexec: false });
-  files.set(2, { file: standard("stderr"), cloexec: false });
-  let input = null;
-  let inputAt = 0;
+  // Standard input is a file holding all the input, as with `< input`. Standard output is a stream, or a
+  // file that `flush` writes out at the end, as with `> output`.
+  const standard = (kind, mode, flags) => ({ kind, inode: makeInode(mode), offset: 0, flags });
+  const inputFile = { inode: makeInode(S.IFREG | 0o600), offset: 0, flags: 0, lazy: true };
+  const outputFile = stdoutIsFile
+    ? { inode: makeInode(S.IFREG | 0o600), offset: 0, flags: 1 }
+    : standard("stdout", S.IFIFO | 0o600, 1);
+  files.set(0, { file: inputFile, cloexec: false });
+  files.set(1, { file: outputFile, cloexec: false });
+  files.set(2, { file: standard("stderr", S.IFIFO | 0o600, 1), cloexec: false });
+  const load = (file) => {
+    if (file.lazy && !file.inode.loaded) {
+      file.inode.data = stdin();
+      file.inode.size = file.inode.data.length;
+      file.inode.loaded = true;
+    }
+    return file;
+  };
 
-  const openFile = (fd) => files.get(int(fd))?.file ?? fail(E.BADF);
+  const openFile = (fd) => load(files.get(int(fd))?.file ?? fail(E.BADF));
   const addFile = (file, cloexec, from = 0) => {
     let fd = from;
     while (files.has(fd)) {
@@ -120,6 +133,9 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, pr
     files.delete(fd);
     const file = entry.file;
     file.references = (file.references ?? 1) - 1;
+    if (file.references <= 0) {
+      unlock(file);
+    }
     if (file.references <= 0 && file.pipe !== undefined) {
       if (file.writes) {
         file.pipe.writers--;
@@ -128,6 +144,8 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, pr
       }
     }
   };
+
+  const unlock = (file) => file.inode.locks?.delete(file);
 
   // --- Memory ---
   const bytesAt = (pointer, length) => {
@@ -254,13 +272,6 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, pr
 
   const readInto = (file, target, at) => {
     const inode = file.inode;
-    if (file.kind === "stdin") {
-      input ??= stdin();
-      const count = Math.min(target.length, input.length - inputAt);
-      target.set(input.subarray(inputAt, inputAt + count));
-      inputAt += count;
-      return count;
-    }
     if (inode.device !== undefined) {
       if (inode.device === "null") {
         return 0;
@@ -434,8 +445,9 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, pr
   // --- Status ---
   const sizeOf = (inode) =>
     inode.entries !== null ? 4096 : inode.target !== null ? inode.target.length : inode.size;
-  const seconds = (time) => time / 1_000_000_000n;
-  const nanos = (time) => time % 1_000_000_000n;
+  // Times before the epoch round down, so the nanoseconds are never negative.
+  const nanos = (time) => ((time % 1_000_000_000n) + 1_000_000_000n) % 1_000_000_000n;
+  const seconds = (time) => (time - nanos(time)) / 1_000_000_000n;
   const writeStat = (inode, pointer) => {
     const out = view(pointer, 144n);
     bytesAt(pointer, 144n).fill(0);
@@ -445,6 +457,7 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, pr
     out.setUint32(24, inode.mode, true);
     out.setUint32(28, inode.uid, true);
     out.setUint32(32, inode.gid, true);
+    out.setBigUint64(40, BigInt(inode.rdev ?? 0), true);
     out.setBigInt64(48, BigInt(sizeOf(inode)), true);
     out.setBigInt64(56, 4096n, true);
     out.setBigInt64(64, BigInt(Math.ceil(sizeOf(inode) / 512)), true);
@@ -470,6 +483,8 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, pr
       out.setBigInt64(at, seconds(time), true);
       out.setUint32(at + 8, Number(nanos(time)), true);
     });
+    out.setUint32(128, (inode.rdev ?? 0) >> 8, true);
+    out.setUint32(132, (inode.rdev ?? 0) & 0xff, true);
     out.setUint32(136, 8, true);
     out.setUint32(140, 1, true);
     return 0n;
@@ -695,6 +710,25 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, pr
       const file = writable(fd);
       return transferVectors(file, pointer, count, offsetOf(file, offset), true);
     },
+    // An offset of -1 means the file's own, and RWF_APPEND writes at the end.
+    preadv2: (fd, pointer, count, offset, flags) =>
+      signed(offset) === -1n ? calls.readv(fd, pointer, count) : calls.preadv(fd, pointer, count, offset),
+    pwritev2: (fd, pointer, count, offset, rawFlags) => {
+      const file = writable(fd);
+      const flags = uint(rawFlags);
+      if ((flags & ~0x1f) !== 0) {
+        fail(E.OPNOTSUPP);
+      }
+      const before = file.flags;
+      if ((flags & 0x10) !== 0) {
+        file.flags |= O.APPEND;
+      }
+      try {
+        return signed(offset) === -1n ? calls.writev(fd, pointer, count) : calls.pwritev(fd, pointer, count, offset);
+      } finally {
+        file.flags = before;
+      }
+    },
     openat: openAt,
     open: (path, flags, mode) => openAt(BigInt(AT_FDCWD), path, flags, mode),
     close: (fd) => {
@@ -749,7 +783,40 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, pr
     sync: () => 0n,
     syncfs: (fd) => (openFile(fd), 0n),
     fadvise64: (fd) => (openFile(fd), 0n),
-    flock: (fd) => (openFile(fd), 0n),
+    flock: (fd, operation) => {
+      const file = openFile(fd);
+      const kind = int(operation) & ~4;
+      if (kind === 8) {
+        unlock(file);
+        return 0n;
+      }
+      if (kind !== 1 && kind !== 2) {
+        fail(E.INVAL);
+      }
+      // A conversion gives up the old lock first.
+      unlock(file);
+      const take = () => {
+        const holders = (file.inode.locks ??= new Map());
+        if ([...holders.values()].some((held) => held === 2 || kind === 2)) {
+          return false;
+        }
+        holders.set(file, kind);
+        return true;
+      };
+      if (take()) {
+        return 0n;
+      }
+      if ((int(operation) & 4) !== 0) {
+        fail(E.AGAIN);
+      }
+      const again = async () => {
+        while (!take()) {
+          await (yieldThread() ?? new Promise((resolveLater) => setTimeout(resolveLater, 1)));
+        }
+        return 0n;
+      };
+      return again();
+    },
     fstat: (fd, out) => writeStat(openFile(fd).inode, out),
     newfstatat: (fd, path, out, flags) => writeStat(inodeFor(fd, path, int(flags)), out),
     statx: (fd, path, flags, _mask, out) => writeStatx(inodeFor(fd, path, int(flags)), out),
@@ -932,7 +999,20 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, pr
     symlink: (target, path) => calls.symlinkat(target, BigInt(AT_FDCWD), path),
     link: (from, to) => calls.linkat(BigInt(AT_FDCWD), from, BigInt(AT_FDCWD), to, 0n),
     pipe: (out) => calls.pipe2(out, 0n),
-    fcntl_dupfd_cloexec: (fd, from) => calls.fcntl(fd, 1030n, from),
+    clock_nanosleep: (clock, flags, asked, _left) => {
+      const spec = view(asked, 16n);
+      const seconds = spec.getBigInt64(0, true);
+      const nanoseconds = spec.getBigInt64(8, true);
+      if (seconds < 0n || nanoseconds < 0n || nanoseconds >= 1_000_000_000n) {
+        fail(E.INVAL);
+      }
+      let left = seconds * 1_000_000_000n + nanoseconds;
+      // An absolute time counts from the epoch of its clock.
+      if ((int(flags) & 1) !== 0) {
+        left -= int(clock) === 0 ? now() : BigInt(Math.round(performance.now() * 1e6));
+      }
+      return sleep(left > 0n ? left : 0n);
+    },
     // Both offsets are optional pointers, and a file without one moves its own.
     copy_file_range: (from, fromOffset, to, toOffset, length, _flags) => {
       const source = readable(from);
@@ -1032,6 +1112,12 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, pr
   };
 
   return {
+    flush() {
+      if (stdoutIsFile) {
+        writeOut(outputFile.inode.data.subarray(0, outputFile.inode.size));
+        outputFile.inode.size = 0;
+      }
+    },
     // Makes a directory and its parents, for the paths a program is given.
     makeDirectories(path) {
       let directory = root;
@@ -1046,7 +1132,9 @@ export function createLinux({ memory, stdin, writeOut, writeErr, yieldThread, pr
     },
     // Returns the result, or minus the error number. A call that has to wait returns a promise of it.
     call(name, args) {
-      const handler = Object.hasOwn(calls, name) ? calls[name] : null;
+      // The library names each `fcntl` after its command, which it also passes.
+      const known = name.startsWith("fcntl_") ? "fcntl" : name;
+      const handler = Object.hasOwn(calls, known) ? calls[known] : null;
       if (handler === null) {
         return -BigInt(E.NOSYS);
       }

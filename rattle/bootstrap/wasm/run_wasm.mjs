@@ -302,12 +302,17 @@ function spawnThread(entry, argument, rawStackSize) {
   return 1n;
 }
 
+function exitWith(status) {
+  linux.flush();
+  process.exit(status);
+}
+
 function fail(error) {
   if (error instanceof ExitSignal) {
-    process.exit(error.code);
+    exitWith(error.code);
   }
   console.error(error);
-  process.exit(4);
+  exitWith(4);
 }
 
 // Only a program that can start a thread exports `__thread_entry`, and only it needs JSPI.
@@ -341,7 +346,15 @@ const linux = createLinux({
   },
   writeOut: (bytes) => writeHost(1, bytes),
   writeErr: (bytes) => writeHost(2, bytes),
+  stdoutIsFile: process.env.RATTLE_STDOUT_FILE === "1",
   yieldThread: () => (threaded ? yieldThread() : undefined),
+  sleep: (nanoseconds) => {
+    if (threaded) {
+      return sleepFor(nanoseconds).then(() => 0n);
+    }
+    blockFor(nanoseconds);
+    return 0n;
+  },
 });
 
 // Puts the arguments and the environment in memory, and their bounds where the program reads them.
@@ -385,6 +398,9 @@ const imports = {
         new Uint8Array(memory.buffer, Number(namePointer), Number(nameLength)).slice(),
       );
       const result = linux.call(name, args);
+      if (process.env.RATTLE_TRACE_SYSCALLS === "2") {
+        console.error(name, args.join(" "), "->", String(result));
+      }
       if (result === -38n && process.env.RATTLE_TRACE_SYSCALLS) {
         console.error(`unsupported system call: ${name}`);
       }
@@ -439,6 +455,9 @@ const imports = {
     wake: wakeWord,
     yield: suspending(() => (threaded ? yieldThread() : undefined)),
     nanosleep: suspending((asked, _left) => {
+      if (asked === 0n) {
+        return -14n; // EFAULT
+      }
       const dv = new DataView(memory.buffer, Number(asked), 16);
       const nanoseconds = dv.getBigInt64(0, true) * 1_000_000_000n + dv.getBigInt64(8, true);
       if (dv.getBigInt64(8, true) < 0n || dv.getBigInt64(8, true) >= 1_000_000_000n || nanoseconds < 0n) {
@@ -495,12 +514,12 @@ if (threaded) {
   current.sp = instance.exports.__sp.value;
   current.tls = instance.exports.__tls.value;
   // `_start` always ends in `exit`, which `fail` turns into this process's status.
-  WebAssembly.promising(instance.exports._start)().then(() => process.exit(0), fail);
+  WebAssembly.promising(instance.exports._start)().then(() => exitWith(0), fail);
 } else {
   try {
     instance.exports._start();
   } catch (err) {
     fail(err);
   }
-  process.exit(0);
+  exitWith(0);
 }
