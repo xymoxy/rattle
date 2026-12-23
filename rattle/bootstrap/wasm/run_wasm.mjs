@@ -307,6 +307,65 @@ function exitWith(status) {
   process.exit(status);
 }
 
+// The bits of a finite float as `mantissa * 2^exponent`.
+const bitsOf = new DataView(new ArrayBuffer(8));
+
+function parts(x) {
+  bitsOf.setFloat64(0, x);
+  const bits = bitsOf.getBigUint64(0);
+  const exponent = Number((bits >> 52n) & 0x7ffn);
+  let mantissa = bits & 0xfffffffffffffn;
+  if (exponent !== 0) {
+    mantissa |= 1n << 52n;
+  }
+  return [bits >> 63n ? -mantissa : mantissa, Math.max(exponent, 1) - 1075];
+}
+
+// `a * b + c` computed exactly, then rounded once, to the nearest and to even.
+function fusedMultiplyAdd(a, b, c, precision, lowest, highest) {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) {
+    return a * b + c;
+  }
+  if (!Number.isFinite(c)) {
+    return c;
+  }
+  if (a === 0 || b === 0) {
+    return a * b + c;
+  }
+  const [am, ae] = parts(a);
+  const [bm, be] = parts(b);
+  const [cm, ce] = parts(c);
+  const productExponent = ae + be;
+  const low = Math.min(productExponent, ce);
+  let sum = ((am * bm) << BigInt(productExponent - low)) + (cm << BigInt(ce - low));
+  if (sum === 0n) {
+    return a * b + c;
+  }
+  const negative = sum < 0n;
+  sum = negative ? -sum : sum;
+  const length = sum.toString(2).length;
+  // The exponent of the last bit that the result keeps.
+  const last = Math.max(low + length - precision, lowest);
+  const drop = last - low;
+  let kept = drop > 0 ? sum >> BigInt(drop) : sum << BigInt(-drop);
+  if (drop > 0) {
+    const rest = sum - (kept << BigInt(drop));
+    const half = 1n << BigInt(drop - 1);
+    if (rest > half || (rest === half && (kept & 1n) === 1n)) {
+      kept += 1n;
+    }
+  }
+  let result = Number(kept);
+  if (last + kept.toString(2).length - 1 > highest) {
+    result = Infinity;
+  } else {
+    // Two steps, as the power alone can be out of range.
+    const first = Math.trunc(last / 2);
+    result = result * 2 ** first * 2 ** (last - first);
+  }
+  return negative ? -result : result;
+}
+
 function fail(error) {
   if (error instanceof ExitSignal) {
     exitWith(error.code);
@@ -487,6 +546,8 @@ const imports = {
     fmodf(a, b) {
       return Math.fround(a % b);
     },
+    fma: (a, b, c) => fusedMultiplyAdd(a, b, c, 53, -1074, 1023),
+    fmaf: (a, b, c) => fusedMultiplyAdd(a, b, c, 24, -149, 127),
   },
 };
 

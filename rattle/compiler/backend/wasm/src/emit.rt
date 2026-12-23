@@ -5,7 +5,7 @@
 
 use crate::enc::*;
 use crate::{
-    CalleeKey, GLOBAL_SP, IMPORT_CLOCK_GETTIME_FN, IMPORT_EXIT_FN, IMPORT_FMOD_FN, IMPORT_FMODF_FN,
+    CalleeKey, GLOBAL_SP, IMPORT_CLOCK_GETTIME_FN, IMPORT_EXIT_FN, IMPORT_FMOD_FN, IMPORT_FMA_FN, IMPORT_FMAF_FN, IMPORT_FMODF_FN,
     IMPORT_GETRANDOM_FN, IMPORT_GETAFFINITY_FN, IMPORT_GETTID_FN, IMPORT_NANOSLEEP_FN,
     IMPORT_SPAWN_FN, IMPORT_SYSCALL_FN, IMPORT_WAIT_FN, IMPORT_WAKE_FN, IMPORT_YIELD_FN, GLOBAL_TLS, IMPORT_MMAP_FN, IMPORT_MREMAP_FN, IMPORT_MUNMAP_FN, IMPORT_WRITE_FN,
     ModuleState, TABLE_HEAD, align_up, is_word_type, materialize_static, materialize_tls,
@@ -1265,6 +1265,105 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         Ok(())
     }
 
+    /// A local of this function that the MIR doesn't have, to hold one lane.
+    #[partial]
+    fn virtual_local(&mut self, ty: Concrete) -> Local {
+        let valtype = self.ty_valtype(ty);
+        let size = self.ty_size(ty);
+        let wasm_idx = self.alloc_extra_local(valtype);
+        self.locals.push(LocalInfo { wasm_idx, valtype, ty, size, is_word: true });
+        (self.locals.len() - 1) as Local
+    }
+
+    fn operand_ty(&self, op: Operand) -> Result<Concrete, String> {
+        match op {
+            Operand::Copy(l) => Ok(self.local_info(l).ty),
+            Operand::Constant(ty, _) | Operand::WideConstant(ty, _) => self.resolve_ty(ty),
+        }
+    }
+
+    /// Puts lane `index` of a vector in `into`.
+    #[partial]
+    fn load_lane(&mut self, op: Operand, index: u64, into: Local) -> Result<(), String> {
+        let info = self.local_info(into);
+        let size = info.size;
+        let signed = self.ty_signed(info.ty);
+        let _ = self.emit_operand_i64(op)?;
+        emit_load_sized(&mut self.code, size, signed, index.wrapping_mul(size));
+        self.coerce_valtype(VAL_I64, info.valtype);
+        emit_local_set(&mut self.code, info.wasm_idx);
+        Ok(())
+    }
+
+    /// The operand for one lane of `op`. A scalar stands for itself in every lane.
+    #[partial]
+    fn lane_operand(&mut self, op: Operand, index: u64, made: &mut Option<Local>) -> Result<Operand, String> {
+        let ty = self.operand_ty(op)?;
+        let View::Simd(lane_ty, _) = self.types.view(ty) else {
+            return Ok(op);
+        };
+        let lane = match *made {
+            Some(lane) => lane,
+            None => self.virtual_local(lane_ty),
+        };
+        *made = Some(lane);
+        self.load_lane(op, index, lane)?;
+        Ok(Operand::Copy(lane))
+    }
+
+    /// Computes a vector one lane at a time, as the scalar operation does.
+    #[partial]
+    fn emit_lanes(&mut self, dst: LocalInfo, inner: Rvalue<'_>, all_ones: bool, lane_ty: Concrete, count: u64) -> Result<(), String> {
+        let size = self.ty_size(lane_ty).max(1);
+        let out_ty = if all_ones { Concrete::scalar(Ty::Bool) } else { lane_ty };
+        let out = self.virtual_local(out_ty);
+        let out_info = self.local_info(out);
+        let mut first = None;
+        let mut second = None;
+        let mut third = None;
+        let mut i: u64 = 0;
+        while i < count {
+            let lane = match &inner {
+                Rvalue::Operand(a) => Rvalue::Operand(self.lane_operand(*a, i, &mut first)?),
+                Rvalue::Unary(op, ty, a) => Rvalue::Unary(*op, *ty, self.lane_operand(*a, i, &mut first)?),
+                Rvalue::Binary(op, ty, a, b) => {
+                    let a = self.lane_operand(*a, i, &mut first)?;
+                    Rvalue::Binary(*op, *ty, a, self.lane_operand(*b, i, &mut second)?)
+                }
+                Rvalue::MulAdd(mode, ty, a, b, c) => {
+                    let a = self.lane_operand(*a, i, &mut first)?;
+                    let b = self.lane_operand(*b, i, &mut second)?;
+                    Rvalue::MulAdd(*mode, *ty, a, b, self.lane_operand(*c, i, &mut third)?)
+                }
+                Rvalue::Cast(from, to, a) => Rvalue::Cast(*from, *to, self.lane_operand(*a, i, &mut first)?),
+                Rvalue::TruncatingCast(from, to, a) => {
+                    Rvalue::TruncatingCast(*from, *to, self.lane_operand(*a, i, &mut first)?)
+                }
+                Rvalue::SaturatingCast(from, to, a) => {
+                    Rvalue::SaturatingCast(*from, *to, self.lane_operand(*a, i, &mut first)?)
+                }
+                Rvalue::RoundingCast(mode, from, to, a) => {
+                    Rvalue::RoundingCast(*mode, *from, *to, self.lane_operand(*a, i, &mut first)?)
+                }
+                Rvalue::BitCast(from, to, a) => Rvalue::BitCast(*from, *to, self.lane_operand(*a, i, &mut first)?),
+                Rvalue::ChooseBits(format, a) => Rvalue::ChooseBits(*format, self.lane_operand(*a, i, &mut first)?),
+                _ => return Err(String::from("wasm64: unsupported VectorOp::EachLane inner rvalue")),
+            };
+            self.emit_rvalue(out, lane)?;
+            emit_local_get(&mut self.code, dst.wasm_idx);
+            emit_local_get(&mut self.code, out_info.wasm_idx);
+            self.coerce_valtype(out_info.valtype, VAL_I64);
+            if all_ones {
+                // A mask's lane is all ones where the comparison holds.
+                emit_i64_const(&mut self.code, -1);
+                self.code.push(OP_I64_MUL);
+            }
+            emit_store_sized(&mut self.code, size, i.wrapping_mul(size));
+            i = i.wrapping_add(1);
+        }
+        Ok(())
+    }
+
     #[partial]
     fn emit_simd16_operand(&mut self, op: Operand) -> Result<(), String> {
         let op_ty = match op {
@@ -1339,10 +1438,23 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             mir::VectorOp::FromArray(a)
             | mir::VectorOp::ToArray(a)
             | mir::VectorOp::Reinterpret(a) => {
+                // A small array is a value, and a vector of the same bytes is in memory.
+                let source_ty = self.operand_ty(a)?;
+                let source_is_word = is_word_type(self.types, source_ty);
                 if dst_info.is_word {
-                    let (svt, _) = self.emit_operand(a)?;
-                    self.coerce_valtype(svt, dst_info.valtype);
+                    if source_is_word {
+                        let (svt, _) = self.emit_operand(a)?;
+                        self.coerce_valtype(svt, dst_info.valtype);
+                    } else {
+                        let _ = self.emit_operand_i64(a)?;
+                        emit_load_sized(&mut self.code, dst_info.size, false, 0);
+                        self.coerce_valtype(VAL_I64, dst_info.valtype);
+                    }
                     emit_local_set(&mut self.code, dst_info.wasm_idx);
+                } else if source_is_word {
+                    emit_local_get(&mut self.code, dst_info.wasm_idx);
+                    let _ = self.emit_operand_i64(a)?;
+                    emit_store_sized(&mut self.code, dst_info.size, 0);
                 } else {
                     let _ = self.emit_operand_i64(a)?;
                     emit_local_set(&mut self.code, self.scratch0);
@@ -1471,8 +1583,8 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                                     _ => signed,
                                 };
                                 let simd_sub: Option<(u64, bool)> = match bop {
-                                    BinaryOp::Add(_) => Some((SIMD_I8X16_ADD, false)),
-                                    BinaryOp::Sub(_) => Some((SIMD_I8X16_SUB, false)),
+                                    BinaryOp::Add(Mode::Wrapping) => Some((SIMD_I8X16_ADD, false)),
+                                    BinaryOp::Sub(Mode::Wrapping) => Some((SIMD_I8X16_SUB, false)),
                                     BinaryOp::BitAnd => Some((SIMD_V128_AND, false)),
                                     BinaryOp::BitOr => Some((SIMD_V128_OR, false)),
                                     BinaryOp::BitXor => Some((SIMD_V128_XOR, false)),
@@ -1495,13 +1607,6 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                                     }
                                 }
                             }
-                            Rvalue::Unary(UnaryOp::Neg, _, a) if !all_ones => {
-                                emit_local_get(&mut self.code, dst_info.wasm_idx);
-                                self.emit_simd16_operand(a)?;
-                                emit_simd(&mut self.code, SIMD_I8X16_NEG);
-                                emit_v128_store(&mut self.code, 0);
-                                return Ok(());
-                            }
                             Rvalue::Unary(UnaryOp::Not, _, a) if !all_ones && width == 8 => {
                                 emit_local_get(&mut self.code, dst_info.wasm_idx);
                                 self.emit_simd16_operand(a)?;
@@ -1512,333 +1617,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                             _ => {}
                         }
                     }
-                    let la = self.alloc_extra_local(VAL_I64);
-                    let lb = self.alloc_extra_local(VAL_I64);
-                    let mut i: u64 = 0;
-                    while i < count {
-                        let off = i.wrapping_mul(lsz);
-                        emit_local_get(&mut self.code, dst_info.wasm_idx);
-                        match inner {
-                            Rvalue::Operand(splat_op) => {
-                                self.load_lane_i64(splat_op, i, la)?;
-                                emit_local_get(&mut self.code, la);
-                            }
-                            Rvalue::Binary(bop, ty, a, b_op) => {
-                                let bc = self.resolve_ty(ty).unwrap_or(lane_ty);
-                                let is_flt = matches!(self.types.view(bc), View::Scalar(Ty::Float(_) | Ty::MaybeNan(_)));
-                                let (bw, bs) = match self.types.view(bc) {
-                                    View::Scalar(s) => scalar_int_info(s).unwrap_or((width, signed)),
-                                    _ => (width, signed),
-                                };
-                                self.load_lane_i64(a, i, la)?;
-                                self.load_lane_i64(b_op, i, lb)?;
-                                if is_flt {
-                                    let is_f64 = self.ty_size(bc) == 8;
-                                    if is_f64 {
-                                        emit_local_get(&mut self.code, la);
-                                        self.code.push(OP_F64_REINTERPRET_I64);
-                                        emit_local_get(&mut self.code, lb);
-                                        self.code.push(OP_F64_REINTERPRET_I64);
-                                    } else {
-                                        emit_local_get(&mut self.code, la);
-                                        self.code.push(OP_I32_WRAP_I64);
-                                        self.code.push(OP_F32_REINTERPRET_I32);
-                                        emit_local_get(&mut self.code, lb);
-                                        self.code.push(OP_I32_WRAP_I64);
-                                        self.code.push(OP_F32_REINTERPRET_I32);
-                                    }
-                                    let is_cmp = match bop {
-                                        BinaryOp::Eq => { self.code.push(if is_f64 { OP_F64_EQ } else { OP_F32_EQ }); true }
-                                        BinaryOp::Ne => { self.code.push(if is_f64 { OP_F64_NE } else { OP_F32_NE }); true }
-                                        BinaryOp::Lt => { self.code.push(if is_f64 { OP_F64_LT } else { OP_F32_LT }); true }
-                                        BinaryOp::Le => { self.code.push(if is_f64 { OP_F64_LE } else { OP_F32_LE }); true }
-                                        BinaryOp::Gt => { self.code.push(if is_f64 { OP_F64_GT } else { OP_F32_GT }); true }
-                                        BinaryOp::Ge => { self.code.push(if is_f64 { OP_F64_GE } else { OP_F32_GE }); true }
-                                        _ => false,
-                                    };
-                                    if is_cmp {
-                                        self.code.push(OP_I64_EXTEND_I32_U);
-                                    } else {
-                                        match bop {
-                                            BinaryOp::Add(_) => self.code.push(if is_f64 { OP_F64_ADD } else { OP_F32_ADD }),
-                                            BinaryOp::Sub(_) => self.code.push(if is_f64 { OP_F64_SUB } else { OP_F32_SUB }),
-                                            BinaryOp::Mul(_) => self.code.push(if is_f64 { OP_F64_MUL } else { OP_F32_MUL }),
-                                            BinaryOp::Div(_) => self.code.push(if is_f64 { OP_F64_DIV } else { OP_F32_DIV }),
-                                            BinaryOp::Rem(_) => emit_call(&mut self.code, if is_f64 { IMPORT_FMOD_FN } else { IMPORT_FMODF_FN }),
-                                            BinaryOp::Min(_) | BinaryOp::Minimum(_) => self.code.push(if is_f64 { OP_F64_MIN } else { OP_F32_MIN }),
-                                            BinaryOp::Max(_) | BinaryOp::Maximum(_) => self.code.push(if is_f64 { OP_F64_MAX } else { OP_F32_MAX }),
-                                            BinaryOp::CopySign => self.code.push(if is_f64 { OP_F64_COPYSIGN } else { OP_F32_COPYSIGN }),
-                                            _ => return Err(String::from("wasm64: unsupported float VectorOp::EachLane binary op")),
-                                        }
-                                        if is_f64 {
-                                            self.code.push(OP_I64_REINTERPRET_F64);
-                                        } else {
-                                            self.code.push(OP_I32_REINTERPRET_F32);
-                                            self.code.push(OP_I64_EXTEND_I32_U);
-                                        }
-                                    }
-                                } else {
-                                    emit_local_get(&mut self.code, la);
-                                    emit_local_get(&mut self.code, lb);
-                                    match bop {
-                                        BinaryOp::Add(_) => { self.code.push(OP_I64_ADD); emit_mask_i64(&mut self.code, bw, bs); }
-                                        BinaryOp::Sub(_) => { self.code.push(OP_I64_SUB); emit_mask_i64(&mut self.code, bw, bs); }
-                                        BinaryOp::Mul(_) => { self.code.push(OP_I64_MUL); emit_mask_i64(&mut self.code, bw, bs); }
-                                        BinaryOp::BitAnd => self.code.push(OP_I64_AND),
-                                        BinaryOp::BitOr => self.code.push(OP_I64_OR),
-                                        BinaryOp::BitXor => self.code.push(OP_I64_XOR),
-                                        BinaryOp::Shl(_) => { self.code.push(OP_I64_SHL); emit_mask_i64(&mut self.code, bw, bs); }
-                                        BinaryOp::Shr(_) => self.code.push(if bs { OP_I64_SHR_S } else { OP_I64_SHR_U }),
-                                        BinaryOp::Eq => { self.code.push(OP_I64_EQ); self.code.push(OP_I64_EXTEND_I32_U); }
-                                        BinaryOp::Ne => { self.code.push(OP_I64_NE); self.code.push(OP_I64_EXTEND_I32_U); }
-                                        BinaryOp::Lt => { self.code.push(if bs { OP_I64_LT_S } else { OP_I64_LT_U }); self.code.push(OP_I64_EXTEND_I32_U); }
-                                        BinaryOp::Le => { self.code.push(if bs { OP_I64_LE_S } else { OP_I64_LE_U }); self.code.push(OP_I64_EXTEND_I32_U); }
-                                        BinaryOp::Gt => { self.code.push(if bs { OP_I64_GT_S } else { OP_I64_GT_U }); self.code.push(OP_I64_EXTEND_I32_U); }
-                                        BinaryOp::Ge => { self.code.push(if bs { OP_I64_GE_S } else { OP_I64_GE_U }); self.code.push(OP_I64_EXTEND_I32_U); }
-                                        BinaryOp::Div(_) => { self.code.push(if bs { OP_I64_DIV_S } else { OP_I64_DIV_U }); emit_mask_i64(&mut self.code, bw, bs); }
-                                        BinaryOp::Rem(_) => { self.code.push(if bs { OP_I64_REM_S } else { OP_I64_REM_U }); emit_mask_i64(&mut self.code, bw, bs); }
-                                        BinaryOp::BitNand => { self.code.push(OP_I64_AND); emit_i64_const(&mut self.code, -1); self.code.push(OP_I64_XOR); emit_mask_i64(&mut self.code, bw, bs); }
-                                        BinaryOp::RotateLeft => { self.code.push(OP_I64_ROTL); emit_mask_i64(&mut self.code, bw, bs); }
-                                        BinaryOp::RotateRight => { self.code.push(OP_I64_ROTR); emit_mask_i64(&mut self.code, bw, bs); }
-                                        BinaryOp::Min(_) | BinaryOp::Minimum(_) => {
-                                            emit_local_get(&mut self.code, la);
-                                            emit_local_get(&mut self.code, lb);
-                                            self.code.push(if bs { OP_I64_LT_S } else { OP_I64_LT_U });
-                                            self.code.push(OP_SELECT);
-                                        }
-                                        BinaryOp::Max(_) | BinaryOp::Maximum(_) => {
-                                            emit_local_get(&mut self.code, la);
-                                            emit_local_get(&mut self.code, lb);
-                                            self.code.push(if bs { OP_I64_GT_S } else { OP_I64_GT_U });
-                                            self.code.push(OP_SELECT);
-                                        }
-                                        _ => return Err(String::from("wasm64: unsupported VectorOp::EachLane binary op")),
-                                    }
-                                }
-                            }
-                            Rvalue::Unary(uop, ty, a) => {
-                                let uc = self.resolve_ty(ty).unwrap_or(lane_ty);
-                                let is_flt = matches!(self.types.view(uc), View::Scalar(Ty::Float(_) | Ty::MaybeNan(_)));
-                                let (uw, us) = match self.types.view(uc) {
-                                    View::Scalar(s) => scalar_int_info(s).unwrap_or((width, signed)),
-                                    _ => (width, signed),
-                                };
-                                self.load_lane_i64(a, i, la)?;
-                                if is_flt {
-                                    let is_f64 = self.ty_size(uc) == 8;
-                                    if is_f64 {
-                                        emit_local_get(&mut self.code, la);
-                                        self.code.push(OP_F64_REINTERPRET_I64);
-                                    } else {
-                                        emit_local_get(&mut self.code, la);
-                                        self.code.push(OP_I32_WRAP_I64);
-                                        self.code.push(OP_F32_REINTERPRET_I32);
-                                    }
-                                    match uop {
-                                        UnaryOp::Neg => self.code.push(if is_f64 { OP_F64_NEG } else { OP_F32_NEG }),
-                                        UnaryOp::Abs(_) => self.code.push(if is_f64 { OP_F64_ABS } else { OP_F32_ABS }),
-                                        UnaryOp::Sqrt(_) => self.code.push(if is_f64 { OP_F64_SQRT } else { OP_F32_SQRT }),
-                                        UnaryOp::IsNan => {
-                                            let fvt = if is_f64 { VAL_F64 } else { VAL_F32 };
-                                            let ft = self.alloc_extra_local(fvt);
-                                            emit_local_tee(&mut self.code, ft);
-                                            emit_local_get(&mut self.code, ft);
-                                            self.code.push(if is_f64 { OP_F64_NE } else { OP_F32_NE });
-                                            self.code.push(OP_I64_EXTEND_I32_U);
-                                        }
-                                        UnaryOp::ToWhole(_, r) => {
-                                            let opcode = match (is_f64, r) {
-                                                (false, Rounding::TowardZero) => OP_F32_TRUNC,
-                                                (false, Rounding::TowardNegative) => OP_F32_FLOOR,
-                                                (false, Rounding::TowardPositive) => OP_F32_CEIL,
-                                                (false, _) => OP_F32_NEAREST,
-                                                (true, Rounding::TowardZero) => OP_F64_TRUNC,
-                                                (true, Rounding::TowardNegative) => OP_F64_FLOOR,
-                                                (true, Rounding::TowardPositive) => OP_F64_CEIL,
-                                                (true, _) => OP_F64_NEAREST,
-                                            };
-                                            self.code.push(opcode);
-                                        }
-                                        UnaryOp::Canonical => {}
-                                        _ => return Err(String::from("wasm64: unsupported float VectorOp::EachLane unary op")),
-                                    }
-                                    if !matches!(uop, UnaryOp::IsNan) {
-                                        if is_f64 {
-                                            self.code.push(OP_I64_REINTERPRET_F64);
-                                        } else {
-                                            self.code.push(OP_I32_REINTERPRET_F32);
-                                            self.code.push(OP_I64_EXTEND_I32_U);
-                                        }
-                                    }
-                                } else {
-                                    match uop {
-                                        UnaryOp::Neg => {
-                                            emit_i64_const(&mut self.code, 0);
-                                            emit_local_get(&mut self.code, la);
-                                            self.code.push(OP_I64_SUB);
-                                            emit_mask_i64(&mut self.code, uw, us);
-                                        }
-                                        UnaryOp::Not => {
-                                            emit_local_get(&mut self.code, la);
-                                            emit_i64_const(&mut self.code, if uw == 1 { 1 } else { -1 });
-                                            self.code.push(OP_I64_XOR);
-                                            if uw != 1 { emit_mask_i64(&mut self.code, uw, us); }
-                                        }
-                                        UnaryOp::Abs(_) => {
-                                            emit_local_get(&mut self.code, la);
-                                            emit_i64_const(&mut self.code, 0);
-                                            emit_local_get(&mut self.code, la);
-                                            self.code.push(OP_I64_SUB);
-                                            emit_local_get(&mut self.code, la);
-                                            emit_i64_const(&mut self.code, 0);
-                                            self.code.push(OP_I64_GE_S);
-                                            self.code.push(OP_SELECT);
-                                            emit_mask_i64(&mut self.code, uw, us);
-                                        }
-                                        UnaryOp::LeadingZeros => {
-                                            emit_local_get(&mut self.code, la);
-                                            if uw < 64 { emit_mask_i64(&mut self.code, uw, false); }
-                                            self.code.push(OP_I64_CLZ);
-                                            if uw < 64 {
-                                                emit_i64_const(&mut self.code, (64u32.wrapping_sub(uw)) as i64);
-                                                self.code.push(OP_I64_SUB);
-                                            }
-                                        }
-                                        UnaryOp::TrailingZeros => {
-                                            emit_local_get(&mut self.code, la);
-                                            if uw < 64 {
-                                                emit_i64_const(&mut self.code, 1i64 << (uw as i64));
-                                                self.code.push(OP_I64_OR);
-                                            }
-                                            self.code.push(OP_I64_CTZ);
-                                        }
-                                        UnaryOp::CountOnes => {
-                                            emit_local_get(&mut self.code, la);
-                                            if uw < 64 { emit_mask_i64(&mut self.code, uw, false); }
-                                            self.code.push(OP_I64_POPCNT);
-                                        }
-                                        UnaryOp::SwapBytes => {
-                                            let acc = self.alloc_extra_local(VAL_I64);
-                                            let nbytes = (uw / 8).max(1);
-                                            emit_i64_const(&mut self.code, 0);
-                                            emit_local_set(&mut self.code, acc);
-                                            let mut b: u32 = 0;
-                                            while b < nbytes {
-                                                let sh_in = (b * 8) as i64;
-                                                let sh_out = ((nbytes - 1 - b) * 8) as i64;
-                                                emit_local_get(&mut self.code, acc);
-                                                emit_local_get(&mut self.code, la);
-                                                if sh_in > 0 {
-                                                    emit_i64_const(&mut self.code, sh_in);
-                                                    self.code.push(OP_I64_SHR_U);
-                                                }
-                                                emit_i64_const(&mut self.code, 0xFF);
-                                                self.code.push(OP_I64_AND);
-                                                if sh_out > 0 {
-                                                    emit_i64_const(&mut self.code, sh_out);
-                                                    self.code.push(OP_I64_SHL);
-                                                }
-                                                self.code.push(OP_I64_OR);
-                                                emit_local_set(&mut self.code, acc);
-                                                b = b.wrapping_add(1);
-                                            }
-                                            emit_local_get(&mut self.code, acc);
-                                            emit_mask_i64(&mut self.code, uw, us);
-                                        }
-                                        UnaryOp::ReverseBits => {
-                                            let acc = self.alloc_extra_local(VAL_I64);
-                                            let cnt = self.alloc_extra_local(VAL_I64);
-                                            emit_i64_const(&mut self.code, 0);
-                                            emit_local_set(&mut self.code, acc);
-                                            emit_i64_const(&mut self.code, uw as i64);
-                                            emit_local_set(&mut self.code, cnt);
-                                            emit_block_void(&mut self.code);
-                                            emit_loop_void(&mut self.code);
-                                            emit_local_get(&mut self.code, cnt);
-                                            self.code.push(OP_I64_EQZ);
-                                            emit_br_if(&mut self.code, 1);
-                                            emit_local_get(&mut self.code, acc);
-                                            emit_i64_const(&mut self.code, 1);
-                                            self.code.push(OP_I64_SHL);
-                                            emit_local_get(&mut self.code, la);
-                                            emit_i64_const(&mut self.code, 1);
-                                            self.code.push(OP_I64_AND);
-                                            self.code.push(OP_I64_OR);
-                                            emit_local_set(&mut self.code, acc);
-                                            emit_local_get(&mut self.code, la);
-                                            emit_i64_const(&mut self.code, 1);
-                                            self.code.push(OP_I64_SHR_U);
-                                            emit_local_set(&mut self.code, la);
-                                            emit_local_get(&mut self.code, cnt);
-                                            emit_i64_const(&mut self.code, 1);
-                                            self.code.push(OP_I64_SUB);
-                                            emit_local_set(&mut self.code, cnt);
-                                            emit_br(&mut self.code, 0);
-                                            self.code.push(OP_END);
-                                            self.code.push(OP_END);
-                                            emit_local_get(&mut self.code, acc);
-                                            emit_mask_i64(&mut self.code, uw, us);
-                                        }
-                                        _ => return Err(String::from("wasm64: unsupported VectorOp::EachLane unary op")),
-                                    }
-                                }
-                            }
-                            Rvalue::Cast(_, _, a)
-                            | Rvalue::TruncatingCast(_, _, a)
-                            | Rvalue::SaturatingCast(_, _, a)
-                            | Rvalue::RoundingCast(_, _, _, a)
-                            | Rvalue::BitCast(_, _, a)
-                            | Rvalue::ChooseBits(_, a) => {
-                                self.load_lane_i64(a, i, la)?;
-                                emit_local_get(&mut self.code, la);
-                                emit_mask_i64(&mut self.code, width, signed);
-                            }
-                            Rvalue::MulAdd(_, ty, a, b_op, c_op) => {
-                                let mc = self.resolve_ty(ty).unwrap_or(lane_ty);
-                                let is_f32 = matches!(self.ty_valtype(mc), VAL_F32);
-                                let lc = self.alloc_extra_local(VAL_I64);
-                                self.load_lane_i64(a, i, la)?;
-                                self.load_lane_i64(b_op, i, lb)?;
-                                self.load_lane_i64(c_op, i, lc)?;
-                                if is_f32 {
-                                    emit_local_get(&mut self.code, la);
-                                    self.code.push(OP_I32_WRAP_I64);
-                                    self.code.push(OP_F32_REINTERPRET_I32);
-                                    emit_local_get(&mut self.code, lb);
-                                    self.code.push(OP_I32_WRAP_I64);
-                                    self.code.push(OP_F32_REINTERPRET_I32);
-                                    self.code.push(OP_F32_MUL);
-                                    emit_local_get(&mut self.code, lc);
-                                    self.code.push(OP_I32_WRAP_I64);
-                                    self.code.push(OP_F32_REINTERPRET_I32);
-                                    self.code.push(OP_F32_ADD);
-                                    self.code.push(OP_I32_REINTERPRET_F32);
-                                    self.code.push(OP_I64_EXTEND_I32_U);
-                                } else {
-                                    emit_local_get(&mut self.code, la);
-                                    self.code.push(OP_F64_REINTERPRET_I64);
-                                    emit_local_get(&mut self.code, lb);
-                                    self.code.push(OP_F64_REINTERPRET_I64);
-                                    self.code.push(OP_F64_MUL);
-                                    emit_local_get(&mut self.code, lc);
-                                    self.code.push(OP_F64_REINTERPRET_I64);
-                                    self.code.push(OP_F64_ADD);
-                                    self.code.push(OP_I64_REINTERPRET_F64);
-                                }
-                            }
-                            _ => return Err(String::from("wasm64: unsupported VectorOp::EachLane inner rvalue")),
-                        }
-                        if all_ones {
-                            // Convert bool (0/1) to all-zeros / all-ones mask (0 / -1)
-                            emit_i64_const(&mut self.code, 0);
-                            self.code.push(OP_I64_NE);
-                            self.code.push(OP_I64_EXTEND_I32_U);
-                            emit_i64_const(&mut self.code, -1);
-                            self.code.push(OP_I64_MUL);
-                        }
-                        emit_store_sized(&mut self.code, lsz, off);
-                        i = i.wrapping_add(1);
-                    }
+                    self.emit_lanes(dst_info, inner, all_ones, lane_ty, count)?;
                 }
                 Ok(())
             }
@@ -1903,81 +1682,29 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         View::Scalar(s) => scalar_int_info(s).unwrap_or((lsz.wrapping_mul(8) as u32, false)),
                         _ => (lsz.wrapping_mul(8) as u32, false),
                     };
-                    let is_float = matches!(self.types.view(lane_ty), View::Scalar(Ty::Float(_) | Ty::MaybeNan(_)));
-                    let is_f64 = lsz == 8;
-                    let acc = self.alloc_extra_local(VAL_I64);
-                    let lane = self.alloc_extra_local(VAL_I64);
-                    let _ = self.emit_operand_i64(start_op)?;
-                    emit_local_set(&mut self.code, acc);
+                    let View::Scalar(scalar) = self.types.view(lane_ty) else {
+                        return Err(String::from("wasm64: a fold over lanes that are not scalars"));
+                    };
+                    let total = self.virtual_local(lane_ty);
+                    let lane = self.virtual_local(lane_ty);
+                    let total_info = self.local_info(total);
+                    let (start_vt, _) = self.emit_operand(start_op)?;
+                    self.coerce_valtype(start_vt, total_info.valtype);
+                    emit_local_set(&mut self.code, total_info.wasm_idx);
                     let mut i: u64 = 0;
                     while i < count {
-                        self.load_lane_i64(vec_op, i, lane)?;
-                        if is_float {
-                            if is_f64 {
-                                emit_local_get(&mut self.code, acc);
-                                self.code.push(OP_F64_REINTERPRET_I64);
-                                emit_local_get(&mut self.code, lane);
-                                self.code.push(OP_F64_REINTERPRET_I64);
-                                match bop {
-                                    BinaryOp::Add(_) => self.code.push(OP_F64_ADD),
-                                    BinaryOp::Mul(_) => self.code.push(OP_F64_MUL),
-                                    BinaryOp::Min(_) | BinaryOp::Minimum(_) => self.code.push(OP_F64_MIN),
-                                    BinaryOp::Max(_) | BinaryOp::Maximum(_) => self.code.push(OP_F64_MAX),
-                                    _ => return Err(String::from("wasm64: unsupported float VectorOp::Fold op")),
-                                }
-                                self.code.push(OP_I64_REINTERPRET_F64);
-                            } else {
-                                emit_local_get(&mut self.code, acc);
-                                self.code.push(OP_I32_WRAP_I64);
-                                self.code.push(OP_F32_REINTERPRET_I32);
-                                emit_local_get(&mut self.code, lane);
-                                self.code.push(OP_I32_WRAP_I64);
-                                self.code.push(OP_F32_REINTERPRET_I32);
-                                match bop {
-                                    BinaryOp::Add(_) => self.code.push(OP_F32_ADD),
-                                    BinaryOp::Mul(_) => self.code.push(OP_F32_MUL),
-                                    BinaryOp::Min(_) | BinaryOp::Minimum(_) => self.code.push(OP_F32_MIN),
-                                    BinaryOp::Max(_) | BinaryOp::Maximum(_) => self.code.push(OP_F32_MAX),
-                                    _ => return Err(String::from("wasm64: unsupported float VectorOp::Fold op")),
-                                }
-                                self.code.push(OP_I32_REINTERPRET_F32);
-                                self.code.push(OP_I64_EXTEND_I32_U);
-                            }
-                        } else {
-                            emit_local_get(&mut self.code, acc);
-                            emit_local_get(&mut self.code, lane);
-                            match bop {
-                                BinaryOp::Add(_) => { self.code.push(OP_I64_ADD); emit_mask_i64(&mut self.code, width, signed); }
-                                BinaryOp::Sub(_) => { self.code.push(OP_I64_SUB); emit_mask_i64(&mut self.code, width, signed); }
-                                BinaryOp::Mul(_) => { self.code.push(OP_I64_MUL); emit_mask_i64(&mut self.code, width, signed); }
-                                BinaryOp::BitAnd => self.code.push(OP_I64_AND),
-                                BinaryOp::BitOr => self.code.push(OP_I64_OR),
-                                BinaryOp::BitXor => self.code.push(OP_I64_XOR),
-                                BinaryOp::Min(_) | BinaryOp::Minimum(_) => {
-                                    emit_local_get(&mut self.code, acc);
-                                    emit_local_get(&mut self.code, lane);
-                                    self.code.push(if signed { OP_I64_LT_S } else { OP_I64_LT_U });
-                                    self.code.push(OP_SELECT);
-                                }
-                                BinaryOp::Max(_) | BinaryOp::Maximum(_) => {
-                                    emit_local_get(&mut self.code, acc);
-                                    emit_local_get(&mut self.code, lane);
-                                    self.code.push(if signed { OP_I64_GT_S } else { OP_I64_GT_U });
-                                    self.code.push(OP_SELECT);
-                                }
-                                _ => return Err(String::from("wasm64: unsupported int VectorOp::Fold op")),
-                            }
-                        }
-                        emit_local_set(&mut self.code, acc);
+                        self.load_lane(vec_op, i, lane)?;
+                        self.emit_binary(total, bop, scalar, Operand::Copy(total), Operand::Copy(lane))?;
                         i = i.wrapping_add(1);
                     }
                     if dst_info.is_word {
-                        emit_local_get(&mut self.code, acc);
-                        self.coerce_valtype(VAL_I64, dst_info.valtype);
+                        emit_local_get(&mut self.code, total_info.wasm_idx);
+                        self.coerce_valtype(total_info.valtype, dst_info.valtype);
                         emit_local_set(&mut self.code, dst_info.wasm_idx);
                     } else {
                         emit_local_get(&mut self.code, dst_info.wasm_idx);
-                        emit_local_get(&mut self.code, acc);
+                        emit_local_get(&mut self.code, total_info.wasm_idx);
+                        self.coerce_valtype(total_info.valtype, VAL_I64);
                         emit_store_sized(&mut self.code, dst_info.size.max(1), 0);
                     }
                 }
@@ -2453,7 +2180,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         emit_i64_const(&mut self.code, tag_val as i64);
                         emit_local_set(&mut self.code, dst_info.wasm_idx);
                         packed = true;
-                    } else if fields.len() == 1 && !has_tag {
+                    } else if fields.len() == 1 && !has_tag && field_meta.get(0).map(|(_, t)| is_word_type(self.types, *t)).unwrap_or(true) {
                         if let Some(fop) = fields.clone().next() {
                             let (src_vt, _) = self.emit_operand(fop)?;
                             self.coerce_valtype(src_vt, dst_info.valtype);
@@ -2479,10 +2206,18 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                         for fop in fields.clone() {
                             let (foff, fty) = field_meta.get(field_idx).copied().unwrap_or((0, c));
                             let fsz = self.ty_size(fty);
-                            if fsz > 0 {
+                            if fsz > 0 && is_word_type(self.types, fty) {
                                 emit_local_get(&mut self.code, tmp);
                                 let _ = self.emit_operand_i64(fop)?;
                                 emit_store_sized(&mut self.code, fsz, foff);
+                            } else if fsz > 0 {
+                                emit_local_get(&mut self.code, tmp);
+                                emit_i64_const(&mut self.code, foff as i64);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_set(&mut self.code, self.scratch0);
+                                let _ = self.emit_operand_i64(fop)?;
+                                emit_local_set(&mut self.code, self.scratch1);
+                                emit_copy_bytes(&mut self.code, self.scratch0, self.scratch1, fsz);
                             }
                             field_idx = field_idx.wrapping_add(1);
                         }
@@ -2547,7 +2282,16 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     .try_shape(src_ty)
                     .and_then(|s| s.offset(variant, field as u64))
                     .unwrap_or(0);
-                if src_is_word {
+                if src_is_word && !dst_info.is_word {
+                    // A vector in a small aggregate: from the value's bytes to the vector's memory.
+                    emit_local_get(&mut self.code, dst_info.wasm_idx);
+                    let _ = self.emit_operand_i64(src_op)?;
+                    if foff != 0 {
+                        emit_i64_const(&mut self.code, (foff * 8) as i64);
+                        self.code.push(OP_I64_SHR_U);
+                    }
+                    emit_store_sized(&mut self.code, dst_info.size, 0);
+                } else if src_is_word {
                     let _ = self.emit_operand_i64(src_op)?;
                     if foff != 0 {
                         emit_i64_const(&mut self.code, (foff * 8) as i64);
@@ -2662,9 +2406,9 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                 let vt = self.ty_valtype(ct);
                 let _ = self.emit_operand(a)?;
                 let _ = self.emit_operand(b)?;
-                self.code.push(if vt == VAL_F32 { OP_F32_MUL } else { OP_F64_MUL });
                 let _ = self.emit_operand(c)?;
-                self.code.push(if vt == VAL_F32 { OP_F32_ADD } else { OP_F64_ADD });
+                // The product isn't rounded before the addition, and WASM has no instruction for that.
+                emit_call(&mut self.code, if vt == VAL_F32 { IMPORT_FMAF_FN } else { IMPORT_FMA_FN });
                 emit_local_set(&mut self.code, dst_info.wasm_idx);
                 Ok(())
             }

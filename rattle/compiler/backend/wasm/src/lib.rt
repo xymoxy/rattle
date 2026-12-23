@@ -40,7 +40,9 @@ pub const IMPORT_GETAFFINITY_FN: u32 = 14;
 pub const IMPORT_GETTID_FN: u32 = 15;
 /// Every other system call, by name: (name, length, six arguments).
 pub const IMPORT_SYSCALL_FN: u32 = 16;
-pub const NUM_IMPORTS: u32 = 17;
+pub const IMPORT_FMA_FN: u32 = 17;
+pub const IMPORT_FMAF_FN: u32 = 18;
+pub const NUM_IMPORTS: u32 = 19;
 
 pub const GLOBAL_SP: u32 = 0;
 pub const GLOBAL_HEAP: u32 = 1;
@@ -293,6 +295,8 @@ pub fn is_word_type(types: &mut Types<'_>, c: Concrete) -> bool {
     match types.view(c) {
         View::Scalar(Ty::Int(IntTy::U128 | IntTy::I128)) => false,
         View::Scalar(_) => true,
+        // Every vector operation takes a vector's address, however small the vector.
+        View::Simd(..) => false,
         _ => match types.layout(c) {
             Ok(layout) => matches!(layout.size(), 1 | 2 | 4 | 8),
             Err(_) => false,
@@ -866,6 +870,8 @@ pub fn compile_program(
     let type_affinity = state.intern_type(&[VAL_I64, VAL_I64, VAL_I64], &[VAL_I64]);
     let type_gettid = state.intern_type(&[], &[VAL_I64]);
     let type_syscall = state.intern_type(&[VAL_I64; 8], &[VAL_I64]);
+    let type_fma = state.intern_type(&[VAL_F64, VAL_F64, VAL_F64], &[VAL_F64]);
+    let type_fmaf = state.intern_type(&[VAL_F32, VAL_F32, VAL_F32], &[VAL_F32]);
 
     // Section 1: Type
     let mut sec = Vec::new();
@@ -882,7 +888,7 @@ pub fn compile_program(
     // Section 2: Import (env.exit, write, clock_gettime, getrandom, mmap, munmap, mremap)
     sec.clear();
     write_uleb(&mut sec, NUM_IMPORTS as u64);
-    let import_specs: [(&str, u64); 17] = [
+    let import_specs: [(&str, u64); 19] = [
         ("exit", 0),
         ("write", 1),
         ("clock_gettime", 2),
@@ -900,6 +906,8 @@ pub fn compile_program(
         ("sched_getaffinity", type_affinity as u64),
         ("gettid", type_gettid as u64),
         ("syscall", type_syscall as u64),
+        ("fma", type_fma as u64),
+        ("fmaf", type_fmaf as u64),
     ];
     i = 0;
     while i < import_specs.len() {
