@@ -289,7 +289,12 @@ function wakeWord(address, count) {
 }
 
 function spawnThread(entry, argument, rawStackSize) {
-  const stackLen = alignUp(rawStackSize === 0n ? DEFAULT_THREAD_STACK : rawStackSize, PAGE_SIZE);
+  // The size is unsigned. No host has 256 TiB, and natively such a spawn is refused.
+  const size = BigInt.asUintN(64, rawStackSize);
+  if (size >= 1n << 48n) {
+    return 0n;
+  }
+  const stackLen = alignUp(size === 0n ? DEFAULT_THREAD_STACK : size, PAGE_SIZE);
   const tlsLen = alignUp(instance.exports.__tls_size.value + 16n, PAGE_SIZE);
   let base;
   try {
@@ -381,6 +386,12 @@ function fusedMultiplyAdd(a, b, c, precision, lowest, highest) {
 function fail(error) {
   if (error instanceof ExitSignal) {
     exitWith(error.code);
+  }
+  // A stack overflow ends a native program with a trap.
+  if (error instanceof RangeError && error.message === "Maximum call stack size exceeded") {
+    linux.flush();
+    writeHost(2, new TextEncoder().encode("stack overflow\n"));
+    process.exit(133);
   }
   console.error(error);
   exitWith(4);
@@ -587,6 +598,9 @@ if (threaded) {
   current.sp = instance.exports.__sp.value;
   current.tls = instance.exports.__tls.value;
   // `_start` always ends in `exit`, which `fail` turns into this process's status.
+  WebAssembly.promising(instance.exports._start)().then(() => exitWith(0), fail);
+} else if (WebAssembly.promising) {
+  // A stack of its own can be larger than the host's main one, which deep recursion needs.
   WebAssembly.promising(instance.exports._start)().then(() => exitWith(0), fail);
 } else {
   try {
