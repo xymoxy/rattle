@@ -12,10 +12,12 @@
 
 mod emit;
 mod enc;
+mod libc;
 
 use crate::enc::*;
 use base::ItemId;
 use codegen::Unit;
+use foreign::{Crossing, Role};
 use layout::{Concrete, ItemMap, Types, View};
 use limits::CompilationConfig;
 use mir::{Constant, Declaration, Format, IntTy, PackedDeclaration, PackedFunction, Ty};
@@ -103,6 +105,8 @@ pub struct CompiledFunc {
 pub struct ModuleState {
     pub types: Vec<FuncTypeSig>,
     pub func_entries: Vec<CalleeKey>,
+    /// C functions that the program imports, by the item that a call names: the linker's symbol.
+    pub c_imports: HashMap<u64, String>,
     pub func_map: HashMap<CalleeKey, u32>, // key -> func index (including NUM_IMPORTS)
     pub worklist: Vec<u32>,                // queue of func indices to compile
     pub func_table: Vec<u32>,              // funcref table entries (slot 0 = trap stub)
@@ -130,6 +134,7 @@ impl ModuleState {
         let mut st = ModuleState {
             types: Vec::new(),
             func_entries: Vec::new(),
+            c_imports: HashMap::new(),
             func_map: HashMap::new(),
             worklist: Vec::new(),
             func_table: Vec::new(),
@@ -624,12 +629,14 @@ pub fn materialize_table(
 #[partial]
 pub fn compile_program(
     crates: &[Unit],
+    declared: &[Unit],
     main_crate: &str,
     limits: CompilationConfig,
     exports: &[&str],
     stack_size: u64,
 ) -> Result<Vec<u8>, String> {
     let mut item_map = ItemMap::new(limits);
+    let mut c_imports: HashMap<u64, String> = HashMap::new();
     let mut funcs: HashMap<u64, &PackedFunction> = HashMap::new();
     let mut func_names: HashMap<u64, String> = HashMap::new();
     let mut statics: HashMap<u64, &PackedDeclaration> = HashMap::new();
@@ -670,6 +677,26 @@ pub fn compile_program(
         funcs.insert(*id, rewritten);
     }
 
+    // The optimizer empties the statics that only describe foreign items, so these are read from
+    // the crates as they were declared.
+    for unit in declared {
+        for d in unit.declarations() {
+            let decl = d.item().get();
+            let Declaration::Static(st) = &decl else { continue };
+            let Constant::Aggregate(_, _, fields) = &st.initial else { continue };
+            let Some(raw) = fields.as_bytes() else { continue };
+            if !Crossing::is_in(d.id(), raw) {
+                continue;
+            }
+            let Some(crossing) = Crossing::from_bytes(raw) else { continue };
+            if let (Role::Import, Some(symbol)) = (crossing.role(), crossing.symbol()) {
+                let adapter = foreign::adapter_name(crossing.name().as_str());
+                let adapter_bits = object::foreign_id(adapter.as_str()).to_bits();
+                c_imports.insert(adapter_bits, String::from(symbol.as_str()));
+            }
+        }
+    }
+
     let main_id = ItemId::root(main_crate).child("main");
     if !funcs.contains_key(&main_id.to_bits()) {
         return Err(format!("wasm64: missing `{main_crate}::main`"));
@@ -677,6 +704,7 @@ pub fn compile_program(
 
     let mut types = Types::new(&item_map);
     let mut state = ModuleState::new();
+    state.c_imports = c_imports;
 
     let main_func_idx = state.intern_callee(main_id, Vec::new());
 

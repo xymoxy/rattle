@@ -9,8 +9,10 @@ rattle_library(
     const_eval = True,
     logic = "//compiler:backend_logic",
     deps = [
+        "//compiler/backend/abi/ffi/foreign",
         "//compiler/backend/abi/layout",
         "//compiler/backend/codegen",
+        "//compiler/backend/object",
         "//compiler/backend/passes/common/resume",
         "//compiler/base",
         "//compiler/limits",

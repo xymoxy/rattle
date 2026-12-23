@@ -5959,6 +5959,10 @@ pub fn compile_function(
     state: &mut ModuleState,
 ) -> Result<crate::CompiledFunc, String> {
     let Some(packed) = funcs.get(&callee.id.to_bits()) else {
+        if let Some(symbol) = state.c_imports.get(&callee.id.to_bits()).cloned() {
+            return crate::libc::compile(symbol.as_str(), state)
+                .ok_or_else(|| format!("error: nothing defines `{symbol}`"));
+        }
         return Err(format!("wasm64: missing MIR function id={}", callee.id.to_bits()));
     };
     let func = packed.get();

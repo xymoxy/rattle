@@ -1,0 +1,41 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The functions of C's library that one or a few instructions do exactly. There is no C library
+//! here, so a program can declare no other `extern "C"` item.
+
+use crate::enc::*;
+use crate::{CompiledFunc, ModuleState};
+
+/// The code of the function that the linker knows by `symbol`, if it is one of these.
+pub fn compile(symbol: &str, state: &mut ModuleState) -> Option<CompiledFunc> {
+    let (parameters, result, instructions): (&[u8], u8, &[u8]) = match symbol {
+        // Every integer is held in an `i64`. `abs` reads the low half of its own and leaves the
+        // result extended from there, so the most negative `int` stays itself, as it does natively.
+        "abs" => (&[VAL_I64], VAL_I64, &[
+            0x20, 0, 0xC4, 0x42, 0, 0x20, 0, 0xC4, 0x7D, 0x20, 0, 0xC4, 0x42, 0, 0x59, 0x1B, 0xC4,
+        ]),
+        // `x`, `0 - x` and `x >= 0` for a `select`.
+        "labs" | "llabs" => (&[VAL_I64], VAL_I64, &[0x20, 0, 0x42, 0, 0x20, 0, 0x7D, 0x20, 0, 0x42, 0, 0x59, 0x1B]),
+        "fabs" => (&[VAL_F64], VAL_F64, &[0x20, 0, 0x99]),
+        "fabsf" => (&[VAL_F32], VAL_F32, &[0x20, 0, 0x8B]),
+        "ceil" => (&[VAL_F64], VAL_F64, &[0x20, 0, 0x9B]),
+        "ceilf" => (&[VAL_F32], VAL_F32, &[0x20, 0, 0x8D]),
+        "floor" => (&[VAL_F64], VAL_F64, &[0x20, 0, 0x9C]),
+        "floorf" => (&[VAL_F32], VAL_F32, &[0x20, 0, 0x8E]),
+        "trunc" => (&[VAL_F64], VAL_F64, &[0x20, 0, 0x9D]),
+        "truncf" => (&[VAL_F32], VAL_F32, &[0x20, 0, 0x8F]),
+        // The default rounding mode is to the nearest, ties to even.
+        "rint" | "nearbyint" => (&[VAL_F64], VAL_F64, &[0x20, 0, 0x9E]),
+        "rintf" | "nearbyintf" => (&[VAL_F32], VAL_F32, &[0x20, 0, 0x90]),
+        "sqrt" => (&[VAL_F64], VAL_F64, &[0x20, 0, 0x9F]),
+        "sqrtf" => (&[VAL_F32], VAL_F32, &[0x20, 0, 0x91]),
+        "copysign" => (&[VAL_F64, VAL_F64], VAL_F64, &[0x20, 0, 0x20, 1, 0xA6]),
+        "copysignf" => (&[VAL_F32, VAL_F32], VAL_F32, &[0x20, 0, 0x20, 1, 0x98]),
+        _ => return None,
+    };
+    let type_idx = state.intern_type(parameters, &[result]);
+    let mut code = Vec::from(instructions);
+    code.push(OP_END);
+    Some(CompiledFunc { type_idx, locals: Vec::new(), code })
+}
