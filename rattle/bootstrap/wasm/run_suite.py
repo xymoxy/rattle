@@ -7,7 +7,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import ast
 import json
 import os
 import pathlib
@@ -28,79 +27,29 @@ RATTLE = ROOT / "build" / "rattle"
 RUN_WASM = ROOT / "rattle" / "bootstrap" / "wasm" / "run_wasm.mjs"
 
 
-def find_matching_paren(text: str, pos: int) -> int:
-    depth = 0
-    in_str = None
-    esc = False
-    for i in range(pos, len(text)):
-        ch = text[i]
-        if in_str:
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == in_str:
-                in_str = None
-            continue
-        if ch in ('"', "'"):
-            in_str = ch
-        elif ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return i
-    return -1
+class StarlarkNames(dict):
+    """The names a `BUILD` file sees. What another file would have to define does nothing."""
+
+    def __missing__(self, name):
+        return lambda *args, **kwargs: []
 
 
 def parse_program_tests(build_file: pathlib.Path, rule: str = "program_test") -> list[dict]:
-    text = build_file.read_text(errors="replace")
-    # Strip line comments
-    clean = "\n".join(line.split("#", 1)[0] if "#" in line and '"' not in line.split("#", 1)[0] else line for line in text.splitlines())
-    # Lists that a `BUILD` file names once, as `DEPS = [...]`.
-    constants = {}
-    for found in re.finditer(r"^([A-Z_]+) = (\[[^\]]*\])", clean, re.MULTILINE):
-        try:
-            constants[found.group(1)] = ast.literal_eval(found.group(2))
-        except (SyntaxError, ValueError):
-            pass
-    out = []
-    pos = 0
-    while True:
-        m = re.search(r"\b" + rule + r"\s*\(", clean[pos:])
-        if not m:
-            break
-        p0 = pos + m.end() - 1
-        p1 = find_matching_paren(clean, p0)
-        if p1 < 0:
-            break
-        body = clean[p0 + 1 : p1]
-        pos = p1 + 1
-        # Parse top-level keyword args via Python ast by wrapping in a call
-        try:
-            call_ast = ast.parse(f"f({body})", mode="eval").body
-        except SyntaxError:
-            out.append({"build": build_file, "name": "<parse_error>", "skip_reason": "BUILD.bazel parse error"})
-            continue
-        kw = {}
-        for k in call_ast.keywords:
-            if k.arg is None:
-                continue
-            if isinstance(k.value, ast.Name) and k.value.id in constants:
-                kw[k.arg] = constants[k.value.id]
-                continue
-            try:
-                kw[k.arg] = ast.literal_eval(k.value)
-            except Exception:
-                if isinstance(k.value, ast.Name) and k.value.id == "PANICKED":
-                    kw[k.arg] = PANICKED
-                elif isinstance(k.value, ast.Name) and k.value.id == "OVERFLOWED":
-                    kw[k.arg] = OVERFLOWED
-                else:
-                    kw[k.arg] = f"<expr:{ast.dump(k.value)[:30]}>"
-        kw["build"] = build_file
-        out.append(kw)
-    return out
+    """The calls of `rule` in a `BUILD` file. Starlark is near enough to Python to run it, so
+    comprehensions and constants come out as they would in Bazel."""
+    calls = []
+
+    def record(**kwargs):
+        calls.append({**kwargs, "build": build_file})
+
+    names = StarlarkNames({"__builtins__": {"range": range, "len": len, "str": str, "list": list, "dict": dict,
+                                            "zip": zip, "enumerate": enumerate, "sorted": sorted},
+                           "PANICKED": PANICKED, "OVERFLOWED": OVERFLOWED, rule: record})
+    try:
+        exec(compile(build_file.read_text(errors="replace"), str(build_file), "exec"), names)
+    except Exception as error:
+        return [{"build": build_file, "name": "<parse_error>", "skip_reason": f"BUILD.bazel parse error: {error}"}]
+    return calls
 
 
 STANDARD = ("core", "os", "access", "heap", "global", "alloc", "std")
@@ -256,9 +205,10 @@ def compile_native(crate_name: str, root_rt: pathlib.Path, out: pathlib.Path, op
 
 
 def host_command() -> list[str]:
-    # Threads need JSPI, which Deno's V8 has and Node 22 doesn't. The large stack is for deep recursion.
+    # Threads need JSPI, which Deno's V8 has and Node 22 doesn't. Deep recursion needs a large stack,
+    # which only a stack that JSPI switches to can have.
     if shutil.which("deno"):
-        return ["deno", "run", "-A", "--quiet", "--v8-flags=--stack-size=16000,--wasm-stack-switching-stack-size=8000"]
+        return ["deno", "run", "-A", "--quiet", "--v8-flags=--stack-size=200000,--wasm-stack-switching-stack-size=200000"]
     return ["node"]
 
 
