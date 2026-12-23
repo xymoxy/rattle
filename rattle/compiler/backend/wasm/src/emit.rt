@@ -5805,44 +5805,38 @@ impl<'a, 'b> FnCtx<'a, 'b> {
                     } else if let View::Array(elem_ty, count) = self.types.view(dst_info.ty) {
                         let esz = self.ty_size(elem_ty);
                         if esz > 0 && count > 0 {
+                            // The first element is written, and then what's written is copied after
+                            // itself until the array is full, so the code grows as the count's log.
                             if is_word_type(self.types, elem_ty) {
                                 let evt = self.ty_valtype(elem_ty);
-                                let val_loc = self.alloc_extra_local(evt);
+                                emit_local_get(&mut self.code, dst_info.wasm_idx);
                                 let _ = self.emit_operand(a)?;
-                                emit_local_set(&mut self.code, val_loc);
-                                let mut idx: u64 = 0;
-                                while idx < count {
-                                    let off = idx.wrapping_mul(esz);
-                                    emit_local_get(&mut self.code, dst_info.wasm_idx);
-                                    emit_local_get(&mut self.code, val_loc);
-                                    match evt {
-                                        VAL_F32 => {
-                                            self.code.push(OP_F32_STORE);
-                                            emit_memarg(&mut self.code, 0, off);
-                                        }
-                                        VAL_F64 => {
-                                            self.code.push(OP_F64_STORE);
-                                            emit_memarg(&mut self.code, 0, off);
-                                        }
-                                        _ => emit_store_sized(&mut self.code, esz, off),
+                                match evt {
+                                    VAL_F32 => {
+                                        self.code.push(OP_F32_STORE);
+                                        emit_memarg(&mut self.code, 0, 0);
                                     }
-                                    idx = idx.wrapping_add(1);
+                                    VAL_F64 => {
+                                        self.code.push(OP_F64_STORE);
+                                        emit_memarg(&mut self.code, 0, 0);
+                                    }
+                                    _ => emit_store_sized(&mut self.code, esz, 0),
                                 }
                             } else {
                                 let _ = self.emit_operand_i64(a)?;
                                 emit_local_set(&mut self.code, self.scratch1);
-                                let mut idx: u64 = 0;
-                                while idx < count {
-                                    let off = idx.wrapping_mul(esz);
-                                    emit_local_get(&mut self.code, dst_info.wasm_idx);
-                                    if off != 0 {
-                                        emit_i64_const(&mut self.code, off as i64);
-                                        self.code.push(OP_I64_ADD);
-                                    }
-                                    emit_local_set(&mut self.code, self.scratch0);
-                                    emit_copy_bytes(&mut self.code, self.scratch0, self.scratch1, esz);
-                                    idx = idx.wrapping_add(1);
-                                }
+                                emit_copy_bytes(&mut self.code, dst_info.wasm_idx, self.scratch1, esz);
+                            }
+                            let total = esz.wrapping_mul(count);
+                            let mut filled = esz;
+                            while filled < total {
+                                let part = filled.min(total.wrapping_sub(filled));
+                                emit_local_get(&mut self.code, dst_info.wasm_idx);
+                                emit_i64_const(&mut self.code, filled as i64);
+                                self.code.push(OP_I64_ADD);
+                                emit_local_set(&mut self.code, self.scratch0);
+                                emit_copy_bytes(&mut self.code, self.scratch0, dst_info.wasm_idx, part);
+                                filled = filled.wrapping_add(part);
                             }
                         }
                     } else {
