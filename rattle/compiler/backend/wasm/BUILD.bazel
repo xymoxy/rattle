@@ -11,6 +11,7 @@ rattle_library(
     deps = [
         "//compiler/backend/abi/layout",
         "//compiler/backend/codegen",
+        "//compiler/backend/passes/common/resume",
         "//compiler/base",
         "//compiler/limits",
         "//compiler/mir",

@@ -48,6 +48,8 @@ pub const GLOBAL_SP: u32 = 0;
 pub const GLOBAL_HEAP: u32 = 1;
 /// Start of the running thread's block of thread-locals.
 pub const GLOBAL_TLS: u32 = 2;
+/// Counts atomic operations, so that a thread which only spins on them still lets others run.
+pub const GLOBAL_ATOMICS: u32 = 5;
 
 pub const DATA_BASE: u64 = 0x1000;
 pub const INITIAL_PAGES: u64 = 64; // 4 MiB
@@ -626,6 +628,17 @@ pub fn compile_program(
     let mut statics: HashMap<u64, &PackedDeclaration> = HashMap::new();
     let mut tls_locals: HashMap<u64, &PackedDeclaration> = HashMap::new();
 
+    // The emitter has no labels. A coroutine that the optimizer didn't write again as a plain
+    // function, such as a generic one, is written so here.
+    let mut plain: Vec<(u64, PackedFunction)> = Vec::new();
+    for unit in crates {
+        for f in unit.functions() {
+            if let Some(rewritten) = resume::as_plain(&f.item().get()) {
+                plain.push((f.id().to_bits(), rewritten));
+            }
+        }
+    }
+
     for unit in crates {
         for f in unit.functions() {
             funcs.insert(f.id().to_bits(), f.item());
@@ -644,6 +657,10 @@ pub fn compile_program(
                 _ => {}
             }
         }
+    }
+
+    for (id, rewritten) in plain.iter() {
+        funcs.insert(*id, rewritten);
     }
 
     let main_id = ItemId::root(main_crate).child("main");
@@ -966,7 +983,7 @@ pub fn compile_program(
 
     // Section 6: Global ($sp, $heap_top)
     sec.clear();
-    write_uleb(&mut sec, 5);
+    write_uleb(&mut sec, 6);
     sec.push(VAL_I64);
     sec.push(0x01);
     emit_i64_const(&mut sec, stack_top as i64);
@@ -986,6 +1003,10 @@ pub fn compile_program(
     sec.push(VAL_I64);
     sec.push(0x00);
     emit_i64_const(&mut sec, state.inputs_address as i64);
+    sec.push(OP_END);
+    sec.push(VAL_I64);
+    sec.push(0x01);
+    emit_i64_const(&mut sec, 0);
     sec.push(OP_END);
     write_section(&mut out, SEC_GLOBAL, &sec);
 

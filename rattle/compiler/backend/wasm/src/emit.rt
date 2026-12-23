@@ -7,13 +7,13 @@ use crate::enc::*;
 use crate::{
     CalleeKey, GLOBAL_SP, IMPORT_CLOCK_GETTIME_FN, IMPORT_EXIT_FN, IMPORT_FMOD_FN, IMPORT_FMA_FN, IMPORT_FMAF_FN, IMPORT_FMODF_FN,
     IMPORT_GETRANDOM_FN, IMPORT_GETAFFINITY_FN, IMPORT_GETTID_FN, IMPORT_NANOSLEEP_FN,
-    IMPORT_SPAWN_FN, IMPORT_SYSCALL_FN, IMPORT_WAIT_FN, IMPORT_WAKE_FN, IMPORT_YIELD_FN, GLOBAL_TLS, IMPORT_MMAP_FN, IMPORT_MREMAP_FN, IMPORT_MUNMAP_FN, IMPORT_WRITE_FN,
+    IMPORT_SPAWN_FN, IMPORT_SYSCALL_FN, IMPORT_WAIT_FN, IMPORT_WAKE_FN, IMPORT_YIELD_FN, GLOBAL_TLS, GLOBAL_ATOMICS, IMPORT_MMAP_FN, IMPORT_MREMAP_FN, IMPORT_MUNMAP_FN, IMPORT_WRITE_FN,
     ModuleState, TABLE_HEAD, align_up, is_word_type, materialize_static, materialize_table, materialize_tls,
     wasm_valtype,
 };
 use base::ItemId;
 use layout::{Concrete, Environment, Error, Types, View};
-use mir::{
+use mir::{Entry, 
     BinaryOp, Body, BulkOp, Declaration, Format, FunctionRef, GenericArg, Generics, ImplConstant,
     IntTy, Intrinsic, List, Local, Mode, Operand, PackedDeclaration, PackedFunction, Place, Projection,
     Rounding, Rvalue, Statement, Term, Ty, UnaryOp, WideOp,
@@ -4584,6 +4584,24 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         }
     }
 
+    /// Lets another thread run now and then. Threads switch only at calls into the host, and a
+    /// thread that waits on an atomic without saying that it spins would otherwise never make one.
+    #[partial]
+    fn emit_preemption(&mut self) {
+        emit_global_get(&mut self.code, GLOBAL_ATOMICS);
+        emit_i64_const(&mut self.code, 1);
+        self.code.push(OP_I64_ADD);
+        emit_global_set(&mut self.code, GLOBAL_ATOMICS);
+        emit_global_get(&mut self.code, GLOBAL_ATOMICS);
+        emit_i64_const(&mut self.code, 1023);
+        self.code.push(OP_I64_AND);
+        emit_i64_const(&mut self.code, 0);
+        self.code.push(OP_I64_EQ);
+        emit_if_void(&mut self.code);
+        emit_call(&mut self.code, IMPORT_YIELD_FN);
+        self.code.push(OP_END);
+    }
+
     /// Whether a function gives what a destination holds.
     #[partial]
     fn result_fits(&mut self, id: ItemId, args: &[Concrete], dst_info: &LocalInfo) -> bool {
@@ -5530,6 +5548,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             // When WASM threads (SharedArrayBuffer + atomic.* opcodes) are added, replace these.
             Intrinsic::AtomicLoad(_, ty) => {
                 if let Some(ptr_op) = it.next() {
+                    self.emit_preemption();
                     let c = self.resolve_ty(ty)?;
                     let _ = self.emit_operand_i64(ptr_op)?;
                     self.emit_load_value(c, 0)?;
@@ -5549,6 +5568,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             }
             Intrinsic::Swap(_, ty) => {
                 if let (Some(ptr_op), Some(val_op)) = (it.next(), it.next()) {
+                    self.emit_preemption();
                     let c = self.resolve_ty(ty)?;
                     let sz = self.ty_size(c);
                     let signed = self.ty_signed(c);
@@ -5565,6 +5585,7 @@ impl<'a, 'b> FnCtx<'a, 'b> {
             }
             Intrinsic::CompareExchange(_, ty) => {
                 if let (Some(ptr_op), Some(exp_op), Some(new_op)) = (it.next(), it.next(), it.next()) {
+                    self.emit_preemption();
                     let c = self.resolve_ty(ty)?;
                     let sz = self.ty_size(c);
                     let signed = self.ty_signed(c);
@@ -5899,6 +5920,9 @@ pub fn compile_function(
         return Err(format!("wasm64: missing MIR function id={}", callee.id.to_bits()));
     };
     let func = packed.get();
+    if matches!(func.entry, Entry::Resume(..)) {
+        return Err(String::from("wasm64: a coroutine with too many places to resume at"));
+    }
     let env = match types.instantiate(&func.generics, &callee.args) {
         Ok(e) => e,
         Err(error) if is_excused(error) => {
