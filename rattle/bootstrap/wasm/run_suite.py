@@ -141,7 +141,7 @@ def compile_wasm(crate_name: str, root_rt: pathlib.Path, out_wasm: pathlib.Path,
         f"alloc={L}/alloc/src/lib.rt,core,global",
         f"heap={L}/heap/src/lib.rt,core,os,access,alloc",
         f"std={L}/std/src/lib.rt,core,os,access,heap,global,alloc",
-        f"{crate_name}={root_rt},core,os,std",
+        f"{crate_name}={root_rt},core,os,access,std",
     ]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
@@ -166,7 +166,7 @@ def compile_native(crate_name: str, root_rt: pathlib.Path, out_bin: pathlib.Path
         f"alloc={L}/alloc/src/lib.rt,core,global",
         f"heap={L}/heap/src/lib.rt,core,os,access,alloc",
         f"std={L}/std/src/lib.rt,core,os,access,heap,global,alloc",
-        f"{crate_name}={root_rt},core,os,std",
+        f"{crate_name}={root_rt},core,os,access,std",
     ]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
