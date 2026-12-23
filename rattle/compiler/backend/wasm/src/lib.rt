@@ -709,6 +709,20 @@ pub fn compile_program(
                 materialize_table(target, &mut types, &mut state);
             }
         }
+        // A static that only another static points to is found through that one's relocations. Its
+        // functions and tables have to be compiled too.
+        let mut ri: usize = 0;
+        while ri < state.relocs.len() {
+            if let Some(&(_, StaticReloc::StaticPtr(sid, _))) = state.relocs.get(ri) {
+                if !state.statics_map.contains_key(&sid) {
+                    materialize_static(ItemId::from_bits(sid), &statics, &mut types, &mut state);
+                }
+            }
+            ri = ri.wrapping_add(1);
+        }
+        if !state.worklist.is_empty() || !state.table_queue.is_empty() {
+            continue;
+        }
         // Re-emit any function whose `WithWitness` saw fewer witnesses than now exist.
         let mut stale: Vec<u32> = Vec::new();
         for (&fidx, sites) in &state.with_witness_sites {
