@@ -4400,9 +4400,14 @@ impl<'a, 'b> FnCtx<'a, 'b> {
         } else if fvt == VAL_F32 || fvt == VAL_F64 {
             let signed = self.ty_signed(tc);
             emit_trunc_sat_i64(&mut self.code, fvt == VAL_F64, signed);
+            // WASM saturates to 64 bits, and a narrower type has its own ends.
             if let View::Scalar(s) = self.types.view(tc) {
                 if let Some((w, sg)) = scalar_int_info(s) {
-                    emit_mask_i64(&mut self.code, w, sg);
+                    if w < 64 {
+                        let value = self.alloc_extra_local(VAL_I64);
+                        emit_local_set(&mut self.code, value);
+                        self.emit_sat_int64_to_int(value, sg, w, sg);
+                    }
                 }
             }
         } else if tvt == VAL_F32 || tvt == VAL_F64 {
