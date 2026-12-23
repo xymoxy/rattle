@@ -207,10 +207,10 @@ def compile_native(crate_name: str, root_rt: pathlib.Path, out: pathlib.Path, op
 
 
 def host_command() -> list[str]:
-    # Threads need JSPI, which Deno's V8 has and Node 22 doesn't. Deep recursion needs a large stack,
-    # which only a stack that JSPI switches to can have.
+    # Threads and deep recursion need JSPI, which Deno's V8 has and Node 22 doesn't. V8 keeps its
+    # default stack sizes, as in a browser, where they can't be changed.
     if shutil.which("deno"):
-        return ["deno", "run", "-A", "--quiet", "--v8-flags=--stack-size=200000,--wasm-stack-switching-stack-size=200000"]
+        return ["deno", "run", "-A", "--quiet"]
     return ["node"]
 
 
