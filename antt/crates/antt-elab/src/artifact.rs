@@ -6525,10 +6525,65 @@ mod header_tests {
         assert_eq!(read(b"#!/bin/sh\n".to_vec()), None);
     }
 
+    /// The build id of a 64-bit little-endian Mach-O file is the contents of its `LC_UUID` load
+    /// command, wherever among the load commands it stands; a file with none, or whose load
+    /// commands do not hold together, gives none.
+    #[test]
+    fn a_build_id_is_read_from_a_mach_o_uuid_and_from_nothing_else() {
+        const SEGMENT: u32 = 0x19;
+        const UUID: u32 = 0x1b;
+        const SIGNATURE: u32 = 0x1d;
+        let uuid: [u8; 16] = std::array::from_fn(|i| i as u8 * 0x11);
+        // the file header, then each command: its number, its size, its body
+        let file = |commands: &[(u32, &[u8])]| -> Vec<u8> {
+            let size: usize = commands.iter().map(|(_, body)| 8 + body.len()).sum();
+            let mut f = vec![0u8; 32];
+            f[..4].copy_from_slice(b"\xcf\xfa\xed\xfe");
+            f[16..20].copy_from_slice(&(commands.len() as u32).to_le_bytes());
+            f[20..24].copy_from_slice(&(size as u32).to_le_bytes());
+            for (command, body) in commands {
+                f.extend(command.to_le_bytes());
+                f.extend((8 + body.len() as u32).to_le_bytes());
+                f.extend(*body);
+            }
+            f
+        };
+        let read = |bytes: Vec<u8>| build_id_of(&mut std::io::Cursor::new(bytes));
+        let (segment, signature) = ([0u8; 64], [0u8; 8]);
+        let id = Some("00112233445566778899aabbccddeeff".to_string());
+        // first, and between two others
+        assert_eq!(read(file(&[(UUID, &uuid), (SEGMENT, &segment)])), id);
+        let good = file(&[(SEGMENT, &segment), (UUID, &uuid), (SIGNATURE, &signature)]);
+        assert_eq!(read(good.clone()), id);
+        // no UUID, one too short to be one, and another command with the same body
+        assert_eq!(read(file(&[(SEGMENT, &segment)])), None);
+        assert_eq!(read(file(&[(SEGMENT, &segment), (UUID, &uuid[..8])])), None);
+        assert_eq!(read(file(&[(SEGMENT, &segment), (SIGNATURE, &uuid)])), None);
+        // a 32-bit file, and a universal one
+        for magic in [b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe"] {
+            let mut other = good.clone();
+            other[..4].copy_from_slice(magic);
+            assert_eq!(read(other), None);
+        }
+        // a command before the UUID that ends within its own header, or past all commands
+        for size in [0, 4, u32::MAX] {
+            let mut bad = good.clone();
+            bad[36..40].copy_from_slice(&size.to_le_bytes());
+            assert_eq!(read(bad), None, "{size}");
+        }
+        // more commands than there is room for, and a file that is cut
+        let mut many = file(&[(SEGMENT, &segment)]);
+        many[16..20].copy_from_slice(&9u32.to_le_bytes());
+        assert_eq!(read(many), None);
+        for cut in [0, 4, 32, good.len() - 1] {
+            assert_eq!(read(good[..cut].to_vec()), None, "{cut}");
+        }
+    }
+
     /// The build's stamp joins a hash of the sources with the executable's build id, and
     /// the hash covers this crate and the workspace crates it depends on, as `build.rs` reads
     /// them off the manifests: a new one changes this list, to be renewed knowingly.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_build_stamp_names_sources_and_executable() {
         let (stamp, unidentified) = build_stamp();
