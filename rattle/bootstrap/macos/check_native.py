@@ -131,6 +131,23 @@ def check_epoll(compiler, folder, args):
     print(f'epoll {args[0]} OK', flush=True)
 
 
+def check_pipe(compiler, folder, args):
+    """The flags of `pipe2`, with the real library."""
+    lib = TESTS.parents[2] / 'library'
+    crates = {'core': '', 'os': ',core', 'global': ',core', 'access': ',core,os',
+              'alloc': ',core,global', 'heap': ',core,os,access,alloc',
+              'std': ',core,os,access,heap,global,alloc'}
+    binary = folder / 'pipe'
+    sp.run([compiler, 'build', '--unproved', '--target', 'arm64-macos', *args,
+            '--crate-name', 'app', '--output', binary, '--library-crates', ','.join(crates),
+            *(f'{name}={lib}/{name}/src/lib.rt{uses}' for name, uses in crates.items()),
+            f'app={TESTS}/pipe/src/main.rt,core,os,std'], cwd=folder, check=True, timeout=90)
+    run = sp.run([binary], cwd=folder, capture_output=True, timeout=30)
+    if run.returncode != 42:
+        raise SystemExit(f'pipe {args}: check {run.returncode} failed, {run.stderr!r}')
+    print(f'pipe {args[0]} OK', flush=True)
+
+
 def check_casts(compiler, folder, args):
     """Casts to and from 128 bits, in both dialects, with the real library."""
     lib = TESTS.parents[2] / 'library'
@@ -197,6 +214,7 @@ def main():
             check_sockets(compiler, Path(temp), args)
             check_thread_stack(compiler, Path(temp), args)
             check_epoll(compiler, Path(temp), args)
+            check_pipe(compiler, Path(temp), args)
             check_casts(compiler, Path(temp), args)
             check_trait_objects(compiler, Path(temp), args)
             check_target_cfg(compiler, Path(temp), args)

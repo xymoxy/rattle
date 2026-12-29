@@ -1,0 +1,63 @@
+#![targets("x86_64-linux")]
+
+//! `pipe2`'s flags on arm64-macos, where only `pipe` exists. C's `fcntl` reads the close-on-exec flag.
+//! Exits with 42 on success, or the number of the first check that failed.
+
+use std::ffi::c_int;
+use std::os::linux;
+use std::process::ExitCode;
+
+unsafe extern "C" {
+    // `F_GETFD` takes no third argument, so the call needs no variable arguments.
+    safe fn fcntl(descriptor: c_int, command: c_int) -> c_int;
+}
+
+const F_GETFD: c_int = 1;
+const F_GETFL: u32 = 3;
+const O_NONBLOCK: u32 = 0x800;
+const O_DIRECT: u32 = 0x4000;
+const O_CLOEXEC: u32 = 0x8_0000;
+const EINVAL: isize = -22;
+
+fn descriptor(bytes: &[u8], at: usize) -> u32 {
+    (bytes[at] as u32)
+        | ((bytes[at + 1] as u32) << 8)
+        | ((bytes[at + 2] as u32) << 16)
+        | ((bytes[at + 3] as u32) << 24)
+}
+
+/// Whether a pipe made with `flags` works, and both of its ends have exactly these flags.
+#[unconfined]
+fn has_flags(flags: u32) -> bool {
+    let mut both = [0u8; 8];
+    if linux::pipe2(&mut both, flags) != 0 { return false; }
+    let reader = descriptor(&both, 0);
+    let writer = descriptor(&both, 4);
+    let mut right = true;
+    for end in [reader, writer] {
+        let closes = fcntl(end as c_int, F_GETFD);
+        if closes != (if flags & O_CLOEXEC != 0 { 1 } else { 0 }) { right = false; }
+        let status = linux::fcntl_getfl(end, F_GETFL);
+        if status < 0 || (status as u32) & O_NONBLOCK != flags & O_NONBLOCK { right = false; }
+    }
+    let mut back = [0u8; 3];
+    if linux::write(writer, b"abc") != 3 { right = false; }
+    if linux::read(reader, &mut back) != 3 || back[0] != 97 || back[2] != 99 { right = false; }
+    unsafe {
+        linux::close(reader);
+        linux::close(writer);
+    }
+    right
+}
+
+#[unconfined]
+fn main() -> ExitCode {
+    if !has_flags(0) { return ExitCode::from(1); }
+    if !has_flags(O_CLOEXEC) { return ExitCode::from(2); }
+    if !has_flags(O_NONBLOCK) { return ExitCode::from(3); }
+    if !has_flags(O_CLOEXEC | O_NONBLOCK) { return ExitCode::from(4); }
+    let mut both = [0u8; 8];
+    if linux::pipe2(&mut both, O_DIRECT) != EINVAL { return ExitCode::from(5); }
+    if linux::pipe2(&mut both, O_CLOEXEC | 1) != EINVAL { return ExitCode::from(6); }
+    ExitCode::from(42)
+}

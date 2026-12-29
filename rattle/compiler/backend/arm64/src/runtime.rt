@@ -1286,11 +1286,58 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.emit(RET);
         }
         CallKind::Pipe2 => {
-            b.emit(stp_pre(FP, LR, SP, -2));
-            b.emit(mov_sp(FP, SP));
+            // Darwin has no `pipe2`, so set the flags on both ends after `_pipe`. A thread that
+            // starts a program in between can still pass the ends on, as with `Socket`.
+            // Flags without a counterpart, such as O_DIRECT, get EINVAL before a pipe is made.
+            let flags_ok = b.new_label();
+            let done = b.new_label();
+
+            b.emit(sub_imm(SP, SP, 48));
+            b.emit(stp_off(FP, LR, SP, 2));
+            b.emit(stp_off(X19, X20, SP, 4));
+            b.emit(add_imm(FP, SP, 16));
+            b.emit(mov_reg(X19, X0)); // the two descriptors
+            b.emit(mov_reg(X20, X1)); // Linux flags
+
+            b.load_imm(X9, 0xFFF7_F7FF); // all but O_CLOEXEC (0x80000) and O_NONBLOCK (0x800)
+            b.emit(and_reg(X9, X20, X9));
+            b.cbz(X9, flags_ok);
+            b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
+            b.b(done);
+
+            b.bind(flags_ok);
             b.call_import(IMP_PIPE);
+            b.emit(sxt(Width::B32, X0, X0));
             check_posix_error(&mut b);
-            b.emit(ldp_post(FP, LR, SP, 2));
+            b.cbnz(X0, done);
+            for end in 0..2u32 {
+                let no_cloexec = b.new_label();
+                let no_nonblock = b.new_label();
+                b.load_imm(X9, 0x8_0000);
+                b.emit(and_reg(X9, X20, X9));
+                b.cbz(X9, no_cloexec);
+                b.emit(movz(X10, 1, 0)); // FD_CLOEXEC
+                b.emit(str_uoff(Width::B64, X10, SP, 0)); // Apple Silicon variadic arg
+                b.emit(ldr_uoff(Width::B32, X0, X19, end));
+                b.emit(movz(X1, 2, 0)); // F_SETFD
+                b.call_import(IMP_FCNTL);
+                b.bind(no_cloexec);
+                b.emit(movz(X9, 0x800, 0));
+                b.emit(and_reg(X9, X20, X9));
+                b.cbz(X9, no_nonblock);
+                b.emit(movz(X10, 4, 0)); // Darwin O_NONBLOCK
+                b.emit(str_uoff(Width::B64, X10, SP, 0)); // Apple Silicon variadic arg
+                b.emit(ldr_uoff(Width::B32, X0, X19, end));
+                b.emit(movz(X1, 4, 0)); // F_SETFL
+                b.call_import(IMP_FCNTL);
+                b.bind(no_nonblock);
+            }
+            b.emit(movz(X0, 0, 0));
+
+            b.bind(done);
+            b.emit(ldp_off(X19, X20, SP, 4));
+            b.emit(ldp_off(FP, LR, SP, 2));
+            b.emit(add_imm(SP, SP, 48));
             b.emit(RET);
         }
         CallKind::Getcwd => {
